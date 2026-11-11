@@ -306,6 +306,12 @@ layers = [
 ]
 ignore_imports = []
 
+[[tool.importlinter.contracts]]
+name = "No cycles among core modules"
+type = "acyclic_siblings"
+ancestors = ["py_mtlf.core"]
+ignore_imports = []
+
 [tool.vulture]
 paths = ["src", "vulture_allowlist.py"]
 min_confidence = 60
