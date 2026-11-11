@@ -17,8 +17,7 @@ def feature_intersection(requested: str, supported: str) -> str:
         supported_value = int(supported or "0", 16)
     except ValueError as error:
         raise ValueError("supported features must be hexadecimal bitmasks") from error
-    value = requested_value & supported_value
-    return format(value, "X") if value else ""
+    return format(requested_value & supported_value, "X")
 
 
 def includes_feature(value: str, feature_number: int) -> bool:

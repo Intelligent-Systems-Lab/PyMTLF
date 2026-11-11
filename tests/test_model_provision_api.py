@@ -87,6 +87,24 @@ def test_create_returns_backend_owned_location_and_immediate_seed(settings, bund
     ]
 
 
+def test_create_response_always_carries_negotiated_supp_feats(settings, bundle_path):
+    app, _ = _seeded_app(settings, bundle_path)
+    without_features = _subscription(immediate=False)
+    del without_features["suppFeats"]
+    with TestClient(app) as client:
+        offered = client.post(
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
+            json=_subscription(immediate=False),
+        )
+        silent = client.post(
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
+            json=without_features,
+        )
+
+    assert offered.json()["suppFeats"] == "8"
+    assert silent.json()["suppFeats"] == "0"
+
+
 def test_non_immediate_create_enqueues_notification_and_crud_is_serial(settings, bundle_path):
     app, _ = _seeded_app(settings, bundle_path)
     enqueued = []

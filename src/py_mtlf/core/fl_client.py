@@ -314,17 +314,19 @@ class FLClientEngine:
                 if self._can_accept_protocol_resource(value)
                 else ""
             )
-            value = value.model_copy(
-                update={
-                    "supported_features": feature_intersection(
-                        value.supported_features or "",
-                        accepted_offer,
-                    )
-                },
-                deep=True,
-            )
         else:
             self._validate_preparation_admission(value)
+            accepted_offer = ""
+        # TS 29.520 5.5.6 (suppFeats): the 201 response always carries the negotiated suppFeats.
+        value = value.model_copy(
+            update={
+                "supported_features": feature_intersection(
+                    value.supported_features or "",
+                    accepted_offer,
+                )
+            },
+            deep=True,
+        )
         persistent, _operation = split_candidate_operations(value)
         if not self._capacity.acquire(blocking=False):
             raise FLClientCapacityError("FL client work capacity is exhausted")

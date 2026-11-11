@@ -327,6 +327,8 @@ def test_create_admits_before_async_adrf_preparation(tmp_path):
             time.sleep(0.01)
         assert resource.dataset_job_id == "dataset-job-1"
         datasets.submit_external.assert_called_once()
+        # TS 29.520: the 201 representation carries suppFeats even when nothing was negotiated.
+        assert resource.representation.supported_features == "0"
     finally:
         service.close()
 
@@ -790,7 +792,7 @@ def test_protocol_leaf_refuses_feature_for_unsupported_image_contract(
         payload["mLEventSubscs"][0]["modelInterInfo"] = model_interoperability
         resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
 
-        assert resource.representation.supported_features == ""
+        assert resource.representation.supported_features == "0"
         assert resource.state is FLClientState.READY
         assert resource.protocol_image_dataset is None
     finally:

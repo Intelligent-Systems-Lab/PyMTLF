@@ -209,7 +209,7 @@ def test_candidate_create_returns_lossless_persistent_contract_without_feature(
         assert response.status_code == 201
         assert "/subscriptions/" in response.headers["location"]
         representation = response.json()
-        assert representation["suppFeats"] == ""
+        assert representation["suppFeats"] == "0"
         assert representation["flTopology"]["nfInstanceId"].startswith("aaaaaaaa")
         assert "retainedResultReq" not in representation
         assert "retainedResultReq" not in representation["flTopology"]["children"][0]

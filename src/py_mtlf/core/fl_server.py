@@ -1742,6 +1742,7 @@ class FLServerEngine:
             notifUri=self._callback_uri(participant),
             notifCorreId=participant.notification_correlation_id,
             mlCorreId=process.process_id,
+            suppFeats=feature_mask(),
             mLPreFlag=True,
             mLModelInfos=[
                 MLEventNotification(
