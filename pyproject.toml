@@ -153,10 +153,9 @@ max-public-methods = 20
     "TID251",  # HTTP client built in core/ before the rename to clients/; U1
     "C901",  # too complex (_validated_manifest); U6
 ]
-# closed-loop module outside the unification; HTTP moves in U1, the catch is narrowed during the final cleanup (U6)
+# closed-loop module outside the unification; HTTP moves in U1
 "src/py_mtlf/core/monitor_reconciler.py" = [
     "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-    "BLE001",  # 1 broad catch outside a boundary (_expire); U6
 ]
 # closed-loop delivery module outside the unification; HTTP moves to clients/model_provision.py in U1, the loop is split during the final cleanup (U6)
 "src/py_mtlf/core/notification_delivery.py" = [
