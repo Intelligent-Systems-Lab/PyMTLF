@@ -15,16 +15,15 @@ from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyNodeRole,
     ResolvedHierarchyNode,
 )
-from py_mtlf.wire.ml_model_training import (
+from py_mtlf.wire.fl_topology import (
     FlPolicy,
     FlReportAfter,
     FlStrategy,
     FlTopologyNode,
     FlTopologyReport,
     FlTopologyReportNode,
-    InvalidParameter,
-    RequirementsError,
 )
+from py_mtlf.wire.training_errors import InvalidParameter, RequirementsError
 
 
 class LocalExecutionRole(StrEnum):

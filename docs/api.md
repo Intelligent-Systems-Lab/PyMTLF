@@ -181,7 +181,11 @@ Training-data retrieval and private collection still use these routes:
 
 Standard-shaped private operations return `application/problem+json` errors.
 Malformed request bodies and candidate extension violations return `400` with
-`INVALID_MSG_FORMAT` and, when available, `invalidParams`. Missing resources
+`INVALID_MSG_FORMAT` and, when available, `invalidParams`. Candidate fields on
+a Model Training resource that did not negotiate supported feature 3
+(HierarchicalFLOrch) return `403 ML_MODEL_TRAINING_REQS_NOT_MET` with `suppFeats`
+in `invalidParams`; the FL Client checks PUT and PATCH and the FL Server checks
+notifications. Missing resources
 return `404 RESOURCE_NOT_FOUND`. Unavailable runtime state returns `503` with
 the corresponding cause.
 

@@ -26,8 +26,9 @@ from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.core.nwdaf_context import (
     NwdafContext,
 )
+from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model import MLModelAdrf
-from py_mtlf.wire.ml_model_training import FlTopologyReport, NwdafMLModelTrainNotif
+from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 from py_mtlf.wire.private import SelectedTarget
 
 ROOT_ID = "00000000-0000-4000-8000-000000000001"

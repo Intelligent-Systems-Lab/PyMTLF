@@ -60,12 +60,6 @@
       "reason": "1108 lines now: PyMTLF-owned data collection is deleted; removed by ML2"
     },
     {
-      "path": "src/py_mtlf/wire/ml_model_training.py",
-      "rule": "file-lines",
-      "max": 926,
-      "reason": "926 lines now: candidate-field rules move into wire/, which is split into standard types and fl_topology.py; removed by ML1"
-    },
-    {
       "path": "tests/test_fl_client.py",
       "rule": "file-lines",
       "max": 2333,
@@ -392,13 +386,6 @@
       "reason": "114 lines now: local retraining (runtime.mode: local) is deleted; removed by U1"
     },
     {
-      "path": "src/py_mtlf/wire/ml_model_training.py",
-      "rule": "function-lines",
-      "function": "validate_fl_subscription",
-      "max": 82,
-      "reason": "82 lines now: candidate-field rules move into wire/, which is split into standard types and fl_topology.py; removed by ML1"
-    },
-    {
       "path": "tests/test_fl_branch.py",
       "rule": "function-lines",
       "function": "test_protocol_branch_combines_explicit_and_discovered_candidates_until_ready",
@@ -628,13 +615,6 @@
       "function": "test_fl_client_round_uses_local_image_shard_and_publishes_real_result",
       "max": 151,
       "reason": "151 lines now: drives Client and Server engines directly; rewritten with FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_ml_model_training_wire.py",
-      "rule": "function-lines",
-      "function": "test_candidate_topology_report_recursive_validation_and_bounds",
-      "max": 86,
-      "reason": "86 lines now: covers wire validation that moves with the candidate-field rules; removed by ML1"
     },
     {
       "path": "tests/test_notification_delivery.py",

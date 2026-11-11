@@ -88,7 +88,7 @@ publication, model-state, or experiment-record directories.
 
 PyMTLF accepts the Release 18-shaped Model Training fields implemented in
 `src/py_mtlf/wire/ml_model_training.py` and the following project-defined JSON
-properties:
+properties, whose models and rules live in `src/py_mtlf/wire/fl_topology.py`:
 
 - `flTopology`: recursive topology instruction;
 - `flTopologyReport`: recursive realized-topology report;

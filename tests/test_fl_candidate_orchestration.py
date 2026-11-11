@@ -22,15 +22,15 @@ from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyNodeRole,
     ResolvedHierarchyNode,
 )
-from py_mtlf.wire.ml_model_training import (
+from py_mtlf.wire.fl_topology import (
     FlPolicy,
     FlReportAfter,
     FlStrategy,
     FlTopologyNode,
     FlTopologyReport,
-    RequirementsError,
 )
 from py_mtlf.wire.private import SelectedTarget
+from py_mtlf.wire.training_errors import RequirementsError
 
 ROOT = "00000000-0000-4000-8000-000000000001"
 CHILD_A = "00000000-0000-4000-8000-000000000010"

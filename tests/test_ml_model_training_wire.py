@@ -3,15 +3,15 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from py_mtlf.wire.ml_model_training import (
+from py_mtlf.wire.fl_topology import (
     CANDIDATE_TOPOLOGY_MAX_DEPTH,
     CANDIDATE_TOPOLOGY_MAX_NODES,
+)
+from py_mtlf.wire.ml_model_training import (
     CandidateOperationDescriptor,
-    InvalidMessageError,
     NwdafMLModelTrainNotif,
     NwdafMLModelTrainSubsc,
     NwdafMLModelTrainSubscPatch,
-    RequirementsError,
     TrainingResourceIdentity,
     apply_subscription_patch,
     split_candidate_operations,
@@ -20,6 +20,10 @@ from py_mtlf.wire.ml_model_training import (
     validate_fl_subscription,
 )
 from py_mtlf.wire.reporting import ReportingInformation
+from py_mtlf.wire.training_errors import (
+    InvalidMessageError,
+    RequirementsError,
+)
 
 
 def preparation_payload() -> dict:
@@ -781,92 +785,51 @@ def test_candidate_report_timestamp_requires_strict_rfc3339() -> None:
     assert captured.value.violations[0].parameter.endswith("statusTimestamp")
 
 
-def test_candidate_topology_report_recursive_validation_and_bounds() -> None:
-    duplicate = NwdafMLModelTrainNotif.model_validate(
-        {
-            "notifCorreId": "root-branch-a",
-            "mlCorreId": "hierarchical-fl-001",
-            "flTopologyReport": {
-                "nfInstanceId": "10000000-0000-4000-8000-000000000001",
-                "children": [
-                    {
-                        "nfInstanceId": "10000000-0000-4000-8000-000000000001",
-                        "status": "ACTIVE",
-                        "statusTimestamp": "2026-09-02T06:29:10Z",
-                    }
-                ],
-            },
-        }
+def _validate_report_notification(report: dict) -> None:
+    validate_fl_notification(
+        NwdafMLModelTrainNotif.model_validate(
+            {
+                "notifCorreId": "root-branch-a",
+                "mlCorreId": "hierarchical-fl-001",
+                "flTopologyReport": report,
+            }
+        ),
+        TrainingResourceIdentity(
+            subscription_id="sub-1",
+            ml_correlation_id="hierarchical-fl-001",
+            notification_correlation_id="root-branch-a",
+        ),
     )
-    with pytest.raises(InvalidMessageError, match="unique within the subtree"):
-        validate_fl_notification(
-            duplicate,
-            TrainingResourceIdentity(
-                subscription_id="sub-1",
-                ml_correlation_id="hierarchical-fl-001",
-                notification_correlation_id="root-branch-a",
-            ),
-        )
 
-    report = {
-        "nfInstanceId": "10000000-0000-4000-8000-000000000001",
-        "children": [],
+
+def _report_child(index: int) -> dict:
+    return {
+        "nfInstanceId": f"10000000-0000-4000-8000-{index:012d}",
+        "status": "ACTIVE",
+        "statusTimestamp": "2026-09-02T06:29:10Z",
     }
+
+
+def test_candidate_topology_report_recursive_validation_and_bounds() -> None:
+    root_id = "10000000-0000-4000-8000-000000000001"
+    with pytest.raises(InvalidMessageError, match="unique within the subtree"):
+        _validate_report_notification({"nfInstanceId": root_id, "children": [_report_child(1)]})
+
+    report = {"nfInstanceId": root_id}
     cursor = report
     for index in range(2, CANDIDATE_TOPOLOGY_MAX_DEPTH + 2):
-        child = {
-            "nfInstanceId": f"10000000-0000-4000-8000-{index:012d}",
-            "status": "ACTIVE",
-            "statusTimestamp": "2026-09-02T06:29:10Z",
-            "children": [],
-        }
+        child = _report_child(index)
         cursor["children"] = [child]
         cursor = child
-    cursor.pop("children")
-    too_deep = NwdafMLModelTrainNotif.model_validate(
-        {
-            "notifCorreId": "root-branch-a",
-            "mlCorreId": "hierarchical-fl-001",
-            "flTopologyReport": report,
-        }
-    )
     with pytest.raises(InvalidMessageError, match="maximum topology depth"):
-        validate_fl_notification(
-            too_deep,
-            TrainingResourceIdentity(
-                subscription_id="sub-1",
-                ml_correlation_id="hierarchical-fl-001",
-                notification_correlation_id="root-branch-a",
-            ),
-        )
+        _validate_report_notification(report)
 
     wide_report = {
-        "nfInstanceId": "10000000-0000-4000-8000-000000000001",
-        "children": [
-            {
-                "nfInstanceId": f"10000000-0000-4000-8000-{index:012d}",
-                "status": "ACTIVE",
-                "statusTimestamp": "2026-09-02T06:29:10Z",
-            }
-            for index in range(2, CANDIDATE_TOPOLOGY_MAX_NODES + 2)
-        ],
+        "nfInstanceId": root_id,
+        "children": [_report_child(index) for index in range(2, CANDIDATE_TOPOLOGY_MAX_NODES + 2)],
     }
-    too_wide = NwdafMLModelTrainNotif.model_validate(
-        {
-            "notifCorreId": "root-branch-a",
-            "mlCorreId": "hierarchical-fl-001",
-            "flTopologyReport": wide_report,
-        }
-    )
     with pytest.raises(InvalidMessageError, match="maximum topology node count"):
-        validate_fl_notification(
-            too_wide,
-            TrainingResourceIdentity(
-                subscription_id="sub-1",
-                ml_correlation_id="hierarchical-fl-001",
-                notification_correlation_id="root-branch-a",
-            ),
-        )
+        _validate_report_notification(wide_report)
 
 
 def test_candidate_forward_compatible_enums_remain_lossless() -> None:
@@ -935,14 +898,16 @@ def test_candidate_required_strategy_strings_are_not_blank(
 
 
 @pytest.mark.parametrize(
-    ("field", "path"),
+    ("field", "value", "path"),
     [
-        ("status", "flTopologyReport.children[0].status"),
-        ("retainedResultStatus", "retainedResultStatus"),
+        ("status", " ", "flTopologyReport.children[0].status"),
+        ("retainedResultStatus", " ", "retainedResultStatus"),
+        ("retainedResultStatus", "", "retainedResultStatus"),
     ],
 )
 def test_candidate_forward_compatible_status_strings_are_not_blank(
     field: str,
+    value: str,
     path: str,
 ) -> None:
     payload = {
@@ -960,9 +925,9 @@ def test_candidate_forward_compatible_status_strings_are_not_blank(
         },
     }
     if field == "status":
-        payload["flTopologyReport"]["children"][0][field] = " "
+        payload["flTopologyReport"]["children"][0][field] = value
     else:
-        payload[field] = " "
+        payload[field] = value
     parsed = NwdafMLModelTrainNotif.model_validate(payload)
 
     with pytest.raises(InvalidMessageError) as captured:

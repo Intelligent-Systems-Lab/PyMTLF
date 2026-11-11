@@ -44,11 +44,10 @@ from py_mtlf.core.fl_server import (
     ProtocolPreparationTarget,
     _assign,
 )
-from py_mtlf.wire.ml_model_training import (
-    FlTopologyNode,
-    NwdafMLModelTrainNotif,
-)
+from py_mtlf.wire.fl_topology import FlTopologyNode
+from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 from py_mtlf.wire.private import SelectedTarget
+from py_mtlf.wire.training_errors import RequirementsError
 
 TRAINING = "/nnwdaf-mlmodeltraining/v1/subscriptions"
 
@@ -1584,18 +1583,17 @@ def test_cutover_pending_process_releases_slot_only_after_scope_adoption(tmp_pat
         orchestrator.close()
 
 
-def test_delay_callback_uses_stage_state_without_body_digest(tmp_path):
-    owner_id = "11111111-1111-4111-8111-111111111111"
+WAITING_OWNER = "11111111-1111-4111-8111-111111111111"
+WAITING_SCOPE = scope("scope-a", "000001", WAITING_OWNER)
+
+
+def waiting_engine(tmp_path, process: FLProcess, correlation_id: str):
+    """Return an engine whose process waits for one participant's preparation."""
     participant = FLParticipant(
-        scope=scope("scope-a", "000001", owner_id),
-        candidate=candidate(owner_id, "000001"),
-        notification_correlation_id="delay-client-a",
+        scope=WAITING_SCOPE,
+        candidate=candidate(WAITING_OWNER, "000001"),
+        notification_correlation_id=correlation_id,
         resource_location=f"http://go.example{TRAINING}/resource-a",
-    )
-    process = FLProcess(
-        process_id="process-1",
-        intent=None,
-        execution=flat_execution("ue-communication-default", (participant.scope,)),
     )
     process.state = FLServerState.PREPARATION_WAITING
     process.participants = [participant]
@@ -1610,7 +1608,17 @@ def test_delay_callback_uses_stage_state_without_body_digest(tmp_path):
         client=Mock(),
     )
     orchestrator._processes[process.process_id] = process
-    orchestrator._correlations[participant.notification_correlation_id] = process.process_id
+    orchestrator._correlations[correlation_id] = process.process_id
+    return orchestrator, participant
+
+
+def test_delay_callback_uses_stage_state_without_body_digest(tmp_path):
+    process = FLProcess(
+        process_id="process-1",
+        intent=None,
+        execution=flat_execution("ue-communication-default", (WAITING_SCOPE,)),
+    )
+    orchestrator, participant = waiting_engine(tmp_path, process, "delay-client-a")
     notification = NwdafMLModelTrainNotif.model_validate(
         {
             "notifCorreId": participant.notification_correlation_id,
@@ -1635,29 +1643,33 @@ def test_delay_callback_uses_stage_state_without_body_digest(tmp_path):
         orchestrator.close()
 
 
+def test_candidate_notification_without_negotiated_feature_is_forbidden(tmp_path):
+    # A resource that did not negotiate HierarchicalFLOrch cannot carry candidate fields.
+    process = FLProcess(
+        process_id="process-1",
+        intent=None,
+        execution=flat_execution("ue-communication-default", (WAITING_SCOPE,)),
+    )
+    orchestrator, participant = waiting_engine(tmp_path, process, "flat-client-a")
+    notification = NwdafMLModelTrainNotif.model_validate(
+        {
+            "notifCorreId": participant.notification_correlation_id,
+            "mlCorreId": process.process_id,
+            "flTopologyReport": {"nfInstanceId": WAITING_OWNER},
+        }
+    )
+    try:
+        with pytest.raises(RequirementsError) as captured:
+            orchestrator.receive_notification(notification)
+        assert [item.parameter for item in captured.value.violations] == ["suppFeats"]
+        assert process.state is FLServerState.PREPARATION_WAITING
+    finally:
+        orchestrator.close()
+
+
 def test_preparation_model_callback_is_stage_aware_success(tmp_path):
-    owner_id = "11111111-1111-4111-8111-111111111111"
-    participant = FLParticipant(
-        scope=scope("scope-a", "000001", owner_id),
-        candidate=candidate(owner_id, "000001"),
-        notification_correlation_id="preparation-client-a",
-        resource_location=f"http://go.example{TRAINING}/resource-a",
-    )
     process = FLProcess(process_id="process-1", intent=Mock())
-    process.state = FLServerState.PREPARATION_WAITING
-    process.participants = [participant]
-    orchestrator = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path),
-        FLServerSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        client=Mock(),
-    )
-    orchestrator._processes[process.process_id] = process
-    orchestrator._correlations[participant.notification_correlation_id] = process.process_id
+    orchestrator, participant = waiting_engine(tmp_path, process, "preparation-client-a")
     notification = NwdafMLModelTrainNotif.model_validate(
         {
             "notifCorreId": participant.notification_correlation_id,
@@ -1682,32 +1694,12 @@ def test_preparation_model_callback_is_stage_aware_success(tmp_path):
 
 
 def test_preparation_result_is_recorded_before_termination(tmp_path):
-    owner_id = "11111111-1111-4111-8111-111111111111"
-    participant = FLParticipant(
-        scope=scope("scope-a", "000001", owner_id),
-        candidate=candidate(owner_id, "000001"),
-        notification_correlation_id="preparation-client-a",
-        resource_location=f"http://go.example{TRAINING}/resource-a",
-    )
     process = FLProcess(
         process_id="process-1",
         intent=None,
         hierarchy_plan_id="11111111-1111-4111-8111-111111111112",
     )
-    process.state = FLServerState.PREPARATION_WAITING
-    process.participants = [participant]
-    orchestrator = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path),
-        FLServerSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        client=Mock(),
-    )
-    orchestrator._processes[process.process_id] = process
-    orchestrator._correlations[participant.notification_correlation_id] = process.process_id
+    orchestrator, participant = waiting_engine(tmp_path, process, "preparation-client-a")
     notification = NwdafMLModelTrainNotif.model_validate(
         {
             "notifCorreId": participant.notification_correlation_id,

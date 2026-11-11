@@ -26,9 +26,9 @@ from py_mtlf.core.fl_server import (
 from py_mtlf.core.nwdaf_context import (
     NwdafContext,
 )
+from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAdrf
 from py_mtlf.wire.ml_model_training import (
-    FlTopologyReport,
     NwdafMLModelTrainNotif,
     NwdafMLModelTrainSubsc,
 )

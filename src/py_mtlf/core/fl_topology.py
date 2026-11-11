@@ -14,7 +14,11 @@ from pydantic import (
     model_validator,
 )
 
-from py_mtlf.wire.ml_model_training import FlPolicy, FlReportAfter, FlStrategy
+from py_mtlf.wire.fl_topology import (
+    FlPolicy,
+    FlReportAfter,
+    FlStrategy,
+)
 
 
 class TopologyConfigurationError(ValueError):

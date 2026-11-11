@@ -57,6 +57,7 @@ from py_mtlf.wire.features import (
     feature_mask,
     includes_feature,
 )
+from py_mtlf.wire.fl_topology import FlTopologyNode, require_candidate_feature
 from py_mtlf.wire.internal_api import (
     ML_MODEL_TRAINING_API,
     ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH,
@@ -71,7 +72,6 @@ from py_mtlf.wire.ml_model import MLEventNotification, MLEventSubscription, MLMo
 from py_mtlf.wire.ml_model_training import (
     DataAvReq,
     DCCFEvent,
-    FlTopologyNode,
     MLModelTrainInfo,
     MLTrainReportInfo,
     NwdafMLModelTrainNotif,
@@ -79,6 +79,7 @@ from py_mtlf.wire.ml_model_training import (
     NwdafMLModelTrainSubscPatch,
     TimeWindow,
     TrainingResourceIdentity,
+    has_candidate_notification_fields,
     validate_fl_notification,
 )
 from py_mtlf.wire.private import SelectedTarget
@@ -878,14 +879,10 @@ class FLServerEngine:
             )
             if participant is None:
                 raise KeyError(notification.notification_correlation_id)
-            active_preparation = (
-                process.state
-                in {
-                    FLServerState.PREPARATION_CREATING,
-                    FLServerState.PREPARATION_WAITING,
-                }
-                or participant.preparation_in_progress
-            )
+            active_preparation = participant.preparation_in_progress or process.state in {
+                FLServerState.PREPARATION_CREATING,
+                FLServerState.PREPARATION_WAITING,
+            }
             active_round = not active_preparation and process.state in {
                 FLServerState.ROUND_DISPATCH,
                 FLServerState.ROUND_WAITING,
@@ -908,6 +905,9 @@ class FLServerEngine:
                 expected_round_indicator=identity.expected_round_indicator,
                 notification_method=identity.notification_method,
                 bound_participant_nf_instance_id=participant_id,
+            )
+            require_candidate_feature(
+                has_candidate_notification_fields(notification), participant.accepted_features
             )
             try:
                 validate_fl_notification(notification, identity)

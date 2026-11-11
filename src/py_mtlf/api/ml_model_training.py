@@ -11,10 +11,12 @@ from py_mtlf.api.problems import problem_response
 from py_mtlf.core.fl_client import FLClientCapacityError, FLClientResource
 from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH, TRAINING_CALLBACK_PATH
 from py_mtlf.wire.ml_model_training import (
-    InvalidMessageError,
     NwdafMLModelTrainNotif,
     NwdafMLModelTrainSubsc,
     NwdafMLModelTrainSubscPatch,
+)
+from py_mtlf.wire.training_errors import (
+    InvalidMessageError,
     RequirementsError,
 )
 

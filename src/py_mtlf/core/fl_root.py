@@ -56,14 +56,14 @@ from py_mtlf.core.fl_workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
-from py_mtlf.wire.ml_model import MLEventNotification
-from py_mtlf.wire.ml_model_training import (
+from py_mtlf.wire.fl_topology import (
     FlPolicy,
     FlReportAfter,
     FlStrategy,
     FlTopologyNode,
     FlTopologyReport,
 )
+from py_mtlf.wire.ml_model import MLEventNotification
 
 logger = logging.getLogger(__name__)
 

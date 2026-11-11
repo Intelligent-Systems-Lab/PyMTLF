@@ -71,16 +71,14 @@ from py_mtlf.wire.features import (
     feature_mask,
     includes_feature,
 )
+from py_mtlf.wire.fl_topology import FlTopologyReport, require_candidate_feature
 from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_API, TARGET_URI_HEADER, notification_path
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
 from py_mtlf.wire.ml_model_training import (
     DelayEventNotif,
-    FlTopologyReport,
-    InvalidParameter,
     NwdafMLModelTrainNotif,
     NwdafMLModelTrainSubsc,
     NwdafMLModelTrainSubscPatch,
-    RequirementsError,
     TrainingResourceIdentity,
     apply_subscription_patch,
     has_candidate_patch_fields,
@@ -89,6 +87,10 @@ from py_mtlf.wire.ml_model_training import (
     validate_candidate_subscription_receiver,
     validate_fl_patch,
     validate_fl_subscription,
+)
+from py_mtlf.wire.training_errors import (
+    InvalidParameter,
+    RequirementsError,
 )
 
 logger = logging.getLogger(__name__)
@@ -391,7 +393,9 @@ class FLClientEngine:
             with self._lock:
                 resource = self._required(subscription_id)
                 self._ensure_mutable(resource)
-                self._require_candidate_feature(resource)
+                require_candidate_feature(
+                    candidate_operation, resource.representation.supported_features or ""
+                )
         if value.fl_topology is not None:
             validate_candidate_subscription_receiver(
                 value,
@@ -420,8 +424,9 @@ class FLClientEngine:
             resource = self._required(subscription_id)
             self._ensure_mutable(resource)
             validate_fl_subscription(requested, resource.identity)
-            if candidate_operation:
-                self._require_candidate_feature(resource)
+            require_candidate_feature(
+                candidate_operation, resource.representation.supported_features or ""
+            )
             if self._same_representation(persistent, resource.representation):
                 return copy.deepcopy(resource)
             if resource.state in {
@@ -467,8 +472,9 @@ class FLClientEngine:
             resource = self._required(subscription_id)
             self._ensure_mutable(resource)
             validate_fl_patch(patch, resource.identity)
-            if candidate_operation:
-                self._require_candidate_feature(resource)
+            require_candidate_feature(
+                candidate_operation, resource.representation.supported_features or ""
+            )
             update = patch.model_dump(
                 by_alias=True,
                 exclude_unset=True,
@@ -672,19 +678,6 @@ class FLClientEngine:
             )
             return
         self._start_operation(resource)
-
-    @staticmethod
-    def _require_candidate_feature(resource: FLClientResource) -> None:
-        if resource.hierarchical_feature_negotiated:
-            return
-        raise RequirementsError(
-            [
-                InvalidParameter(
-                    "suppFeats",
-                    "HierarchicalFLOrch was not negotiated for this resource",
-                )
-            ]
-        )
 
     def _can_accept_protocol_resource(self, value) -> bool:
         node = value.fl_topology

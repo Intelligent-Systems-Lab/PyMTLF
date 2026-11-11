@@ -12,7 +12,8 @@ from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyNodeResolver,
     HierarchyNodeRole,
 )
-from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc, RequirementsError
+from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc
+from py_mtlf.wire.training_errors import RequirementsError
 
 ROOT_ID = "00000000-0000-4000-8000-000000000001"
 BRANCH_ID = "00000000-0000-4000-8000-000000000010"

@@ -184,10 +184,6 @@ max-public-methods = 20
     "PLR0915",  # too many statements (_cleanup_request, _store_inbox); ML2
     "BLE001",  # 1 broad catch outside a boundary (_provision); ML2
 ]
-# candidate-field rules move into wire/, which is split into standard types and fl_topology.py (ML1)
-"src/py_mtlf/wire/ml_model_training.py" = [
-    "C901",  # too complex (validate_fl_subscription); ML1
-]
 # covers the deleted data collection (ML2)
 "tests/test_collection_relay.py" = [
     "SLF001",  # 6 private-member accesses; ML2

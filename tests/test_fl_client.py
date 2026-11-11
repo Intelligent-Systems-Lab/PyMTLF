@@ -46,12 +46,14 @@ from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.core.workloads import WorkloadProfile
 from py_mtlf.models import TrainingDataDescriptor
 from py_mtlf.wire.adrf import DataNotification, DataSubscription, NadrfDataStoreRecord
+from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import (
-    FlTopologyReport,
-    InvalidMessageError,
     NwdafMLModelTrainNotif,
     NwdafMLModelTrainSubsc,
     NwdafMLModelTrainSubscPatch,
+)
+from py_mtlf.wire.training_errors import (
+    InvalidMessageError,
     RequirementsError,
 )
 
