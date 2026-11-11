@@ -37,7 +37,6 @@ def _target():
         nfServiceInstanceId="adrf-model",
         serviceName="nadrf-mlmodelmanagement",
         apiRoot="http://adrf.example",
-        selectionSource="NRF",
     )
 
 
@@ -137,11 +136,7 @@ def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
     assert stored.allowed_consumer_ids == (BRANCH_A, LEAF_A)
     assert stored.wire_reference == MLModelAdrf(adrfId=ADRF_ID, storTransId="store-a")
 
-    updated = distribution.update_consumers(
-        "procedure-a",
-        1,
-        [BRANCH_A, BRANCH_B, LEAF_A],
-    )
+    updated = distribution.update_consumers("procedure-a", 1, [BRANCH_A, BRANCH_B, LEAF_A])
     assert updated.allowed_consumer_ids == (BRANCH_A, BRANCH_B, LEAF_A)
 
     retrieved = distribution.retrieve(
@@ -154,26 +149,17 @@ def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
 
     distribution.cleanup("procedure-a", 1)
     assert distribution.snapshot() == ()
+    records = "/nadrf-mlmodelmanagement/v1/mlmodel-store-records"
     assert [(request.method, request.url.path) for request in requests] == [
-        (
-            "POST",
-            "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records",
-        ),
-        (
-            "PUT",
-            "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records/store-a",
-        ),
-        (
-            "GET",
-            "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records",
-        ),
-        (
-            "DELETE",
-            "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records/store-a",
-        ),
+        ("POST", records),
+        ("PUT", f"{records}/store-a"),
+        ("GET", records),
+        ("DELETE", f"{records}/store-a"),
     ]
     assert requests[2].url.params["store-trans-id"] == "store-a"
-    assert all(request.headers["Target-Api-Root"] == "http://adrf.example" for request in requests)
+    assert {request.headers["X-NWDAF-Target-Api-Root"] for request in requests} == {
+        "http://adrf.example"
+    }
     assert resolver.resolve_model.call_args_list[-1].args == (ADRF_ID,)
     client.close()
 
@@ -352,7 +338,7 @@ def test_generation_abort_cleans_all_known_round_records():
 
     assert distribution.snapshot() == ()
     assert deleted == [
-        "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records/store-21",
-        "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records/store-22",
+        "/nadrf-mlmodelmanagement/v1/mlmodel-store-records/store-21",
+        "/nadrf-mlmodelmanagement/v1/mlmodel-store-records/store-22",
     ]
     client.close()

@@ -1,3 +1,4 @@
+import json
 import threading
 from unittest.mock import Mock
 
@@ -23,15 +24,35 @@ def resolver() -> Mock:
                 nfServiceInstanceId="monitor-a",
                 serviceName="nnwdaf-mlmodelmonitor",
                 apiRoot="http://nwdaf-a.example",
-                selectionSource="NRF",
             )
         )
     )
 
 
-def test_create_publishes_owner_identity_and_records_owned_projection(settings):
+def test_subscription_create_and_delete_follow_the_go_internal_api_example(
+    settings,
+    monkeypatch,
+):
+    # Contract section 9.8 (B9): PyMTLF-C subscribes at AnLF-A through Go-C.
+    location = (
+        "http://127.0.0.1:8080/nnwdaf-mlmodelmonitor/v1/subscriptions/"
+        "0d4e8b6a-3f2c-4a1e-8b7d-6c5e4f3a2b1c"
+    )
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204, headers={"X-NWDAF-Response-Source": "PEER"})
+        return httpx.Response(
+            201,
+            headers={"Location": location, "X-NWDAF-Response-Source": "PEER"},
+            content=request.content,
+        )
+
+    session = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr("py_mtlf.core.monitor_reconciler.httpx.Client", lambda **_: session)
     state_lock = threading.RLock()
-    projection = context_client()
     registrations = MonitorRegistrationStore(state_lock)
     subscriptions = MonitorSubscriptionProjectionStore(state_lock)
     registration = registrations.create(
@@ -41,37 +62,47 @@ def test_create_publishes_owner_identity_and_records_owned_projection(settings):
             mLEvent="UE_COMMUNICATION",
         )
     )
+    target = SelectedTarget(
+        nfInstanceId="11111111-1111-4111-8111-111111111111",
+        nfServiceInstanceId="monitor-a",
+        serviceName="nnwdaf-mlmodelmonitor",
+        apiRoot="http://127.0.0.1:8080",
+    )
     reconciler = MonitorSubscriptionReconciler(
         settings.model_monitor,
-        projection,
+        context_client(
+            nf_instance_id="33333333-3333-4333-8333-333333333333",
+            api_root="http://127.0.0.1:8280",
+            internal_api_root="http://127.0.0.1:8290",
+            mtlf_endpoint="http://127.0.0.1:9292",
+        ),
         registrations,
         subscriptions,
-        resolver(),
+        Mock(resolve=Mock(return_value=target)),
         state_lock,
-    )
-    accepted = reconciler._subscription_for(registration)
-    reconciler._request = Mock(
-        return_value=httpx.Response(
-            status_code=201,
-            headers={"Location": "http://go.internal/subscriptions/monitor-a"},
-            json=accepted.model_dump(by_alias=True, exclude_none=True, mode="json"),
-        )
     )
 
     reconciler._create(registration.registration_id)
+    reconciler._delete(registration.registration_id)
 
-    request = reconciler._request.call_args
-    assert request.kwargs["headers"] == {
-        "X-NWDAF-Monitor-Registration-Id": registration.registration_id,
-        "X-NWDAF-Target-Nf-Instance-Id": "11111111-1111-4111-8111-111111111111",
-        "X-NWDAF-Target-Nf-Service-Instance-Id": "monitor-a",
-        "X-NWDAF-Target-Api-Root": "http://nwdaf-a.example",
-        "X-NWDAF-Target-Selection-Source": "NRF",
-    }
-    restored = subscriptions.snapshot()
-    assert len(restored) == 1
-    assert restored[0].owner_registration_id == registration.registration_id
-    assert reconciler.owns(registration.registration_id, "monitor-a")
+    create, delete = requests
+    body = json.loads(create.content)
+    assert (create.method, str(create.url)) == (
+        "POST",
+        "http://127.0.0.1:8290/nnwdaf-mlmodelmonitor/v1/subscriptions",
+    )
+    assert create.headers["X-NWDAF-Target-Api-Root"] == "http://127.0.0.1:8080"
+    assert body["modelIds"] == [1]
+    assert body["notificationUri"] == (
+        f"http://127.0.0.1:9292/callbacks/monitor/{body['notifCorrId']}"
+    )
+    assert (delete.method, str(delete.url)) == (
+        "DELETE",
+        "http://127.0.0.1:8290/nnwdaf-mlmodelmonitor/v1/subscriptions/"
+        "0d4e8b6a-3f2c-4a1e-8b7d-6c5e4f3a2b1c",
+    )
+    assert delete.headers["X-NWDAF-Target-Api-Root"] == "http://127.0.0.1:8080"
+    assert subscriptions.snapshot() == ()
 
 
 def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
@@ -106,7 +137,12 @@ def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
         suffix = "old" if registration is old else "new"
         return httpx.Response(
             status_code=201,
-            headers={"Location": f"http://go.internal/subscriptions/monitor-{suffix}"},
+            headers={
+                "Location": (
+                    "http://nwdaf-a.example/nnwdaf-mlmodelmonitor/v1/subscriptions/"
+                    f"monitor-{suffix}"
+                )
+            },
             json=accepted.model_dump(by_alias=True, exclude_none=True, mode="json"),
         )
 
@@ -153,7 +189,9 @@ def test_watchdog_expires_monitor_without_replaying_failed_cleanup(settings):
     reconciler._request = Mock(
         return_value=httpx.Response(
             status_code=201,
-            headers={"Location": "http://go.internal/subscriptions/monitor-a"},
+            headers={
+                "Location": "http://nwdaf-a.example/nnwdaf-mlmodelmonitor/v1/subscriptions/monitor-a"
+            },
             json=accepted.model_dump(by_alias=True, exclude_none=True, mode="json"),
         )
     )

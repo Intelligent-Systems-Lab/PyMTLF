@@ -13,7 +13,11 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = load_settings(args.config)
-    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+    repository = ArtifactRepository(
+        settings.storage.artifact_root,
+        settings.artifact,
+        settings.external_server.base_url,
+    )
     repository.open()
     metadata = repository.publish(args.artifact)
     print(

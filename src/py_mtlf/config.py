@@ -26,6 +26,18 @@ class ServerSettings(FrozenSettings):
         return value
 
 
+class ExternalServerSettings(ServerSettings):
+    """Listener for connections that do not pass through Go: downloads and testbed control."""
+
+    port: int = Field(default=9094, ge=1, le=65535)
+    base_url: str = "http://127.0.0.1:9094"
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        return _validate_http_base_url(value, "external_server.base_url")
+
+
 class StorageSettings(FrozenSettings):
     artifact_root: Path = Path("data/artifacts")
 
@@ -115,16 +127,10 @@ def _validate_http_base_url(value: str, field_name: str) -> str:
 
 
 class ArtifactSettings(FrozenSettings):
-    public_base_url: str = "http://127.0.0.1:9092"
     max_compressed_bytes: int = Field(default=256 * 1024 * 1024, gt=0)
     max_extracted_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
     max_single_file_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
     max_entries: int = Field(default=32, gt=0)
-
-    @field_validator("public_base_url")
-    @classmethod
-    def validate_public_base_url(cls, value: str) -> str:
-        return _validate_http_base_url(value, "artifact.public_base_url")
 
     @model_validator(mode="after")
     def validate_limits(self) -> "ArtifactSettings":
@@ -492,7 +498,6 @@ class ClientTrainingSettings(FrozenSettings):
 
 
 class FLServerSettings(FrozenSettings):
-    callback_uri: str = "http://127.0.0.1:9092/internal/v1/ml-model-training/notifications"
     preparation_timeout_seconds: int = Field(default=300, gt=0, le=86400)
     preparation_data_window_seconds: int = Field(default=3600, gt=0, le=604800)
     round_timeout_seconds: int = Field(default=300, gt=0, le=86400)
@@ -502,17 +507,6 @@ class FLServerSettings(FrozenSettings):
     delay_policy: DelayPolicySettings = DelayPolicySettings()
     cleanup: CleanupSettings = CleanupSettings()
     final_validation: ValidationSettings = ValidationSettings()
-
-    @field_validator("callback_uri")
-    @classmethod
-    def validate_callback_uri(cls, value: str) -> str:
-        value = value.strip()
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(
-                "federated_learning.server.callback_uri must be an absolute HTTP(S) URI"
-            )
-        return value
 
 
 class TopologySettings(FrozenSettings):
@@ -605,7 +599,6 @@ class ExperimentRecordingSettings(FrozenSettings):
 class FederatedLearningSettings(FrozenSettings):
     workspace_root: Path = Path("data/fl-workspaces")
     workspace_ttl_seconds: int = Field(default=3600, gt=0)
-    public_base_url: str = "http://127.0.0.1:9092"
     request_timeout_seconds: float = Field(default=300, gt=0, le=3600)
     artifact_download: ArtifactDownloadSettings = ArtifactDownloadSettings()
     server: FLServerSettings | None = None
@@ -622,11 +615,6 @@ class FederatedLearningSettings(FrozenSettings):
         if isinstance(value, str) and not value.strip():
             raise ValueError("federated_learning.workspace_root must not be blank")
         return value
-
-    @field_validator("public_base_url")
-    @classmethod
-    def validate_public_base_url(cls, value: str) -> str:
-        return _validate_http_base_url(value, "federated_learning.public_base_url")
 
     @model_validator(mode="after")
     def validate_orchestration_configuration(self) -> "FederatedLearningSettings":
@@ -733,7 +721,6 @@ class NotificationSettings(FrozenSettings):
 
 
 class ModelMonitorSettings(FrozenSettings):
-    callback_uri: str = "http://127.0.0.1:9092/internal/v1/ml-model-monitor/notifications"
     report_period_seconds: int = Field(default=90, gt=0)
     missed_report_threshold: int = Field(default=2, gt=0, le=20)
     watchdog_grace_seconds: int = Field(default=30, ge=0, le=3600)
@@ -741,15 +728,6 @@ class ModelMonitorSettings(FrozenSettings):
     discovery_timeout_seconds: float = Field(default=30, gt=0, le=300)
     retry_interval_seconds: float = Field(default=1, gt=0, le=300)
     retry_max_interval_seconds: float = Field(default=30, gt=0, le=600)
-
-    @field_validator("callback_uri")
-    @classmethod
-    def validate_callback_uri(cls, value: str) -> str:
-        value = value.strip()
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("model_monitor.callback_uri must be an absolute HTTP(S) URI")
-        return value
 
     @model_validator(mode="after")
     def validate_retry(self) -> "ModelMonitorSettings":
@@ -846,6 +824,7 @@ class LogSettings(FrozenSettings):
 
 class Settings(FrozenSettings):
     server: ServerSettings = ServerSettings()
+    external_server: ExternalServerSettings = ExternalServerSettings()
     runtime: RuntimeSettings = RuntimeSettings()
     containing_nwdaf: ContainingNwdafSettings = ContainingNwdafSettings()
     storage: StorageSettings = StorageSettings()

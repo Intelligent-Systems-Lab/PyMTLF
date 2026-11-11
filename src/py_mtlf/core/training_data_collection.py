@@ -869,7 +869,7 @@ class TrainingDataCollectionManager:
 
     def _generation(self) -> str:
         try:
-            return self._context.get().containing_nwdaf_process_instance_id
+            return self._context.get().nf_instance_id
         except RuntimeError as error:
             raise CollectionManagerError(
                 503,

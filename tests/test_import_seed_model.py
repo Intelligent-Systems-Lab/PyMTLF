@@ -68,7 +68,11 @@ def test_import_traffic_seed_uses_current_contract(tmp_path):
     assert "bundle_schema_version" not in value
     assert "file_digests" not in value
     assert names == {"config.json", "model.py", "model.npy", "scaler.pkl"}
-    repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings())
+    repository = ArtifactRepository(
+        tmp_path / "artifacts",
+        ArtifactSettings(),
+        "http://127.0.0.1:9094",
+    )
     repository.open()
     repository.publish(output)
 
@@ -91,7 +95,11 @@ def test_import_image_seed_records_protocol_event_and_omits_scaler(tmp_path):
     assert value["model_interoperability"] == "pymtlf-image-classification-mnist"
     assert "SCALER_PATH" not in value
     assert names == {"config.json", "model.py", "model.npy"}
-    repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings())
+    repository = ArtifactRepository(
+        tmp_path / "artifacts",
+        ArtifactSettings(),
+        "http://127.0.0.1:9094",
+    )
     repository.open()
     repository.publish(output)
 
@@ -134,7 +142,11 @@ def test_image_bundle_rejects_invalid_profile_inventory_or_model_contract(
         model_interoperability="image-classification-pytorch",
     )
     rewrite_bundle(source, candidate, **rewrite)
-    repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings())
+    repository = ArtifactRepository(
+        tmp_path / "artifacts",
+        ArtifactSettings(),
+        "http://127.0.0.1:9094",
+    )
     repository.open()
 
     with pytest.raises(InvalidArtifactError, match=expected):

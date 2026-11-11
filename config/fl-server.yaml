@@ -6,6 +6,14 @@ server:
   # HTTP listen port for this PyMTLF process.
   port: 9092
 
+# Listener for connections that do not pass through Go: model downloads
+# and the testbed training trigger. Go's backend endpoint points at server.
+external_server:
+  binding_host: "127.0.0.1"
+  port: 9192
+  # Address other NFs use to reach this listener.
+  base_url: "http://127.0.0.1:9192"
+
 runtime:
   # Federated engine presence is selected by the server/client sections below.
   mode: "federated"
@@ -33,8 +41,6 @@ cutover:
   retry_interval_seconds: 5
 
 artifact:
-  # Origin from which completed model bundles are downloaded.
-  public_base_url: "http://127.0.0.1:9092"
   max_compressed_bytes: 268435456
   max_extracted_bytes: 1073741824
   max_single_file_bytes: 536870912
@@ -47,15 +53,13 @@ federated_learning:
   lifecycle:
     terminal_status_ttl_seconds: 3600
     tombstone_ttl_seconds: 3600
-  # Origin advertised for temporary global-model downloads by Clients.
-  public_base_url: "http://127.0.0.1:9092"
   # Timeout for discovery, subscription, update, and cleanup HTTP requests.
   request_timeout_seconds: 300
   artifact_download:
     # Trusted Client origins from which round-local bundles may be downloaded.
     allowed_origins:
-      - "http://127.0.0.1:9093"
-      - "http://127.0.0.1:9094"
+      - "http://127.0.0.1:9193"
+      - "http://127.0.0.1:9194"
     timeout_seconds: 300
   orchestration:
     mode: "flat"
@@ -66,8 +70,6 @@ federated_learning:
     private_api:
       enabled: false
   server:
-    # Standard-shaped Model Training notification callback routed to this backend.
-    callback_uri: "http://127.0.0.1:9092/internal/v1/ml-model-training/notifications"
     # Initial preparation deadline offered to every selected Client.
     preparation_timeout_seconds: 300
     # Historical data interval requested from each Client during preparation.
@@ -115,8 +117,6 @@ notification:
   max_backoff_seconds: 2
 
 model_monitor:
-  # Callback receiving periodic accuracy reports from model consumers.
-  callback_uri: "http://127.0.0.1:9092/internal/v1/ml-model-monitor/notifications"
   report_period_seconds: 90
   # Cancel the monitor after two missed periods plus a 30-second grace window.
   missed_report_threshold: 2

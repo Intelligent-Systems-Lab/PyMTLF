@@ -7,9 +7,16 @@ from dataclasses import dataclass
 import httpx
 
 from py_mtlf.config import NotificationSettings
+from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.provision_store import ProvisionResource, ProvisionResourceStore
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog, ModelVersionKey
 from py_mtlf.wire.features import MODEL_PROVISION_EXT_FEATURE, includes_feature
+from py_mtlf.wire.internal_api import (
+    ML_MODEL_PROVISION_API,
+    TARGET_URI_HEADER,
+    notification_path,
+    peer_response_invalid,
+)
 from py_mtlf.wire.ml_model import MLModelProvisionNotification
 
 logger = logging.getLogger(__name__)
@@ -33,9 +40,11 @@ class ProvisionNotificationDispatcher:
         settings: NotificationSettings,
         store: ProvisionResourceStore,
         catalog: ModelCatalog,
+        nwdaf_context: NwdafContextClient,
         on_delivered: Callable[[tuple[FamilyKey, ...]], None] | None = None,
     ) -> None:
         self._settings = settings
+        self._nwdaf_context = nwdaf_context
         self._store = store
         self._catalog = catalog
         self._on_delivered = on_delivered or (lambda _model_keys: None)
@@ -123,10 +132,7 @@ class ProvisionNotificationDispatcher:
             timeout=self._settings.request_timeout_seconds,
             follow_redirects=False,
         ) as client:
-            response = client.post(
-                str(resource.representation.notification_uri),
-                json=payload,
-            )
+            response = self._post(client, resource, payload)
         return response.status_code
 
     def _deliver_loop(self, subscription_id: str) -> None:
@@ -164,11 +170,10 @@ class ProvisionNotificationDispatcher:
                         timeout=self._settings.request_timeout_seconds,
                         follow_redirects=False,
                     ) as client:
-                        response = client.post(
-                            str(desired.resource.representation.notification_uri),
-                            json=payload,
-                        )
-                    if response.status_code == 204:
+                        response = self._post(client, desired.resource, payload)
+                    if response.status_code == 204 and not peer_response_invalid(
+                        response.headers
+                    ):
                         delivered_keys = tuple(
                             sorted(
                                 {
@@ -230,6 +235,20 @@ class ProvisionNotificationDispatcher:
                 ):
                     self._active.add(subscription_id)
                     self._executor.submit(self._deliver_loop, subscription_id)
+
+    def _post(
+        self,
+        client: httpx.Client,
+        resource: ProvisionResource,
+        payload: list[dict],
+    ) -> httpx.Response:
+        # Contract section 9.2: the notification leaves through the containing Go NWDAF.
+        return client.post(
+            self._nwdaf_context.get().internal_api_root
+            + notification_path(ML_MODEL_PROVISION_API),
+            headers={TARGET_URI_HEADER: str(resource.representation.notification_uri)},
+            json=payload,
+        )
 
     def _payload(self, resource: ProvisionResource) -> list[dict]:
         notifications = self._catalog.notifications(

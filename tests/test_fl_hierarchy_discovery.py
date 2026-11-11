@@ -137,7 +137,7 @@ def test_exact_hierarchy_discovery_resolves_required_capabilities(
     observed_at = datetime(2026, 9, 4, 9, 0, tzinfo=UTC)
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/internal/v1/nrf/nf-instances"
+        assert request.url.path == "/nnrf-disc/v1/nf-instances"
         params = request.url.params
         assert params["target-nf-type"] == "NWDAF"
         assert params["requester-nf-type"] == "NWDAF"

@@ -24,6 +24,7 @@ from py_mtlf.api import (
     training_data_collection,
 )
 from py_mtlf.api.private_collection_transport import PrivateCollectionBodyMiddleware
+from py_mtlf.api.problems import problem_response, validation_error_invalid_params
 from py_mtlf.config import PrivateAPITrainingDataSettings, Settings
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
 from py_mtlf.core.adrf_discovery import AdrfResolver
@@ -55,11 +56,7 @@ from py_mtlf.core.monitor_store import (
     MonitorSubscriptionProjectionStore,
 )
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
-from py_mtlf.core.nwdaf_context import (
-    CapabilityConsistencyChecker,
-    ContainingNwdafGenerationMonitor,
-    NwdafContextClient,
-)
+from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
 from py_mtlf.core.provision_store import ProvisionResourceStore
 from py_mtlf.core.publication import PublicationCoordinator
@@ -87,12 +84,13 @@ def create_app(
     settings: Settings,
     *,
     artifact_repository: ArtifactRepository | None = None,
-    capability_checker: CapabilityConsistencyChecker | None = None,
     nwdaf_context_client: NwdafContextClient | None = None,
     collection_relay_client: CollectionRelayClient | None = None,
 ) -> FastAPI:
     artifact_repository = artifact_repository or ArtifactRepository(
-        settings.storage.artifact_root, settings.artifact
+        settings.storage.artifact_root,
+        settings.artifact,
+        settings.external_server.base_url,
     )
     state_lock = threading.RLock()
     seed_catalog = SeedCatalog(
@@ -106,15 +104,16 @@ def create_app(
         seed_catalog,
     )
     provision_store = ProvisionResourceStore(seed_catalog, state_lock)
-    provision_notifications = ProvisionNotificationDispatcher(
-        settings.notification,
-        provision_store,
-        seed_catalog,
-    )
     runtime = RuntimeState(process_instance_id=str(uuid4()), mode=settings.runtime.mode)
     nwdaf_context = nwdaf_context_client or NwdafContextClient(
         settings.containing_nwdaf.internal_api_root,
         settings.containing_nwdaf.request_timeout_seconds,
+    )
+    provision_notifications = ProvisionNotificationDispatcher(
+        settings.notification,
+        provision_store,
+        seed_catalog,
+        nwdaf_context,
     )
     experiment_recording_settings = settings.federated_learning.experiment_recording
     experiment_recorder = (
@@ -125,17 +124,6 @@ def create_app(
         if experiment_recording_settings is not None
         else None
     )
-    capability_checker = capability_checker or CapabilityConsistencyChecker(
-        nwdaf_context,
-        configured_server=settings.federated_learning.server is not None,
-        configured_client=settings.federated_learning.client is not None,
-    )
-    generation_monitor = ContainingNwdafGenerationMonitor(
-        nwdaf_context,
-        capability_checker,
-        configured_server=settings.federated_learning.server is not None,
-        configured_client=settings.federated_learning.client is not None,
-    )
     monitor_registrations = MonitorRegistrationStore(state_lock)
     monitor_subscriptions = MonitorSubscriptionProjectionStore(state_lock)
     adrf_resolver = AdrfResolver(settings.adrf, nwdaf_context)
@@ -144,7 +132,11 @@ def create_app(
         adrf_resolver,
         nwdaf_context,
     )
-    fl_workspace = FLWorkspace(settings.federated_learning, settings.artifact)
+    fl_workspace = FLWorkspace(
+        settings.federated_learning,
+        settings.artifact,
+        settings.external_server.base_url,
+    )
     local_training = settings.local_training
     fl_client_settings = settings.federated_learning.client
     fl_server_settings = settings.federated_learning.server
@@ -152,7 +144,6 @@ def create_app(
         tombstone_ttl_seconds=(
             settings.federated_learning.lifecycle.tombstone_ttl_seconds
         ),
-        admission_ready=generation_monitor.ready,
     )
 
     def resume_published_cutover(publication_record, model) -> None:
@@ -361,42 +352,6 @@ def create_app(
                 ),
             )
 
-    def reset_containing_nwdaf_generation(reason: str) -> None:
-        logger.warning("Discarding FL state after containing NWDAF reset: %s", reason)
-        if training_data_collection_manager is not None:
-            training_data_collection_manager.abort_generation(reason)
-        publication.abort_generation()
-        errors: list[Exception] = []
-        for owner in (fl_coordinator, fl_client, fl_server):
-            if owner is None:
-                continue
-            try:
-                owner.abort_generation(reason)
-            except Exception as error:
-                errors.append(error)
-                logger.exception(
-                    "Containing NWDAF generation cleanup failed owner=%s",
-                    type(owner).__name__,
-                )
-        try:
-            round_model_distribution.abort_generation(reason)
-        except Exception as error:
-            errors.append(error)
-            logger.exception(
-                "Containing NWDAF generation round-model cleanup failed"
-            )
-        accuracy_policy.abort_generation()
-        fl_experiments.reset_generation()
-        try:
-            fl_workspace.reset_generation()
-        except Exception as error:
-            errors.append(error)
-            logger.exception("Containing NWDAF generation workspace cleanup failed")
-        if errors:
-            raise RuntimeError("containing NWDAF generation cleanup was incomplete")
-
-    generation_monitor.set_reset_callback(reset_containing_nwdaf_generation)
-
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         del app
@@ -420,13 +375,11 @@ def create_app(
             if training_coordinator is not None:
                 training_coordinator.open()
             runtime.artifact_status = "ready"
-            generation_monitor.open()
             runtime.accepting_requests = True
             logger.info("MTLF backend startup complete ready=%s", runtime.ready)
             yield
         finally:
             runtime.accepting_requests = False
-            generation_monitor.stop()
             if training_data_collection_manager is not None:
                 training_data_collection_manager.shutdown()
             publication.stop()
@@ -472,8 +425,6 @@ def create_app(
     app.state.provision_store = provision_store
     app.state.provision_notifications = provision_notifications
     app.state.nwdaf_context = nwdaf_context
-    app.state.capability_checker = capability_checker
-    app.state.generation_monitor = generation_monitor
     app.state.monitor_registrations = monitor_registrations
     app.state.monitor_subscriptions = monitor_subscriptions
     app.state.monitor_reconciler = monitor_reconciler
@@ -497,7 +448,6 @@ def create_app(
     app.state.round_model_distribution = round_model_distribution
     app.state.state_lock = state_lock
     app.include_router(health.router)
-    app.include_router(artifacts.router)
     app.include_router(training_data.router)
     app.include_router(adrf.router)
     if training_data_collection_manager is not None:
@@ -507,51 +457,59 @@ def create_app(
     if settings.runtime.mode == "local" or fl_server is not None:
         app.include_router(ml_model_provision.router)
         app.include_router(ml_model_monitor.router)
-    if fl_client is not None or fl_server is not None:
+        app.include_router(ml_model_monitor.callback_router)
+    if fl_client is not None:
         app.include_router(ml_model_training.router)
+    if fl_server is not None:
+        app.include_router(ml_model_training.callback_router)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    return app
+
+
+def create_external_app(app: FastAPI) -> FastAPI:
+    """Build the listener for connections that do not pass through Go (contract section 3.3).
+
+    It shares the objects of the internal app, whose lifespan opens and closes them.
+    """
+    external = FastAPI(title="PyMTLF external", version="0.1.0")
+    external.state = app.state
+    external.include_router(artifacts.router)
+    settings = app.state.settings
     if (
-        fl_coordinator is not None
+        app.state.fl_coordinator is not None
         and settings.federated_learning.training_trigger.private_api.enabled
     ):
-        app.include_router(federated_learning.router)
+        external.include_router(federated_learning.router)
+    external.add_exception_handler(RequestValidationError, _validation_error_handler)
+    return external
 
-    @app.exception_handler(RequestValidationError)
-    async def validation_error_handler(
-        request: Request, exc: RequestValidationError
-    ) -> JSONResponse:
-        if request.url.path.startswith(
-            (
-                "/internal/v1/ml-model-",
-                "/internal/v1/adrf-data-management/",
-                "/internal/v1/federated-learning/",
-                "/internal/v1/training-data-collections",
-                "/callbacks/upf-event-exposure",
-            )
-        ):
-            from py_mtlf.api.problems import (
-                problem_response,
-                validation_error_invalid_params,
-            )
 
-            return problem_response(
-                status.HTTP_400_BAD_REQUEST,
-                "Bad Request",
-                "request validation failed",
-                cause="INVALID_MSG_FORMAT",
-                invalid_params=validation_error_invalid_params(exc.errors()),
-            )
-        del exc
-        payload = PrivateError(
-            code="VALIDATION_ERROR",
-            message="request validation failed",
-            retryable=False,
+async def _validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    if request.url.path.startswith(
+        (
+            "/nnwdaf-",
+            "/callbacks/",
+            "/internal/v1/adrf-data-management/",
+            "/internal/v1/federated-learning/",
+            "/internal/v1/training-data-collections",
         )
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content=payload.model_dump(mode="json"),
+    ):
+        return problem_response(
+            status.HTTP_400_BAD_REQUEST,
+            "Bad Request",
+            "request validation failed",
+            cause="INVALID_MSG_FORMAT",
+            invalid_params=validation_error_invalid_params(exc.errors()),
         )
-
-    return app
+    payload = PrivateError(
+        code="VALIDATION_ERROR",
+        message="request validation failed",
+        retryable=False,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content=payload.model_dump(mode="json"),
+    )
 
 
 def _prepare_workspace(root: Path) -> None:

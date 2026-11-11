@@ -2,10 +2,19 @@
 
 ## Scope and Ownership
 
-PyMTLF is a private backend of one containing Go NWDAF. These routes are not
-public 3GPP SBI endpoints. The Go NWDAF owns public SBI paths, peer transport,
-subscription resource creation, NRF access, and ADRF forwarding. PyMTLF owns
-the backend state and decisions reached through the private routes below.
+PyMTLF is a private backend of one containing Go NWDAF. The Go NWDAF owns the
+public SBI surface, peer transport, NRF access, and ADRF forwarding. PyMTLF owns
+the backend state and decisions reached through the routes below. Go forwards
+standard-API requests to PyMTLF at the same standard paths, so the Model
+Provision, Model Monitor, and Model Training routes use 3GPP API names, and
+PyMTLF owns their resource identifiers.
+
+PyMTLF serves two listeners:
+
+| Listener | Settings | Routes |
+| --- | --- | --- |
+| Internal | `server` | Requests forwarded by Go, callbacks under the MTLF endpoint, and readiness. |
+| External | `external_server` | Model and round-artifact downloads and the private training trigger. |
 
 The implementation is authoritative:
 
@@ -23,14 +32,10 @@ FastAPI exposes the exact running schema through `/openapi.json`, `/docs`, and
 | --- | --- |
 | Always | readiness, artifact download, training-data descriptors, ADRF retrieval notifications |
 | `runtime.mode: local` | Model Provision and Model Monitor routes |
-| FL Server engine | Model Provision, Model Monitor, Model Training notification ingress |
+| FL Server engine | Model Provision, Model Monitor, Model Training notification callbacks |
 | FL Client engine | Model Training subscription create, replace, patch, and delete |
 | Private training-data collection | collection-control and UPF callback routes |
 | Top-level coordinator with private trigger enabled | federated training-request routes |
-
-The shared Model Training router is mounted when either FL engine is enabled.
-An operation returns `503 SERVICE_NOT_AVAILABLE` when its required engine is
-not enabled in that process.
 
 ## Complete Inbound Route Summary
 
@@ -38,9 +43,9 @@ not enabled in that process.
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |
-| Operator or containing Go NWDAF | `GET /health/ready` | `200` or `503` | Report process identity, runtime mode, artifact readiness, enabled engines, advertised engines, and capability consistency. |
-| Model consumer | `GET /internal/v1/artifacts/{artifact_key}` | `200` | Download an immutable completed-model bundle. |
-| FL peer | `GET /internal/v1/fl-artifacts/{process_id}/{participant_id}/{round_indicator}/{role}/{digest}` | `200` | Download a temporary round artifact by its exact identity and digest. |
+| Operator | `GET /health/ready` (internal) | `200` or `503` | Report process identity, runtime mode, and artifact readiness. |
+| Model consumer | `GET /internal/v1/artifacts/{artifact_key}` (external) | `200` | Download an immutable completed-model bundle. |
+| FL peer | `GET /internal/v1/fl-artifacts/{process_id}/{participant_id}/{round_indicator}/{role}/{digest}` (external) | `200` | Download a temporary round artifact by its exact identity and digest. |
 
 Completed bundles use immutable cache headers and a SHA-256 ETag. Round
 artifacts are temporary workspace objects and are removed with their FL
@@ -70,22 +75,23 @@ trigger.
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |
-| PyAnLF through Go | `POST /internal/v1/ml-model-provision/subscriptions` | `201` | Create a provision resource. |
-| PyAnLF through Go | `PUT /internal/v1/ml-model-provision/subscriptions/{subscription_id}` | `200` | Replace a provision resource. |
-| PyAnLF through Go | `DELETE /internal/v1/ml-model-provision/subscriptions/{subscription_id}` | `204` | Delete a provision resource and cancel pending delivery. |
+| PyAnLF through Go | `POST /nnwdaf-mlmodelprovision/v1/subscriptions` | `201` | Create a provision resource. |
+| PyAnLF through Go | `PUT /nnwdaf-mlmodelprovision/v1/subscriptions/{subscription_id}` | `200` | Replace a provision resource. |
+| PyAnLF through Go | `DELETE /nnwdaf-mlmodelprovision/v1/subscriptions/{subscription_id}` | `204` | Delete a provision resource and cancel pending delivery. |
 
 The request and response use the implemented Release 18-shaped
 `NwdafMLModelProvSubsc` representation. Immediate reporting may include the
 matching model notification in the response; otherwise PyMTLF dispatches the
-notification asynchronously through Go.
+notification asynchronously through Go with
+`POST /internal/notifications/nnwdaf-mlmodelprovision`.
 
 ### Model Monitor
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |
-| PyAnLF through Go | `POST /internal/v1/ml-model-monitor/registrations` | `201` | Register one local model-use scope. |
-| PyAnLF through Go | `DELETE /internal/v1/ml-model-monitor/registrations/{registration_id}` | `204` | Remove the scope and reconcile its downstream monitor subscription. |
-| Go NWDAF | `POST /internal/v1/ml-model-monitor/notifications` | `204` | Deliver an accuracy-monitoring notification. |
+| PyAnLF through Go | `POST /nnwdaf-mlmodelmonitor/v1/registrations` | `201` | Register one local model-use scope. |
+| PyAnLF through Go | `DELETE /nnwdaf-mlmodelmonitor/v1/registrations/{registration_id}` | `204` | Remove the scope and reconcile its downstream monitor subscription. |
+| Producer NWDAF through Go | `POST /callbacks/monitor/{notifCorrId}` | `204` | Deliver an accuracy-monitoring notification. |
 
 Monitor notifications are correlated by `notifCorrId`. In local mode a
 degradation decision may start local retraining. In federated mode it may
@@ -96,25 +102,16 @@ degradation trigger is enabled.
 
 | Caller | Method and path | Success | Required engine |
 | --- | --- | --- | --- |
-| Peer NWDAF through Go | `POST /internal/v1/ml-model-training/subscriptions` | `201` | FL Client |
-| Peer NWDAF through Go | `PUT /internal/v1/ml-model-training/subscriptions/{subscription_id}` | `200` | FL Client |
-| Peer NWDAF through Go | `PATCH /internal/v1/ml-model-training/subscriptions/{subscription_id}` | `200` | FL Client |
-| Peer NWDAF through Go | `DELETE /internal/v1/ml-model-training/subscriptions/{subscription_id}` | `204` | FL Client |
-| Peer NWDAF through Go | `POST /internal/v1/ml-model-training/notifications` | `204` | FL Server |
+| Peer NWDAF through Go | `POST /nnwdaf-mlmodeltraining/v1/subscriptions` | `201` | FL Client |
+| Peer NWDAF through Go | `PUT /nnwdaf-mlmodeltraining/v1/subscriptions/{subscription_id}` | `200` | FL Client |
+| Peer NWDAF through Go | `PATCH /nnwdaf-mlmodeltraining/v1/subscriptions/{subscription_id}` | `200` | FL Client |
+| Peer NWDAF through Go | `DELETE /nnwdaf-mlmodeltraining/v1/subscriptions/{subscription_id}` | `204` | FL Client |
+| Peer NWDAF through Go | `POST /callbacks/training/{notifCorreId}` | `204` | FL Server |
 
-The receiving Go NWDAF creates the public Model Training subscription resource
-ID. On create it calls PyMTLF with:
-
-```http
-POST /internal/v1/ml-model-training/subscriptions
-X-NWDAF-Subscription-Id: <canonical UUIDv4>
-Content-Type: application/json
-```
-
-PyMTLF validates the identifier, uses it as the resource key, and returns the
-accepted representation with a private `Location` ending in the same
-identifier. It does not generate a second Model Training subscription ID.
-Replace, patch, and delete use that same identifier in the private path.
+PyMTLF generates the subscription ID on create and returns a `Location` under
+the external API root of its containing Go NWDAF. Replace, patch, and delete
+use that identifier in the path. The FL Server builds each `notifUri` from the
+MTLF endpoint it reads from Go: `{endpoint}/callbacks/training/{notifCorreId}`.
 
 The request representation includes the implemented Release 18 Model Training
 fields plus the current project-defined properties:
@@ -155,31 +152,38 @@ configured and `training_trigger.private_api.enabled` is true.
 
 ## Outbound Dependencies Through Go NWDAF
 
-PyMTLF does not perform public SBI routing itself. Depending on its enabled
-features, it calls private routes on the containing Go NWDAF for:
+PyMTLF does not perform public SBI routing itself. It reads its local
+information from `GET /internal/nwdaf-context` and sends every outbound request
+to the standard API path on the Go internal API, naming the peer with
+`X-NWDAF-Target-Api-Root`:
+
+| Go internal path | Purpose |
+| --- | --- |
+| `GET /nnrf-disc/v1/nf-instances` | Resolve ADRF, FL participants, or model-monitor peers through NRF discovery. |
+| `/nnwdaf-mlmodeltraining/v1/subscriptions...` | Create, update, or remove peer Model Training resources. |
+| `/nnwdaf-mlmodelmonitor/v1/subscriptions...` | Reconcile Model Monitor subscriptions at the producer. |
+| `/nadrf-mlmodelmanagement/v1/mlmodel-store-records...` | Publish, query, or remove ADRF model records. |
+| `POST /internal/notifications/{apiName}` with `X-NWDAF-Target-Uri` | Send Model Training and Model Provision notifications. |
+
+Go marks each response with `X-NWDAF-Response-Source`. PyMTLF treats `GO` with
+`502` or `504` as an unreachable peer and `PEER_INVALID` as a peer response
+that violates the specification.
+
+Training-data retrieval and private collection still use these routes:
 
 | Private Go route family | Purpose |
 | --- | --- |
-| `GET /internal/v1/nwdaf-context` | Read the containing NF identity, API roots, and advertised FL capability. |
-| `GET /internal/v1/nrf/nf-instances` | Resolve ADRF, FL participants, or model-monitor peers through NRF discovery. |
-| `/internal/v1/ml-model-training/subscriptions...` | Create, update, or remove peer Model Training resources. |
-| `/internal/v1/ml-model-monitor/subscriptions...` | Reconcile public Model Monitor subscriptions. |
 | `/internal/v1/adrf-data-management/...` | Create and remove retrieval subscriptions or store collected records. |
-| `/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records...` | Publish, query, or remove ADRF model records. |
 | `/internal/v1/udm-sdm/...` and `/internal/v1/udm-uecm/...` | Resolve group members and serving-SMF registrations for private collection. |
 | `/internal/v1/smf-event-exposure/subscriptions...` | Establish and remove Event Exposure subscriptions for private collection. |
-
-Callbacks and peer Model Training messages use the callback URI or peer target
-provided by the active resource and topology state. Go owns the actual external
-request and returns the peer result to PyMTLF.
 
 ## Error Representation
 
 Standard-shaped private operations return `application/problem+json` errors.
 Malformed request bodies and candidate extension violations return `400` with
 `INVALID_MSG_FORMAT` and, when available, `invalidParams`. Missing resources
-return `404 RESOURCE_NOT_FOUND`. Disabled roles or unavailable runtime state
-return `503` with the corresponding cause.
+return `404 RESOURCE_NOT_FOUND`. Unavailable runtime state returns `503` with
+the corresponding cause.
 
 Routes outside these standard-shaped families may return the private
 `PrivateError` representation. Request validation for standard-shaped private

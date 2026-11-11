@@ -14,6 +14,7 @@ from py_mtlf.config import FederatedLearningSettings
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.workloads import IMAGE_MODEL_INTEROPERABILITY
+from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH, peer_response_invalid
 from py_mtlf.wire.ml_model_training import (
     InvalidParameter,
     NwdafMLModelTrainSubsc,
@@ -395,10 +396,12 @@ class HierarchyNodeResolver:
         if target_nf_instance_id is not None:
             params["target-nf-instance-id"] = target_nf_instance_id
         response = self._client.get(
-            internal_api_root + "/internal/v1/nrf/nf-instances",
+            internal_api_root + NRF_DISCOVERY_PATH,
             params=params,
         )
         response.raise_for_status()
+        if peer_response_invalid(response.headers):
+            raise ValueError("NRF discovery response violates the specification")
         return response.json()
 
 
@@ -686,7 +689,6 @@ def _service_targets(profile: dict, nf_instance_id: str) -> tuple[SelectedTarget
                 nfServiceInstanceId=service_id,
                 serviceName="nnwdaf-mlmodeltraining",
                 apiRoot=api_root,
-                selectionSource="NRF",
             )
         )
     unique = {

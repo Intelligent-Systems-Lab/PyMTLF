@@ -36,7 +36,6 @@ from py_mtlf.core.fl_candidate_orchestration import (
     resolve_effective_node_contract,
 )
 from py_mtlf.core.fl_experiment import (
-    ExperimentAdmissionClosedError,
     ExperimentLifecycle,
     ExperimentRegistryError,
     ExperimentRole,
@@ -48,7 +47,7 @@ from py_mtlf.core.fl_workspace import (
     validate_model_compatibility,
 )
 from py_mtlf.core.image_classification import ImageDatasetLoader
-from py_mtlf.core.nwdaf_context import FLCapabilityType, NwdafContextClient
+from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.trainer import (
     LoadedBundle,
     LocalTrainer,
@@ -72,6 +71,7 @@ from py_mtlf.wire.features import (
     feature_mask,
     includes_feature,
 )
+from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_API, TARGET_URI_HEADER, notification_path
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
 from py_mtlf.wire.ml_model_training import (
     DelayEventNotif,
@@ -309,7 +309,7 @@ class FLClientEngine:
             )
             accepted_offer = (
                 feature_mask(HIERARCHICAL_FL_ORCHESTRATION_FEATURE)
-                if self._can_accept_protocol_resource(value, context)
+                if self._can_accept_protocol_resource(value)
                 else ""
             )
             value = value.model_copy(
@@ -341,8 +341,6 @@ class FLClientEngine:
                     resource_id,
                     value.ml_correlation_id or "",
                 )
-            except ExperimentAdmissionClosedError as error:
-                raise RuntimeError(str(error)) from error
             except ExperimentRegistryError as error:
                 raise FLClientCapacityError(str(error)) from error
             reservation_id = reservation.reservation_id
@@ -688,7 +686,7 @@ class FLClientEngine:
             ]
         )
 
-    def _can_accept_protocol_resource(self, value, context) -> bool:
+    def _can_accept_protocol_resource(self, value) -> bool:
         node = value.fl_topology
         if (
             value.ml_preparation_flag is not True
@@ -708,20 +706,6 @@ class FLClientEngine:
         intermediate_role = bool(node.children) or (
             node.policy is not None and node.policy.allow_additional_candidates is True
         )
-        required_capabilities = (
-            {FLCapabilityType.SERVER_AND_CLIENT}
-            if intermediate_role
-            else {
-                FLCapabilityType.CLIENT,
-                FLCapabilityType.SERVER_AND_CLIENT,
-            }
-        )
-        if not any(
-            event.ml_event in capability.ml_analytics_ids
-            and capability.fl_capability_type in required_capabilities
-            for capability in context.ml_analytics_capabilities
-        ):
-            return False
         if intermediate_role:
             if self._branch_coordinator is None or not hasattr(
                 self._branch_coordinator,
@@ -969,22 +953,6 @@ class FLClientEngine:
         intermediate_role = bool(node.children) or (
             node.policy is not None and node.policy.allow_additional_candidates is True
         )
-        required_capabilities = (
-            {FLCapabilityType.SERVER_AND_CLIENT}
-            if intermediate_role
-            else {
-                FLCapabilityType.CLIENT,
-                FLCapabilityType.SERVER_AND_CLIENT,
-            }
-        )
-        if not any(
-            event.ml_event in capability.ml_analytics_ids
-            and capability.fl_capability_type in required_capabilities
-            for capability in context.ml_analytics_capabilities
-        ):
-            raise RuntimeError(
-                "containing NWDAF does not advertise the requested protocol FL capability"
-            )
         with self._lock:
             current = self._resources.get(subscription_id)
             reservation_id = "" if current is None else current.experiment_reservation_id
@@ -1628,7 +1596,7 @@ class FLClientEngine:
                     terminal = True
                     break
             try:
-                response = self._client.post(notification_uri, json=payload)
+                response = self._notify(notification_uri, payload)
                 if response.status_code == 204:
                     outcome = "SUCCESS"
                     superseded = ()
@@ -1797,10 +1765,7 @@ class FLClientEngine:
                 ):
                     return
             try:
-                response = self._client.post(
-                    str(resource.representation.notification_uri),
-                    json=payload,
-                )
+                response = self._notify(str(resource.representation.notification_uri), payload)
                 if response.status_code == 204:
                     self._record_sent_notification(resource, payload, started_at, "SUCCESS")
                     logger.info(
@@ -1880,6 +1845,15 @@ class FLClientEngine:
                 return
             resource.work_slot_owned = False
         self._capacity.release()
+
+    def _notify(self, notification_uri: str, payload: dict) -> httpx.Response:
+        # Contract section 9.2: the notification leaves through the containing Go NWDAF.
+        internal_api_root = self._nwdaf_context.get().internal_api_root
+        return self._client.post(
+            internal_api_root + notification_path(ML_MODEL_TRAINING_API),
+            headers={TARGET_URI_HEADER: notification_uri},
+            json=payload,
+        )
 
     def _participant_id(self) -> str:
         context = self._nwdaf_context.get()
@@ -1962,9 +1936,7 @@ class FLClientEngine:
         last_status = None
         for attempt in range(self._notification_settings.max_attempts):
             try:
-                response = self._client.post(
-                    str(resource.representation.notification_uri), json=payload
-                )
+                response = self._notify(str(resource.representation.notification_uri), payload)
                 last_status = response.status_code
                 if response.status_code == 204:
                     self._record_sent_notification(resource, payload, started_at, "SUCCESS")

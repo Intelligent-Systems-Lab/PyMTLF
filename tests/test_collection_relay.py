@@ -17,11 +17,9 @@ def relay_client(handler):
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="11111111-1111-4111-8111-111111111111",
-        containing_nwdaf_process_instance_id=(
-            "22222222-2222-4222-8222-222222222222"
-        ),
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf.internal",
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     return CollectionRelayClient(
         context,
@@ -285,7 +283,6 @@ def test_adrf_store_requires_created_location_and_rejects_permanent_error():
         nfServiceInstanceId="adrf-data",
         serviceName="nadrf-datamanagement",
         apiRoot="http://adrf.example",
-        selectionSource="NRF",
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -310,7 +307,6 @@ def test_adrf_store_rejects_malformed_created_location():
         nfServiceInstanceId="adrf-data",
         serviceName="nadrf-datamanagement",
         apiRoot="http://adrf.example",
-        selectionSource="NRF",
     )
 
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -336,7 +332,6 @@ def test_transient_adrf_failure_falls_back_to_indexed_mongodb(monkeypatch):
         nfServiceInstanceId="adrf-data",
         serviceName="nadrf-datamanagement",
         apiRoot="http://adrf.example",
-        selectionSource="NRF",
     )
     collection = Mock()
     database = Mock()
@@ -351,11 +346,9 @@ def test_transient_adrf_failure_falls_back_to_indexed_mongodb(monkeypatch):
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="11111111-1111-4111-8111-111111111111",
-        containing_nwdaf_process_instance_id=(
-            "22222222-2222-4222-8222-222222222222"
-        ),
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf.internal",
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     relay = CollectionRelayClient(
         context,
@@ -383,7 +376,6 @@ def test_transient_adrf_failure_without_mongodb_is_retryable():
         nfServiceInstanceId="adrf-data",
         serviceName="nadrf-datamanagement",
         apiRoot="http://adrf.example",
-        selectionSource="NRF",
     )
 
     def handler(_request: httpx.Request) -> httpx.Response:

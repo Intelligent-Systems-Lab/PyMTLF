@@ -24,8 +24,6 @@ from py_mtlf.core.fl_server import (
     HierarchyRoundOutcome,
 )
 from py_mtlf.core.nwdaf_context import (
-    FLCapabilityType,
-    MLAnalyticsCapability,
     NwdafContext,
 )
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAdrf
@@ -112,7 +110,6 @@ def _node(nf_instance_id: str) -> ResolvedHierarchyNode:
             nfServiceInstanceId="training-" + nf_instance_id[:4],
             serviceName="nnwdaf-mlmodeltraining",
             apiRoot="http://leaf-" + nf_instance_id[:4] + ".example",
-            selectionSource="NRF",
         ),
     )
 
@@ -157,15 +154,9 @@ def _coordinator(
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id=BRANCH,
-        containing_nwdaf_process_instance_id="22222222-2222-4222-8222-222222222222",
         api_root="http://branch.example",
         internal_api_root="http://branch-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=(ml_event,),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     return FLBranchPreparationCoordinator(
         resolver=resolver,

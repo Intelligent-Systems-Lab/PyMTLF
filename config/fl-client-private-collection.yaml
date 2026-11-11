@@ -3,6 +3,14 @@ server:
   binding_host: "0.0.0.0"
   port: 9093
 
+# Listener for connections that do not pass through Go: model downloads
+# and the testbed training trigger. Go's backend endpoint points at server.
+external_server:
+  binding_host: "0.0.0.0"
+  port: 9193
+  # Address other NFs use to reach this listener.
+  base_url: "http://127.0.0.1:9193"
+
 runtime:
   mode: "federated"
 
@@ -16,16 +24,12 @@ model_state:
   directory: "data/model-state"
 publication:
   directory: "data/publications"
-artifact:
-  public_base_url: "http://127.0.0.1:9093"
-
 federated_learning:
   workspace_root: "data/fl-workspaces"
-  public_base_url: "http://127.0.0.1:9093"
   request_timeout_seconds: 300
   artifact_download:
     allowed_origins:
-      - "http://127.0.0.1:9092"
+      - "http://127.0.0.1:9192"
   client:
     workload:
       profile: "ue_communication_forecasting"

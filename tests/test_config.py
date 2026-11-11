@@ -8,6 +8,7 @@ from py_mtlf.config import (
     AdrfSettings,
     ArtifactSettings,
     ExperimentRecordingSettings,
+    ExternalServerSettings,
     FederatedLearningSettings,
     FittingSettings,
     FLClientSettings,
@@ -165,9 +166,24 @@ def test_load_settings_rejects_unknown_fields(tmp_path):
         "http://example.com:65536",
     ],
 )
-def test_artifact_public_base_url_requires_origin(value):
+def test_external_server_base_url_requires_origin(value):
     with pytest.raises(ValidationError):
-        ArtifactSettings(public_base_url=value)
+        ExternalServerSettings(base_url=value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"artifact": {"public_base_url": "http://127.0.0.1:9092"}},
+        {"federated_learning": {"public_base_url": "http://127.0.0.1:9092"}},
+        {"federated_learning": {"server": {"callback_uri": "http://127.0.0.1:9092/cb"}}},
+        {"model_monitor": {"callback_uri": "http://127.0.0.1:9092/cb"}},
+    ],
+)
+def test_callback_and_public_addresses_are_not_configurable(payload):
+    # Contract section 9.6: callbacks come from the Go roles, downloads from external_server.
+    with pytest.raises(ValidationError):
+        Settings.model_validate(payload)
 
 
 def test_single_file_limit_must_not_exceed_total_limit():
@@ -261,7 +277,6 @@ def test_invalid_training_device_is_rejected(value):
     [
         {"workspace_root": ""},
         {"workspace_ttl_seconds": 0},
-        {"public_base_url": "relative"},
         {"artifact_download": {"timeout_seconds": 0}},
         {"artifact_download": {"allowed_origins": ["http://peer.example", "http://peer.example/"]}},
     ],

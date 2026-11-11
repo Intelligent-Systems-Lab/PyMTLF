@@ -68,10 +68,6 @@ max-public-methods = 20
 "src/**" = ["SLF001"]  # rule applies to tests/ only
 "tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
 "src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
-# readiness check is rewritten to compare FL engines with the Go-announced capability (ML1)
-"src/py_mtlf/api/health.py" = [
-    "BLE001",  # 1 broad catch outside a boundary (readiness); ML1
-]
 # create_app builds every object in one function; FLCoordinator wiring and config-key reduction shrink it (U5)
 "src/py_mtlf/app.py" = [
     "C901",  # too complex (create_app); U5
@@ -163,10 +159,9 @@ max-public-methods = 20
     "C901",  # too complex (_deliver_loop); U6
     "PLR0915",  # too many statements (_deliver_loop); U6
 ]
-# the generation monitor and its catch are deleted with the processInstanceId polling (ML1)
+# the context client converges into clients/ (U1)
 "src/py_mtlf/core/nwdaf_context.py" = [
     "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-    "BLE001",  # 1 broad catch outside a boundary (_run); ML1
 ]
 # monitor-scope resolution becomes MonitorScopePlanner (U5)
 "src/py_mtlf/core/nwdaf_discovery.py" = [
@@ -312,10 +307,11 @@ ancestors = ["py_mtlf.core"]
 ignore_imports = []
 
 [tool.vulture]
-paths = ["src", "vulture_allowlist.py"]
+paths = ["src", "run.py", "vulture_allowlist.py"]
 min_confidence = 60
 ignore_decorators = [
     "@router.*",
+    "@callback_router.*",
     "@app.exception_handler",
     "@field_validator",
     "@model_validator",

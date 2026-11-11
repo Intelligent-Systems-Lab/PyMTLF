@@ -112,10 +112,12 @@ class FLWorkspace:
         self,
         settings: FederatedLearningSettings,
         artifact_settings: ArtifactSettings,
+        base_url: str,
         client: httpx.Client | None = None,
     ) -> None:
         self._settings = settings
         self._artifact_settings = artifact_settings
+        self._base_url = base_url.rstrip("/")
         self._root = settings.workspace_root
         self._client = client or httpx.Client(
             timeout=settings.artifact_download.timeout_seconds,
@@ -420,9 +422,8 @@ class FLWorkspace:
                 temporary.unlink(missing_ok=True)
         self._register_owned_directory(normalized_plan, directory.parents[2])
 
-        base_url = self._settings.public_base_url.rstrip("/")
         url = (
-            f"{base_url}/internal/v1/fl-artifacts/{quote(normalized_plan)}/"
+            f"{self._base_url}/internal/v1/fl-artifacts/{quote(normalized_plan)}/"
             f"{quote(normalized_participant)}/{round_indicator}/"
             f"{ArtifactRole.ROUND_GLOBAL.value}/{expected_digest}"
         )
@@ -578,9 +579,8 @@ class FLWorkspace:
             ) from error
         if owner_plan_id is not None:
             self._register_owned_directory(owner_plan_id, directory.parents[2])
-        base_url = self._settings.public_base_url.rstrip("/")
         url = (
-            f"{base_url}/internal/v1/fl-artifacts/{quote(_safe(process_id))}/"
+            f"{self._base_url}/internal/v1/fl-artifacts/{quote(_safe(process_id))}/"
             f"{quote(_safe(participant_id))}/{round_indicator}/{quote(_safe(role))}/{digest}"
         )
         return FLWorkspaceArtifact(

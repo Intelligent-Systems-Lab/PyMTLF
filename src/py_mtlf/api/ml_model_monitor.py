@@ -4,19 +4,21 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
 from py_mtlf.api.problems import problem_response
+from py_mtlf.wire.internal_api import ML_MODEL_MONITOR_REGISTRATIONS_PATH, MONITOR_CALLBACK_PATH
 from py_mtlf.wire.ml_model_monitor import (
     MLModelMonitorNotification,
     MLModelMonitorRegistration,
 )
 
 router = APIRouter(
-    prefix="/internal/v1/ml-model-monitor",
+    prefix=ML_MODEL_MONITOR_REGISTRATIONS_PATH,
     tags=["ml-model-monitor"],
 )
+callback_router = APIRouter(prefix=MONITOR_CALLBACK_PATH, tags=["ml-model-monitor"])
 logger = logging.getLogger(__name__)
 
 
-@router.post("/registrations", status_code=status.HTTP_201_CREATED)
+@router.post("", status_code=status.HTTP_201_CREATED)
 def create_monitor_registration(
     payload: MLModelMonitorRegistration,
     request: Request,
@@ -32,11 +34,9 @@ def create_monitor_registration(
     request.app.state.model_catalog.observe_external_model_ids({payload.model_id})
     request.app.state.accuracy_policy.record_registration(payload)
     request.app.state.monitor_reconciler.refresh()
-    location = str(
-        request.url_for(
-            "delete_monitor_registration",
-            registration_id=resource.registration_id,
-        )
+    location = (
+        request.app.state.nwdaf_context.get().api_root
+        + f"{ML_MODEL_MONITOR_REGISTRATIONS_PATH}/{resource.registration_id}"
     )
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
@@ -51,7 +51,7 @@ def create_monitor_registration(
 
 
 @router.delete(
-    "/registrations/{registration_id}",
+    "/{registration_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_monitor_registration(
@@ -71,14 +71,19 @@ def delete_monitor_registration(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post(
-    "/notifications",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+@callback_router.post("/{notif_corr_id}", status_code=status.HTTP_204_NO_CONTENT)
 def receive_monitor_notification(
+    notif_corr_id: str,
     payload: MLModelMonitorNotification,
     request: Request,
 ) -> Response:
+    if notif_corr_id != payload.notification_id:
+        return problem_response(
+            status.HTTP_404_NOT_FOUND,
+            "Not Found",
+            "callback path does not identify this monitor subscription",
+            cause="RESOURCE_NOT_FOUND",
+        )
     with request.app.state.state_lock:
         subscription = request.app.state.monitor_subscriptions.find_by_correlation(
             payload.notification_id

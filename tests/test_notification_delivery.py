@@ -3,6 +3,7 @@ import time
 
 import httpx
 from conftest import build_bundle
+from nwdaf_context import context_client
 
 from py_mtlf.config import (
     ModelProvisionSettings,
@@ -30,6 +31,7 @@ def seeded_state(settings, bundle_path):
     repository = ArtifactRepository(
         settings.storage.artifact_root,
         settings.artifact,
+        settings.external_server.base_url,
     )
     repository.open()
     seed = repository.publish(bundle_path)
@@ -72,10 +74,7 @@ def test_retry_coalesces_to_latest_promoted_artifact(
     tmp_path,
     monkeypatch,
 ):
-    repository, seed, catalog, store, resource = seeded_state(
-        settings,
-        bundle_path,
-    )
+    repository, seed, catalog, store, resource = seeded_state(settings, bundle_path)
     candidate_path = tmp_path / "candidate.tar.gz"
     build_bundle(
         candidate_path,
@@ -100,7 +99,7 @@ def test_retry_coalesces_to_latest_promoted_artifact(
         def __exit__(self, *_args):
             return None
 
-        def post(self, _uri, *, json):
+        def post(self, _uri, *, json, headers):
             requests.append(json)
             if len(requests) == 1:
                 first_started.set()
@@ -113,12 +112,10 @@ def test_retry_coalesces_to_latest_promoted_artifact(
         FakeClient,
     )
     dispatcher = ProvisionNotificationDispatcher(
-        NotificationSettings(
-            initial_backoff_seconds=0,
-            max_backoff_seconds=0,
-        ),
+        NotificationSettings(initial_backoff_seconds=0, max_backoff_seconds=0),
         store,
         catalog,
+        context_client(),
         delivered.append,
     )
     dispatcher.open()
@@ -177,7 +174,7 @@ def test_deleted_resource_cancels_retry(
         def __exit__(self, *_args):
             return None
 
-        def post(self, _uri, *, json):
+        def post(self, _uri, *, json, headers):
             nonlocal calls
             assert json
             calls += 1
@@ -195,6 +192,7 @@ def test_deleted_resource_cancels_retry(
         ),
         store,
         catalog,
+        context_client(),
     )
     dispatcher.open()
     dispatcher.enqueue(resource)
@@ -229,7 +227,7 @@ def test_repeated_enqueue_does_not_redeliver_unchanged_model(
         def __exit__(self, *_args):
             return None
 
-        def post(self, _uri, *, json):
+        def post(self, _uri, *, json, headers):
             requests.append(json)
             return httpx.Response(204)
 
@@ -241,6 +239,7 @@ def test_repeated_enqueue_does_not_redeliver_unchanged_model(
         NotificationSettings(),
         store,
         catalog,
+        context_client(),
     )
     dispatcher.open()
     dispatcher.enqueue(resource)

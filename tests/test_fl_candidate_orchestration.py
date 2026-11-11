@@ -96,7 +96,6 @@ def resolved(
             nfServiceInstanceId=f"training-{identity}",
             serviceName="nnwdaf-mlmodeltraining",
             apiRoot=f"http://{identity}.example",
-            selectionSource="NRF",
         ),
     )
 

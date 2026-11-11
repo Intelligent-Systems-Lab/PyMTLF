@@ -6,6 +6,14 @@ server:
   # Use a distinct port for each Client process.
   port: 9093
 
+# Listener for connections that do not pass through Go: model downloads
+# and the testbed training trigger. Go's backend endpoint points at server.
+external_server:
+  binding_host: "127.0.0.1"
+  port: 9193
+  # Address other NFs use to reach this listener.
+  base_url: "http://127.0.0.1:9193"
+
 runtime:
   # Federated engine presence is selected by the server/client sections below.
   mode: "federated"
@@ -30,8 +38,6 @@ cutover:
   retry_interval_seconds: 5
 
 artifact:
-  # Origin from which this Client serves temporary round-local bundles.
-  public_base_url: "http://127.0.0.1:9093"
   max_compressed_bytes: 268435456
   max_extracted_bytes: 1073741824
   max_single_file_bytes: 536870912
@@ -44,14 +50,12 @@ federated_learning:
   lifecycle:
     terminal_status_ttl_seconds: 3600
     tombstone_ttl_seconds: 3600
-  # Origin advertised to the Server for round-local bundle downloads.
-  public_base_url: "http://127.0.0.1:9093"
   # Timeout for outbound callback and supporting HTTP requests.
   request_timeout_seconds: 300
   artifact_download:
     # Trusted FL Server origins from which global bundles may be downloaded.
     allowed_origins:
-      - "http://127.0.0.1:9092"
+      - "http://127.0.0.1:9192"
     timeout_seconds: 300
   client:
     workload:

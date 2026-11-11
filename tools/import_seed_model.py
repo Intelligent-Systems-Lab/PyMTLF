@@ -23,6 +23,7 @@ def main() -> None:
     repository = ArtifactRepository(
         settings.storage.artifact_root,
         settings.artifact,
+        settings.external_server.base_url,
     )
     repository.open()
     with tempfile.TemporaryDirectory(prefix="py-mtlf-seed-") as temporary:

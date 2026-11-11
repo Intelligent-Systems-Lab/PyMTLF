@@ -1,6 +1,5 @@
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from uuid import UUID, uuid4
@@ -28,10 +27,6 @@ class ExperimentConflictError(ExperimentRegistryError):
 
 
 class ExperimentStateError(ExperimentRegistryError):
-    pass
-
-
-class ExperimentAdmissionClosedError(ExperimentStateError):
     pass
 
 
@@ -73,7 +68,6 @@ class FLExperimentRegistry:
         *,
         tombstone_ttl_seconds: int = 3600,
         clock=time.monotonic,
-        admission_ready: Callable[[], bool] | None = None,
     ) -> None:
         if tombstone_ttl_seconds <= 0:
             raise ValueError("tombstone_ttl_seconds must be positive")
@@ -82,7 +76,6 @@ class FLExperimentRegistry:
         self._retired_plan_ids: dict[str, float] = {}
         self._tombstone_ttl_seconds = tombstone_ttl_seconds
         self._clock = clock
-        self._admission_ready = admission_ready or (lambda: True)
         self._shutting_down = False
 
     def reserve_client(
@@ -370,10 +363,6 @@ class FLExperimentRegistry:
     def _ensure_admission_open(self) -> None:
         if self._shutting_down:
             raise ExperimentStateError("experiment registry is shutting down")
-        if not self._admission_ready():
-            raise ExperimentAdmissionClosedError(
-                "containing NWDAF generation is unavailable"
-            )
 
     def _ensure_slot_available(self) -> None:
         if self._active is not None:

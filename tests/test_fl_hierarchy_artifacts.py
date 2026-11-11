@@ -97,10 +97,10 @@ def workspace(
     value = FLWorkspace(
         FederatedLearningSettings(
             workspace_root=root,
-            public_base_url=public_base_url,
             artifact_download=ArtifactDownloadSettings(allowed_origins=allowed_origins),
         ),
         ArtifactSettings(),
+        public_base_url,
         client,
     )
     value.open()
@@ -307,9 +307,9 @@ def test_open_clears_previous_process_workspace_before_admission(tmp_path) -> No
     root_workspace = FLWorkspace(
         FederatedLearningSettings(
             workspace_root=root,
-            public_base_url="http://root.example",
         ),
         ArtifactSettings(),
+        "http://root.example",
     )
     try:
         root_workspace.open()
@@ -331,9 +331,9 @@ def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(
     root_workspace = FLWorkspace(
         FederatedLearningSettings(
             workspace_root=root,
-            public_base_url="http://root.example",
         ),
         ArtifactSettings(),
+        "http://root.example",
     )
     monkeypatch.setattr(
         root_workspace,

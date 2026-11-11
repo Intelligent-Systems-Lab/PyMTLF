@@ -4,18 +4,16 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client, verified_capability_checker
+from nwdaf_context import context_client
 
-from py_mtlf.app import create_app
+from py_mtlf.app import create_app, create_external_app
 from py_mtlf.core.fl_workspace import FLWorkspaceError
-from py_mtlf.core.nwdaf_context import CapabilityVerification
 
 
 def test_health_is_ready_after_startup(settings):
     with TestClient(
         create_app(
             settings,
-            capability_checker=verified_capability_checker(),
             nwdaf_context_client=context_client(),
         )
     ) as client:
@@ -31,7 +29,6 @@ def test_health_is_ready_after_startup(settings):
 def test_app_supports_repeated_startup_and_shutdown(settings):
     app = create_app(
         settings,
-        capability_checker=verified_capability_checker(),
         nwdaf_context_client=context_client(),
     )
 
@@ -43,7 +40,6 @@ def test_app_supports_repeated_startup_and_shutdown(settings):
 def test_new_app_lifetime_uses_fresh_backend_process_instance_id(settings):
     first = create_app(
         settings,
-        capability_checker=verified_capability_checker(),
         nwdaf_context_client=context_client(),
     )
     with TestClient(first) as client:
@@ -51,7 +47,6 @@ def test_new_app_lifetime_uses_fresh_backend_process_instance_id(settings):
 
     second = create_app(
         settings,
-        capability_checker=verified_capability_checker(),
         nwdaf_context_client=context_client(),
     )
     with TestClient(second) as client:
@@ -66,7 +61,6 @@ def test_workspace_startup_cleanup_failure_prevents_app_startup(settings):
     stale.write_bytes(b"old")
     app = create_app(
         settings,
-        capability_checker=verified_capability_checker(),
         nwdaf_context_client=context_client(),
     )
     app.state.fl_workspace._delete_direct_child = Mock(side_effect=OSError("busy"))
@@ -81,7 +75,6 @@ def test_workspace_startup_cleanup_failure_prevents_app_startup(settings):
 def test_readiness_detects_artifact_storage_failure(settings, monkeypatch):
     app = create_app(
         settings,
-        capability_checker=verified_capability_checker(),
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
@@ -99,69 +92,27 @@ def test_readiness_detects_artifact_storage_failure(settings, monkeypatch):
     assert "reconciliation" not in response.json()
 
 
-def test_readiness_recovers_after_capability_unavailable_and_mismatch(settings):
-    checker = SequenceCapabilityChecker(
-        [
-            CapabilityVerification(
-                status="unavailable",
-                configured_server=False,
-                configured_client=False,
-                advertised_server=None,
-                advertised_client=None,
-            ),
-            CapabilityVerification(
-                status="mismatch",
-                configured_server=False,
-                configured_client=False,
-                advertised_server=True,
-                advertised_client=False,
-            ),
-            CapabilityVerification(
-                status="verified",
-                configured_server=False,
-                configured_client=False,
-                advertised_server=False,
-                advertised_client=False,
-            ),
-        ]
-    )
-    app = create_app(
-        settings,
-        capability_checker=checker,
-        nwdaf_context_client=context_client(),
-    )
+def test_readiness_does_not_depend_on_the_containing_go_nwdaf(settings):
+    # The harness waits for /health/ready before Go is asked anything (D24).
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/health/ready")
 
-    with TestClient(app) as client:
-        unavailable = client.get("/health/ready")
-        app.state.generation_monitor.refresh_once()
-        mismatch = client.get("/health/ready")
-        app.state.generation_monitor.refresh_once()
-        recovered = client.get("/health/ready")
-
-    assert unavailable.status_code == 503
-    assert unavailable.json()["capabilityVerification"] == "unavailable"
-    assert mismatch.status_code == 503
-    assert mismatch.json()["capabilityVerification"] == "mismatch"
-    assert recovered.status_code == 200
-    assert recovered.json()["capabilityVerification"] == "verified"
-    assert recovered.json()["enabledFlEngines"] == {"server": False, "client": False}
-    assert recovered.json()["advertisedFlEngines"] == {"server": False, "client": False}
-
-
-class SequenceCapabilityChecker:
-    def __init__(self, verifications):
-        self.verifications = list(verifications)
-
-    def check(self):
-        return self.verifications.pop(0)
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
 
 
 def test_artifact_get_has_immutable_integrity_headers(settings, bundle_path):
     app = create_app(settings)
-    with TestClient(app) as client:
+    with TestClient(app) as internal, TestClient(create_external_app(app)) as external:
         metadata = app.state.artifacts.publish(bundle_path)
-        response = client.get(f"/internal/v1/artifacts/{metadata.key}")
+        response = external.get(f"/internal/v1/artifacts/{metadata.key}")
+        not_internal = internal.get(f"/internal/v1/artifacts/{metadata.key}")
 
+    # Downloads are served only by the external listener, at its base_url.
+    assert not_internal.status_code == 404
+    assert metadata.url == (
+        f"{settings.external_server.base_url}/internal/v1/artifacts/{metadata.key}"
+    )
     assert response.status_code == 200
     assert response.content == bundle_path.read_bytes()
     assert response.headers["content-length"] == str(metadata.size_bytes)
@@ -172,7 +123,8 @@ def test_artifact_get_has_immutable_integrity_headers(settings, bundle_path):
 
 
 def test_unknown_and_malformed_artifact_keys_are_not_found(settings):
-    with TestClient(create_app(settings)) as client:
+    app = create_app(settings)
+    with TestClient(app), TestClient(create_external_app(app)) as client:
         unknown = client.get("/internal/v1/artifacts/" + "a" * 64)
         malformed = client.get("/internal/v1/artifacts/not-a-digest")
 
@@ -196,7 +148,8 @@ def test_fl_round_artifact_uses_existing_serving_route(settings, bundle_path):
         / role
         / f"{digest}.tar.gz"
     )
-    with TestClient(create_app(settings)) as client:
+    app = create_app(settings)
+    with TestClient(app), TestClient(create_external_app(app)) as client:
         path.parent.mkdir(parents=True)
         path.write_bytes(content)
         response = client.get(

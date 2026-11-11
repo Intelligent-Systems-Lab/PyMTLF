@@ -7,6 +7,7 @@ import httpx
 
 from py_mtlf.config import ModelMonitorSettings
 from py_mtlf.core.nwdaf_context import NwdafContextClient
+from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH, peer_response_invalid
 from py_mtlf.wire.private import SelectedTarget
 
 
@@ -48,7 +49,6 @@ class NwdafMonitorResolver:
                 nfServiceInstanceId="containing-nwdaf-mlmodelmonitor",
                 serviceName="nnwdaf-mlmodelmonitor",
                 apiRoot=context.api_root,
-                selectionSource="CONFIGURED",
             )
 
         now = time.monotonic()
@@ -61,7 +61,7 @@ class NwdafMonitorResolver:
         base_uri = context.internal_api_root
         query_entry = {"mlAnalyticsIds": ["UE_COMMUNICATION"]}
         response = self._client.get(
-            f"{base_uri}/internal/v1/nrf/nf-instances",
+            base_uri + NRF_DISCOVERY_PATH,
             params={
                 "target-nf-type": "NWDAF",
                 "requester-nf-type": "NWDAF",
@@ -75,6 +75,8 @@ class NwdafMonitorResolver:
             },
         )
         response.raise_for_status()
+        if peer_response_invalid(response.headers):
+            raise ValueError("NRF discovery response violates the specification")
         result = response.json()
         validity = result.get("validityPeriod")
         instances = result.get("nfInstances")
@@ -123,7 +125,6 @@ class NwdafMonitorResolver:
                 nfServiceInstanceId=candidates[0][1],
                 serviceName="nnwdaf-mlmodelmonitor",
                 apiRoot=candidates[0][2],
-                selectionSource="NRF",
             )
         with self._lock:
             self._cached[nf_instance_id] = selected

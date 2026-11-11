@@ -65,7 +65,9 @@ def catalog(*, event_filter=None):
 
 def context():
     value = Mock()
-    value.get.return_value = SimpleNamespace(nf_instance_id=SERVER_ID)
+    value.get.return_value = SimpleNamespace(
+        nf_instance_id=SERVER_ID, internal_api_root="http://go-internal.example"
+    )
     return value
 
 
@@ -418,7 +420,6 @@ def test_static_manual_runs_server_publication_and_cleanup_without_cutover(tmp_p
                     nfServiceInstanceId=f"training-{tac}",
                     serviceName="nnwdaf-mlmodeltraining",
                     apiRoot=f"http://{tac}.example",
-                    selectionSource="NRF",
                 ),
                 tracking_areas=(f"466-92-{tac}",),
             ),
@@ -443,7 +444,8 @@ def test_static_manual_runs_server_publication_and_cleanup_without_cutover(tmp_p
     client = Mock()
     cleanup_complete = threading.Event()
 
-    def delete_participant(_location):
+    def delete_participant(_location, headers):
+        del headers
         if client.delete.call_count == 2:
             cleanup_complete.set()
         return Mock(status_code=204)
@@ -470,9 +472,7 @@ def test_static_manual_runs_server_publication_and_cleanup_without_cutover(tmp_p
     server._loader.load.return_value = SimpleNamespace(name="base-bundle")
 
     def prepare(_process, participant, _interoperability, _base_url):
-        participant.resource_location = (
-            f"http://client.example/subscriptions/{participant.candidate.target.nf_instance_id}"
-        )
+        participant.resource_location = f"http://client.example/nnwdaf-mlmodeltraining/v1/subscriptions/{participant.candidate.target.nf_instance_id}"
         participant.preparation_complete = True
         participant.training_sample_count = 10
 

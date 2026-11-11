@@ -16,12 +16,21 @@ from py_mtlf.core.monitor_store import (
 )
 from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
+from py_mtlf.wire.internal_api import (
+    ML_MODEL_MONITOR_API,
+    ML_MODEL_MONITOR_SUBSCRIPTIONS_PATH,
+    MONITOR_CALLBACK_PATH,
+    TARGET_API_ROOT_HEADER,
+    peer_response_invalid,
+    peer_unreachable,
+    split_location,
+)
 from py_mtlf.wire.ml_model_monitor import (
     MLModelMonitorRegistration,
     MLModelMonitorSubscription,
     MonitorReportingRequirement,
 )
-from py_mtlf.wire.private import SelectedTarget, selected_target_headers
+from py_mtlf.wire.private import SelectedTarget
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +56,7 @@ class MonitorSubscriptionReconciler:
         self._on_subscription_timeout = on_subscription_timeout or (lambda _registration: None)
         self._condition = threading.Condition(state_lock or threading.RLock())
         self._subscription_ids: dict[str, str] = {}
+        self._locations: dict[str, str] = {}
         self._correlation_ids: dict[str, str] = {}
         self._selected_targets: dict[str, SelectedTarget] = {}
         self._retired_registration_ids: set[str] = set()
@@ -167,22 +177,20 @@ class MonitorSubscriptionReconciler:
         if target is None:
             raise RuntimeError("monitor consumer NWDAF is not currently discoverable")
         representation = self._subscription_for(resource)
-        headers = {
-            "X-NWDAF-Monitor-Registration-Id": registration_id,
-            **selected_target_headers(target),
-        }
         response = self._request(
             "POST",
-            "/internal/v1/ml-model-monitor/subscriptions",
-            headers=headers,
+            ML_MODEL_MONITOR_SUBSCRIPTIONS_PATH,
+            headers={TARGET_API_ROOT_HEADER: target.api_root},
             json=representation.model_dump(
                 by_alias=True,
                 exclude_none=True,
                 mode="json",
             ),
         )
-        if response.status_code != 201:
-            if response.status_code in {404, 503}:
+        if response.status_code != 201 or peer_response_invalid(response.headers):
+            if response.status_code in {404, 503} or peer_unreachable(
+                response.status_code, response.headers
+            ):
                 self._resolver.invalidate(registration.consumer_id)
             raise RuntimeError(
                 f"monitor subscription create returned status {response.status_code}"
@@ -190,14 +198,14 @@ class MonitorSubscriptionReconciler:
         accepted = MLModelMonitorSubscription.model_validate(response.json())
         if not self._same_scope(representation, accepted):
             raise RuntimeError("monitor subscription response changed the requested scope")
-        subscription_id = (
-            urlsplit(response.headers.get("Location", "")).path.rstrip("/").rsplit("/", 1)[-1]
-        )
+        location = response.headers.get("Location", "")
+        subscription_id = urlsplit(location).path.rstrip("/").rsplit("/", 1)[-1]
         if not subscription_id:
             raise RuntimeError("monitor subscription create response has no resource identity")
         with self._condition:
             if self._registrations.get(registration_id) is not None:
                 self._subscription_ids[registration_id] = subscription_id
+                self._locations[subscription_id] = location
                 self._selected_targets[registration_id] = target
                 self._subscriptions.upsert(
                     subscription_id,
@@ -217,16 +225,17 @@ class MonitorSubscriptionReconciler:
                 self._retire_older_scope_registrations(resource)
                 self._condition.notify_all()
                 return
-        self._delete_remote(subscription_id)
+        self._delete_remote(location)
 
     def _delete(self, registration_id: str) -> None:
         with self._condition:
             subscription_id = self._subscription_ids.get(registration_id, "")
         if not subscription_id:
             return
-        self._delete_remote(subscription_id)
+        self._delete_remote(self._locations[subscription_id])
         self._subscriptions.delete(subscription_id)
         with self._condition:
+            self._locations.pop(subscription_id, None)
             self._subscription_ids.pop(registration_id, None)
             self._correlation_ids.pop(registration_id, None)
             self._selected_targets.pop(registration_id, None)
@@ -243,7 +252,7 @@ class MonitorSubscriptionReconciler:
         if not subscription_id:
             return
         try:
-            self._delete_remote(subscription_id)
+            self._delete_remote(self._locations[subscription_id])
         except Exception:
             logger.warning(
                 "Monitor subscription watchdog cleanup failed; state will not be replayed "
@@ -256,6 +265,7 @@ class MonitorSubscriptionReconciler:
         self._subscriptions.delete(subscription_id)
         self._registrations.delete(registration_id)
         with self._condition:
+            self._locations.pop(subscription_id, None)
             self._subscription_ids.pop(registration_id, None)
             self._correlation_ids.pop(registration_id, None)
             self._selected_targets.pop(registration_id, None)
@@ -308,11 +318,10 @@ class MonitorSubscriptionReconciler:
             ):
                 self._retired_registration_ids.add(candidate.registration_id)
 
-    def _delete_remote(self, subscription_id: str) -> None:
-        response = self._request(
-            "DELETE",
-            f"/internal/v1/ml-model-monitor/subscriptions/{subscription_id}",
-        )
+    def _delete_remote(self, location: str) -> None:
+        # Contract section 9.1: Location splits into the target header and the path.
+        api_root, path = split_location(location, ML_MODEL_MONITOR_API)
+        response = self._request("DELETE", path, headers={TARGET_API_ROOT_HEADER: api_root})
         if response.status_code not in {204, 404}:
             raise RuntimeError(
                 f"monitor subscription delete returned status {response.status_code}"
@@ -340,7 +349,10 @@ class MonitorSubscriptionReconciler:
             )
         return MLModelMonitorSubscription(
             modelIds=[registration.model_id],
-            notificationUri=self._settings.callback_uri,
+            notificationUri=(
+                f"{self._nwdaf_context.get().mtlf_endpoint}{MONITOR_CALLBACK_PATH}/"
+                f"{correlation_id}"
+            ),
             notifCorrId=correlation_id,
             modelMetric="ACCURACY",
             eventReportReq=MonitorReportingRequirement(

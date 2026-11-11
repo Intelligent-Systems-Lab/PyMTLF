@@ -45,9 +45,10 @@ class ArtifactMetadata:
 
 
 class ArtifactRepository:
-    def __init__(self, root: Path, settings: ArtifactSettings):
+    def __init__(self, root: Path, settings: ArtifactSettings, base_url: str):
         self._root = Path(root)
         self._settings = settings
+        self._base_url = base_url.rstrip("/")
 
     @property
     def root(self) -> Path:
@@ -116,7 +117,7 @@ class ArtifactRepository:
             key=key,
             size_bytes=path.stat().st_size,
             path=path,
-            url=f"{self._settings.public_base_url}/internal/v1/artifacts/{key}",
+            url=f"{self._base_url}/internal/v1/artifacts/{key}",
         )
 
     def inventory(self) -> list[ArtifactMetadata]:

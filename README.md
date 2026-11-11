@@ -25,17 +25,28 @@ learning coordination, local artifacts, and experiment records.
 
 ## Runtime Architecture
 
-One PyMTLF process belongs to one Go NWDAF process. At startup it reads the
-containing NWDAF identity and advertised FL capability from:
+One PyMTLF process belongs to one Go NWDAF process. It reads the containing
+NWDAF identity, its external API root, and the endpoint Go assigned to the MTLF
+role from the Go internal API on first use:
 
 ```http
-GET /internal/v1/nwdaf-context
+GET /internal/nwdaf-context
 ```
 
-PyMTLF refuses readiness when its enabled FL engines do not match the
-containing NWDAF capability. A new PyMTLF process starts with empty volatile
-subscription, round, and FL procedure state. Durable model artifacts, model
-catalog state, and publication checkpoints are stored separately.
+`containing_nwdaf.internal_api_root` names that internal API. Requests to
+peers, NRF, and ADRF use the standard API paths on it with the
+`X-NWDAF-Target-Api-Root` header; notifications use
+`POST /internal/notifications/{apiName}` with `X-NWDAF-Target-Uri`.
+
+PyMTLF serves two listeners. `server` receives what Go forwards, at the
+standard API paths and the callback paths under the MTLF endpoint, plus
+`/health/ready`. `external_server` serves model and round-artifact downloads
+and the private training trigger to callers that do not pass through Go; its
+`base_url` is the address written into download URLs.
+
+A new PyMTLF process starts with empty volatile subscription, round, and FL
+procedure state. Durable model artifacts, model catalog state, and publication
+checkpoints are stored separately.
 
 The FL roles are enabled by configuration:
 
@@ -89,9 +100,9 @@ remain implemented in the current protocol model.
 
 Each direct parent-child relationship has its own Model Training subscription
 ID and notification correlation. A shared `mlCorreId` correlates the local
-relationships that belong to one hierarchical FL procedure. The receiving Go
-NWDAF creates the subscription resource ID and passes it to its PyMTLF in the
-`X-NWDAF-Subscription-Id` header.
+relationships that belong to one hierarchical FL procedure. The receiving
+PyMTLF generates the subscription ID and returns a `Location` under the
+containing Go NWDAF's external API root.
 
 The example topology supports:
 
@@ -159,8 +170,9 @@ uv run pytest -q
 uv run ruff check .
 ```
 
-The configured listener defaults to `127.0.0.1:9092`. FastAPI exposes
-`/openapi.json`, `/docs`, and `/redoc` while the process is running.
+The listeners default to `127.0.0.1:9092` (`server`) and `127.0.0.1:9094`
+(`external_server`). FastAPI exposes `/openapi.json`, `/docs`, and `/redoc` on
+each listener while the process is running.
 
 See [`docs/api.md`](docs/api.md) for the complete current private HTTP surface,
 route availability, Model Training resource semantics, and outbound Go NWDAF
@@ -179,7 +191,7 @@ The command runs every check and exits non-zero if any fails:
 | Statements, complexity, parameters, public methods | ruff `PLR0915`, `C901`, `PLR0913`, `PLR0904` | 50 statements, complexity 15, 8 parameters, 20 public methods |
 | Private access in tests, broad catch, HTTP libraries | ruff `SLF001` (`tests/`), `BLE001` (`src/`), `TID251` | `httpx` only in `clients/` and `tests/`; `requests` banned |
 | Layers | import-linter | `app` and `api` over `core` over `clients` over `wire`, `models`, `config`; `TYPE_CHECKING` imports count |
-| Unused code | vulture | `src/` only, confidence 60 |
+| Unused code | vulture | `src/` and `run.py`, confidence 60 |
 | Function and file size | `scripts/check_structure.py` | functions 80 lines (tests included), files 800 lines, `tests/` files 1,500 lines |
 
 Exceptions for violations that already existed live only in these files, never

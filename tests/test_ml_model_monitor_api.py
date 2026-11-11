@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from nwdaf_context import context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
@@ -22,7 +23,7 @@ def registration_body() -> dict[str, object]:
 def monitor_subscription() -> MLModelMonitorSubscription:
     return MLModelMonitorSubscription(
         modelIds=[1],
-        notificationUri="http://127.0.0.1:9092/internal/v1/ml-model-monitor/notifications",
+        notificationUri="http://127.0.0.1:9292/callbacks/monitor/corr-a",
         notifCorrId="corr-a",
         modelMetric="ACCURACY",
         mLEvent="UE_COMMUNICATION",
@@ -48,16 +49,19 @@ class CatalogStub:
 
 
 def test_registration_resource_uses_standard_create_and_delete_semantics(settings):
-    app = create_app(settings)
+    app = create_app(settings, nwdaf_context_client=context_client(api_root="http://go.example"))
     with TestClient(app) as client:
         created = client.post(
-            "/internal/v1/ml-model-monitor/registrations",
+            "/nnwdaf-mlmodelmonitor/v1/registrations",
             json=registration_body(),
         )
         deleted = client.delete(created.headers["location"])
         missing = client.delete(created.headers["location"])
 
     assert created.status_code == 201
+    assert created.headers["location"].startswith(
+        "http://go.example/nnwdaf-mlmodelmonitor/v1/registrations/"
+    )
     assert created.json() == registration_body()
     assert deleted.status_code == 204
     assert missing.status_code == 404
@@ -72,7 +76,7 @@ def test_consumer_set_registration_is_rejected_before_resource_creation(settings
 
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-monitor/registrations",
+            "/nnwdaf-mlmodelmonitor/v1/registrations",
             json=body,
         )
 
@@ -93,7 +97,7 @@ def test_orphan_monitor_notification_does_not_update_accuracy_policy(settings):
 
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-monitor/notifications",
+            f"/callbacks/monitor/{orphan.notification_id}",
             json={
                 "notifCorrId": orphan.notification_id,
                 "modelAccuInfos": [
@@ -124,7 +128,7 @@ def test_notification_correlates_subscription_and_updates_policy(settings):
 
     with TestClient(app) as client:
         sufficient = client.post(
-            "/internal/v1/ml-model-monitor/notifications",
+            "/callbacks/monitor/corr-a",
             json={
                 "notifCorrId": "corr-a",
                 "modelAccuInfos": [
@@ -143,7 +147,7 @@ def test_notification_correlates_subscription_and_updates_policy(settings):
             },
         )
         insufficient = client.post(
-            "/internal/v1/ml-model-monitor/notifications",
+            "/callbacks/monitor/corr-a",
             json={
                 "notifCorrId": "corr-a",
                 "modelAccuInfos": [
@@ -160,7 +164,7 @@ def test_notification_correlates_subscription_and_updates_policy(settings):
             },
         )
         unknown = client.post(
-            "/internal/v1/ml-model-monitor/notifications",
+            "/callbacks/monitor/unknown",
             json={
                 "notifCorrId": "unknown",
                 "modelAccuInfos": [{"modelId": 1}],

@@ -3,6 +3,7 @@ from uuid import UUID
 
 import httpx
 from fastapi.testclient import TestClient
+from nwdaf_context import context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
@@ -13,6 +14,7 @@ def _seeded_app(settings, bundle_path):
     repository = ArtifactRepository(
         settings.storage.artifact_root,
         settings.artifact,
+        settings.external_server.base_url,
     )
     repository.open()
     artifact = repository.publish(bundle_path)
@@ -30,7 +32,14 @@ def _seeded_app(settings, bundle_path):
             )
         }
     )
-    return create_app(seeded, artifact_repository=repository), artifact
+    return (
+        create_app(
+            seeded,
+            artifact_repository=repository,
+            nwdaf_context_client=context_client(),
+        ),
+        artifact,
+    )
 
 
 def _subscription(*, immediate: bool) -> dict[str, object]:
@@ -54,11 +63,14 @@ def test_create_returns_backend_owned_location_and_immediate_seed(settings, bund
     app, artifact = _seeded_app(settings, bundle_path)
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=_subscription(immediate=True),
         )
 
     assert response.status_code == 201
+    assert response.headers["location"].startswith(
+        "http://go.example/nnwdaf-mlmodelprovision/v1/subscriptions/"
+    )
     resource_id = urlsplit(response.headers["location"]).path.rsplit("/", 1)[-1]
     UUID(resource_id, version=4)
     body = response.json()
@@ -81,18 +93,18 @@ def test_non_immediate_create_enqueues_notification_and_crud_is_serial(settings,
     app.state.provision_notifications.enqueue = enqueued.append
     with TestClient(app) as client:
         created = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=_subscription(immediate=False),
         )
         resource_id = created.headers["location"].rsplit("/", 1)[-1]
         replacement = _subscription(immediate=False)
         replacement["notifCorreId"] = "corr-2"
         replaced = client.put(
-            f"/internal/v1/ml-model-provision/subscriptions/{resource_id}",
+            f"/nnwdaf-mlmodelprovision/v1/subscriptions/{resource_id}",
             json=replacement,
         )
-        deleted = client.delete(f"/internal/v1/ml-model-provision/subscriptions/{resource_id}")
-        missing = client.delete(f"/internal/v1/ml-model-provision/subscriptions/{resource_id}")
+        deleted = client.delete(f"/nnwdaf-mlmodelprovision/v1/subscriptions/{resource_id}")
+        missing = client.delete(f"/nnwdaf-mlmodelprovision/v1/subscriptions/{resource_id}")
 
     assert created.status_code == 201
     assert "mLEventNotifs" not in created.json()
@@ -107,12 +119,12 @@ def test_non_immediate_create_enqueues_notification_and_crud_is_serial(settings,
 
 
 def test_no_matching_seed_never_returns_fake_model_url(settings):
-    app = create_app(settings)
+    app = create_app(settings, nwdaf_context_client=context_client())
     body = _subscription(immediate=True)
     body["mLEventSubscs"][0]["mLEvent"] = "NF_LOAD"
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=body,
         )
 
@@ -121,7 +133,7 @@ def test_no_matching_seed_never_returns_fake_model_url(settings):
 
 
 def test_consumer_supplied_model_notification_is_not_stored_or_echoed(settings):
-    app = create_app(settings)
+    app = create_app(settings, nwdaf_context_client=context_client())
     body = _subscription(immediate=True)
     body["mLEventSubscs"][0]["mLEvent"] = "NF_LOAD"
     body["mLEventNotifs"] = [
@@ -135,7 +147,7 @@ def test_consumer_supplied_model_notification_is_not_stored_or_echoed(settings):
 
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=body,
         )
 
@@ -165,7 +177,7 @@ def test_generic_seed_is_reported_once_for_multiple_covered_demands(
     ]
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=body,
         )
 
@@ -174,9 +186,9 @@ def test_generic_seed_is_reported_once_for_multiple_covered_demands(
 
 
 def test_standard_route_validation_is_problem_details_400(settings):
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings, nwdaf_context_client=context_client())) as client:
         response = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json={
                 "mLEventSubscs": [{"mLEvent": "UE_COMMUNICATION"}],
                 "notifUri": "not-a-uri",
@@ -208,8 +220,8 @@ def test_provision_notification_never_follows_go_redirect(
         def __exit__(self, *_args):
             return None
 
-        def post(self, uri, *, json):
-            requested.append((uri, json))
+        def post(self, uri, *, json, headers):
+            requested.append((uri, headers))
             return httpx.Response(
                 status_code=307,
                 headers={"Location": "http://consumer.example/private"},
@@ -221,11 +233,14 @@ def test_provision_notification_never_follows_go_redirect(
     )
     with TestClient(app) as client:
         response = client.post(
-            "/internal/v1/ml-model-provision/subscriptions",
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=_subscription(immediate=False),
         )
         assert response.status_code == 201
         app.state.provision_notifications._deliver(enqueued[0])
 
     assert len(requested) == 1
-    assert requested[0][0] == "http://go.internal/provision-callback"
+    assert requested[0] == (
+        "http://go-internal.example/internal/notifications/nnwdaf-mlmodelprovision",
+        {"X-NWDAF-Target-Uri": "http://go.internal/provision-callback"},
+    )

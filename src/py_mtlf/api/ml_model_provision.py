@@ -10,10 +10,11 @@ from py_mtlf.wire.features import (
     feature_mask,
     includes_feature,
 )
+from py_mtlf.wire.internal_api import ML_MODEL_PROVISION_SUBSCRIPTIONS_PATH
 from py_mtlf.wire.ml_model import MLModelProvisionSubscription
 
 router = APIRouter(
-    prefix="/internal/v1/ml-model-provision",
+    prefix=ML_MODEL_PROVISION_SUBSCRIPTIONS_PATH,
     tags=["ml-model-provision"],
 )
 
@@ -62,7 +63,7 @@ def _json_response(
     )
 
 
-@router.post("/subscriptions", status_code=status.HTTP_201_CREATED)
+@router.post("", status_code=status.HTTP_201_CREATED)
 def create_ml_model_provision_subscription(
     payload: MLModelProvisionSubscription,
     request: Request,
@@ -76,16 +77,14 @@ def create_ml_model_provision_subscription(
     )
     if not immediate:
         request.app.state.provision_notifications.enqueue(resource)
-    location = str(
-        request.url_for(
-            "replace_ml_model_provision_subscription",
-            subscription_id=resource.subscription_id,
-        )
+    location = (
+        request.app.state.nwdaf_context.get().api_root
+        + f"{ML_MODEL_PROVISION_SUBSCRIPTIONS_PATH}/{resource.subscription_id}"
     )
     return _json_response(response, status.HTTP_201_CREATED, location=location)
 
 
-@router.put("/subscriptions/{subscription_id}")
+@router.put("/{subscription_id}")
 def replace_ml_model_provision_subscription(
     subscription_id: str,
     payload: MLModelProvisionSubscription,
@@ -111,7 +110,7 @@ def replace_ml_model_provision_subscription(
 
 
 @router.delete(
-    "/subscriptions/{subscription_id}",
+    "/{subscription_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def delete_ml_model_provision_subscription(

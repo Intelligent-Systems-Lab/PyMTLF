@@ -176,7 +176,6 @@ def test_store_in_adrf_uses_go_proxy_and_persists_exact_reference(hierarchical):
                 nfServiceInstanceId="adrf-model",
                 serviceName="nadrf-mlmodelmanagement",
                 apiRoot="http://adrf.example",
-                selectionSource="NRF",
             )
         )
     )
@@ -198,7 +197,7 @@ def test_store_in_adrf_uses_go_proxy_and_persists_exact_reference(hierarchical):
     assert stored.selected_adrf_instance_id == ADRF_ID
     assert stored.store_trans_id == "store-a"
     assert requests[0].url.params["model-unique-ids"] == "202607310001"
-    assert requests[1].headers["Target-Api-Root"] == "http://adrf.example"
+    assert requests[1].headers["X-NWDAF-Target-Api-Root"] == "http://adrf.example"
     request_body = json.loads(requests[1].content)
     assert request_body["mlModelInfo"][0]["modelUniqueId"] == 202607310001
     assert request_body["mlModelInfo"][0]["allowConsumerList"] == [

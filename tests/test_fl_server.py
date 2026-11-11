@@ -50,6 +50,17 @@ from py_mtlf.wire.ml_model_training import (
 )
 from py_mtlf.wire.private import SelectedTarget
 
+TRAINING = "/nnwdaf-mlmodeltraining/v1/subscriptions"
+
+
+def go_delete(location: str):
+    # Contract section 9.1: the peer Location splits into the target header and the path.
+    path = location.removeprefix("http://go.example")
+    return call(
+        "http://go-internal.example" + path,
+        headers={"X-NWDAF-Target-Api-Root": "http://go.example"},
+    )
+
 
 def candidate(nf_id: str, tac: str) -> FLClientCandidate:
     return FLClientCandidate(
@@ -58,7 +69,6 @@ def candidate(nf_id: str, tac: str) -> FLClientCandidate:
             nfServiceInstanceId=f"service-{tac}",
             serviceName="nnwdaf-mlmodeltraining",
             apiRoot=f"http://{tac}.example",
-            selectionSource="NRF",
         ),
         tracking_areas=(f"466-92-{tac}",),
     )
@@ -202,7 +212,7 @@ def test_protocol_preparation_is_model_free_and_accepts_topology_only_callback(c
         return httpx.Response(
             201,
             request=request,
-            headers={"Location": "http://branch.example/subscriptions/resource-a"},
+            headers={"Location": f"http://branch.example{TRAINING}/resource-a"},
             json=payload,
         )
 
@@ -292,24 +302,19 @@ def test_protocol_preparation_is_model_free_and_accepts_topology_only_callback(c
             "FL participant resource created "
             f"process_id={procedure_id} nf={branch_id} "
             f"notif_corre_id={participant.notification_correlation_id} "
-            "location=http://branch.example/subscriptions/resource-a"
+            f"location=http://branch.example{TRAINING}/resource-a"
         ) in caplog.text
+        callback = participant.notification_correlation_id
         notification = NwdafMLModelTrainNotif.model_validate(
             {
-                "notifCorreId": participant.notification_correlation_id,
+                "notifCorreId": callback,
                 "mlCorreId": procedure_id,
                 "flTopologyReport": {"nfInstanceId": branch_id},
             }
         )
-        request = SimpleNamespace(
-            app=SimpleNamespace(
-                state=SimpleNamespace(
-                    fl_server=orchestrator,
-                    experiment_recorder=recorder,
-                )
-            )
-        )
-        assert receive_training_notification(notification, request).status_code == 204
+        state = SimpleNamespace(fl_server=orchestrator, experiment_recorder=recorder)
+        request = SimpleNamespace(app=SimpleNamespace(state=state))
+        assert receive_training_notification(callback, notification, request).status_code == 204
         collected = orchestrator.collect_hierarchy_preparation(process.process_id)
 
         assert collected.participants[0].notification.fl_topology_report.nf_instance_id == branch_id
@@ -363,7 +368,7 @@ def test_protocol_feature_mismatch_is_a_participant_failure():
         return httpx.Response(
             201,
             request=request,
-            headers={"Location": "http://branch.example/subscriptions/resource-a"},
+            headers={"Location": f"http://branch.example{TRAINING}/resource-a"},
             json=payload,
         )
 
@@ -441,11 +446,11 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
         if request.method == "DELETE":
             return httpx.Response(204, request=request)
         payload = json.loads(request.content)
-        target = request.headers["x-nwdaf-target-nf-instance-id"]
+        target = request.headers["x-nwdaf-target-api-root"]
         return httpx.Response(
             201,
             request=request,
-            headers={"Location": f"http://branch.example/subscriptions/{target}"},
+            headers={"Location": f"{target}{TRAINING}/resource"},
             json=payload,
         )
 
@@ -574,7 +579,7 @@ def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp
         return httpx.Response(
             201,
             request=request,
-            headers={"Location": "http://replacement.example/subscriptions/new"},
+            headers={"Location": f"http://replacement.example{TRAINING}/new"},
             json=payload,
         )
 
@@ -597,7 +602,7 @@ def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp
         scope=scope("existing", "000001", existing_id),
         candidate=candidate(existing_id, "000001"),
         notification_correlation_id="existing-correlation",
-        resource_location="http://existing.example/subscriptions/old",
+        resource_location=f"http://existing.example{TRAINING}/old",
     )
     process = FLProcess(
         process_id=procedure_id,
@@ -707,7 +712,7 @@ def test_protocol_participant_retirement_fences_local_identity_when_peer_cleanup
         scope=scope("existing", "000001", participant_id),
         candidate=candidate(participant_id, "000001"),
         notification_correlation_id="failed-branch-correlation",
-        resource_location="http://failed.example/subscriptions/old",
+        resource_location=f"http://failed.example{TRAINING}/old",
     )
     process = FLProcess(
         process_id="99999999-9999-4999-8999-999999999999",
@@ -722,7 +727,7 @@ def test_protocol_participant_retirement_fences_local_identity_when_peer_cleanup
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -826,7 +831,6 @@ def test_fl_client_discovery_requests_training_capability_for_scope_tai():
                 nfServiceInstanceId="training-a",
                 serviceName="nnwdaf-mlmodeltraining",
                 apiRoot="http://nwdaf-a.example",
-                selectionSource="NRF",
             ),
             tracking_areas=("466-92-000001",),
         ),
@@ -927,7 +931,7 @@ def test_flat_discovery_validates_every_participant_before_preparation_dispatch(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         policy,
         catalog,
         Mock(),
@@ -972,7 +976,7 @@ def test_flat_discovery_rejects_identical_duplicate_candidates_before_dispatch(t
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(preparation_timeout_seconds=1),
-        Mock(),
+        context_client(),
         policy,
         catalog,
         Mock(),
@@ -1019,7 +1023,7 @@ def test_flat_partial_preparation_dispatch_cleans_created_resource(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         policy,
         catalog,
         Mock(),
@@ -1030,7 +1034,7 @@ def test_flat_partial_preparation_dispatch_cleans_created_resource(tmp_path):
     def dispatch(_process, participant, _interoperability, _base_url):
         if participant.candidate.target.nf_instance_id == second_id:
             raise RuntimeError("second preparation dispatch failed")
-        participant.resource_location = "http://go.example/subscriptions/first"
+        participant.resource_location = f"http://go.example{TRAINING}/first"
 
     orchestrator._create_preparation = Mock(side_effect=dispatch)
     process = FLProcess(
@@ -1042,7 +1046,7 @@ def test_flat_partial_preparation_dispatch_cleans_created_resource(tmp_path):
         orchestrator._run(process)
 
         assert process.state is FLServerState.FAILED
-        client.delete.assert_called_once_with("http://go.example/subscriptions/first")
+        assert client.delete.call_args_list == [go_delete(f"http://go.example{TRAINING}/first")]
         policy.complete_retrain.assert_called_once_with("ue-communication-default")
     finally:
         orchestrator.close()
@@ -1065,7 +1069,7 @@ def test_server_process_reserves_shared_slot_until_cleanup_finishes(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         policy,
         catalog,
         Mock(),
@@ -1102,7 +1106,7 @@ def test_server_process_rejects_conflict_with_active_client_group(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         policy,
         Mock(),
         Mock(),
@@ -1131,7 +1135,7 @@ def test_flat_executor_admission_failure_is_bounded_and_discards_process(tmp_pat
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         policy,
         Mock(),
         Mock(),
@@ -1174,8 +1178,7 @@ def test_flat_server_publishes_round_input_with_server_owned_epochs(tmp_path):
         (candidate(owner_id, "000001"),),
         (candidate(second_owner_id, "000002"),),
     )
-    context = Mock()
-    context.get.return_value.nf_instance_id = "33333333-3333-4333-8333-333333333333"
+    context = context_client(nf_instance_id="33333333-3333-4333-8333-333333333333")
     workspace = Mock()
     source = SimpleNamespace(name="flat-base")
     round_inputs = (
@@ -1219,8 +1222,7 @@ def test_flat_server_publishes_round_input_with_server_owned_epochs(tmp_path):
 
     def prepare(_process, participant, _model_interoperability, _base_url):
         participant.resource_location = (
-            "http://go.example/subscriptions/"
-            + participant.candidate.target.nf_instance_id
+            f"http://go.example{TRAINING}/" + participant.candidate.target.nf_instance_id
         )
         participant.preparation_complete = True
 
@@ -1289,7 +1291,7 @@ def test_server_aggregation_does_not_download_missing_owned_round_input(tmp_path
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -1322,7 +1324,7 @@ def test_server_aggregation_rejects_owned_round_input_url_mismatch_without_downl
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -1355,7 +1357,7 @@ def test_final_validation_rejects_owned_candidate_url_mismatch_without_download(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -1489,7 +1491,7 @@ def test_final_validation_uses_owned_candidate_and_applies_trigger_semantics(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -1561,7 +1563,7 @@ def test_cutover_pending_process_releases_slot_only_after_scope_adoption(tmp_pat
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         policy,
         Mock(),
         Mock(),
@@ -1588,7 +1590,7 @@ def test_delay_callback_uses_stage_state_without_body_digest(tmp_path):
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="delay-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(
         process_id="process-1",
@@ -1600,7 +1602,7 @@ def test_delay_callback_uses_stage_state_without_body_digest(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -1639,7 +1641,7 @@ def test_preparation_model_callback_is_stage_aware_success(tmp_path):
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="preparation-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(process_id="process-1", intent=Mock())
     process.state = FLServerState.PREPARATION_WAITING
@@ -1647,7 +1649,7 @@ def test_preparation_model_callback_is_stage_aware_success(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -1685,7 +1687,7 @@ def test_preparation_result_is_recorded_before_termination(tmp_path):
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="preparation-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(
         process_id="process-1",
@@ -1697,7 +1699,7 @@ def test_preparation_result_is_recorded_before_termination(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -1740,7 +1742,7 @@ def test_hierarchy_termination_outside_stage_schedules_standard_unsubscribe(tmp_
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="superseded-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(
         process_id="process-1",
@@ -1755,8 +1757,8 @@ def test_hierarchy_termination_outside_stage_schedules_standard_unsubscribe(tmp_
     notification_errors = []
     client = Mock()
 
-    def delete_resource(location):
-        assert location == participant.resource_location
+    def delete_resource(location, headers):
+        assert call(location, headers=headers) == go_delete(participant.resource_location)
         cleanup_delivered.set()
         assert allow_cleanup.wait(1)
         return Mock(status_code=204)
@@ -1765,7 +1767,7 @@ def test_hierarchy_termination_outside_stage_schedules_standard_unsubscribe(tmp_
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -1814,7 +1816,7 @@ def test_flat_preparation_termination_still_fails_the_process(tmp_path):
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="preparation-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(
         process_id="process-1",
@@ -1826,7 +1828,7 @@ def test_flat_preparation_termination_still_fails_the_process(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -1858,7 +1860,7 @@ def test_hierarchy_collection_waits_for_every_leaf_after_first_failure(tmp_path)
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"preparation-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate((first_id, second_id), start=1)
     ]
@@ -1872,7 +1874,7 @@ def test_hierarchy_collection_waits_for_every_leaf_after_first_failure(tmp_path)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(preparation_timeout_seconds=2),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -1909,9 +1911,7 @@ def test_hierarchy_collection_waits_for_every_leaf_after_first_failure(tmp_path)
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://branch.example/leaf-assignment"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://branch.example/leaf-assignment"},
                         }
                     ],
                 }
@@ -1931,9 +1931,7 @@ def test_hierarchy_collection_waits_for_every_leaf_after_first_failure(tmp_path)
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://branch.example/leaf-assignment"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://branch.example/leaf-assignment"},
                         }
                     ],
                 }
@@ -1957,7 +1955,7 @@ def test_hierarchy_stage_waits_for_every_terminal_outcome_before_failure(
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -1974,7 +1972,7 @@ def test_hierarchy_stage_waits_for_every_terminal_outcome_before_failure(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2032,9 +2030,7 @@ def test_hierarchy_stage_waits_for_every_terminal_outcome_before_failure(
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://leaf.example/local-result"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://leaf.example/local"},
                         }
                     ],
                 }
@@ -2070,7 +2066,7 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2087,7 +2083,7 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2147,9 +2143,7 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://leaf.example/local-result"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://leaf.example/local"},
                         }
                     ],
                 }
@@ -2173,9 +2167,7 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
         assert client.patch.call_count == 2
         orchestrator._aggregate_round.assert_called_once()
         assert (
-            orchestrator._aggregate_round.call_args.kwargs[
-                "participant_nf_instance_ids"
-            ]
+            orchestrator._aggregate_round.call_args.kwargs["participant_nf_instance_ids"]
             == participant_ids[:1]
         )
     finally:
@@ -2183,8 +2175,18 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
         orchestrator.close()
 
 
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        httpx.Response(503),
+        # Contract section 9.1: Go answers for a peer it cannot reach or that timed out.
+        httpx.Response(502, headers={"X-NWDAF-Response-Source": "GO"}),
+        httpx.Response(504, headers={"X-NWDAF-Response-Source": "GO"}),
+    ],
+)
 def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
     tmp_path,
+    unavailable,
 ):
     participant_ids = (
         "11111111-1111-4111-8111-111111111111",
@@ -2195,7 +2197,7 @@ def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2207,11 +2209,11 @@ def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
         participants=participants,
     )
     client = Mock()
-    client.patch.side_effect = [Mock(status_code=503), Mock(status_code=204)]
+    client.patch.side_effect = [unavailable, httpx.Response(204)]
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2255,9 +2257,7 @@ def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://leaf.example/local-result"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://leaf.example/local"},
                         }
                     ],
                 }
@@ -2288,7 +2288,7 @@ def test_hierarchy_round_completion_gate_rejects_without_aggregating(tmp_path):
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2305,7 +2305,7 @@ def test_hierarchy_round_completion_gate_rejects_without_aggregating(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2353,9 +2353,7 @@ def test_hierarchy_round_completion_gate_rejects_without_aggregating(tmp_path):
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://leaf.example/local"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://leaf.example/local"},
                         }
                     ],
                 }
@@ -2395,7 +2393,7 @@ def test_hierarchy_round_timeout_can_accept_completed_selected_subset(tmp_path):
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2412,7 +2410,7 @@ def test_hierarchy_round_timeout_can_accept_completed_selected_subset(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=1),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2457,9 +2455,7 @@ def test_hierarchy_round_timeout_can_accept_completed_selected_subset(tmp_path):
                     "mLModelInfos": [
                         {
                             "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://leaf.example/local"
-                            },
+                            "mLFileAddr": {"mLModelUrl": "http://leaf.example/local"},
                         }
                     ],
                 }
@@ -2475,9 +2471,7 @@ def test_hierarchy_round_timeout_can_accept_completed_selected_subset(tmp_path):
         assert results[0].failed_participant_nf_instance_ids == participant_ids[1:]
         assert participants[1].round_failure == "round deadline expired"
         assert (
-            orchestrator._aggregate_round.call_args.kwargs[
-                "participant_nf_instance_ids"
-            ]
+            orchestrator._aggregate_round.call_args.kwargs["participant_nf_instance_ids"]
             == participant_ids[:1]
         )
         prior_failure = participants[1].round_failure
@@ -2506,7 +2500,7 @@ def test_hierarchy_round_patch_failure_cleans_lower_resources_before_return(tmp_
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2523,7 +2517,7 @@ def test_hierarchy_round_patch_failure_cleans_lower_resources_before_return(tmp_
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2545,8 +2539,8 @@ def test_hierarchy_round_patch_failure_cleans_lower_resources_before_return(tmp_
         assert process.state is FLServerState.FAILED
         assert process.hierarchy_cleanup_complete is True
         assert client.delete.call_args_list == [
-            call(participants[0].resource_location),
-            call(participants[1].resource_location),
+            go_delete(participants[0].resource_location),
+            go_delete(participants[1].resource_location),
         ]
         assert all(
             participant.notification_correlation_id not in orchestrator._correlations
@@ -2568,7 +2562,7 @@ def test_hierarchy_round_deadline_marks_every_missing_participant_and_skips_aggr
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2586,7 +2580,7 @@ def test_hierarchy_round_deadline_marks_every_missing_participant_and_skips_aggr
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -2629,7 +2623,7 @@ def test_parent_cancel_during_hierarchy_round_wakes_waiter_and_cleans_resources(
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="round-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(
         process_id="process-1",
@@ -2648,7 +2642,7 @@ def test_parent_cancel_during_hierarchy_round_wakes_waiter_and_cleans_resources(
             round_timeout_seconds=30,
             cleanup={"max_attempts": 1},
         ),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -2690,7 +2684,7 @@ def test_parent_cancel_during_hierarchy_round_wakes_waiter_and_cleans_resources(
         assert orchestrator.processes() == ()
         workspace.download.assert_not_called()
         workspace.publish.assert_not_called()
-        client.delete.assert_called_once_with(participant.resource_location)
+        assert client.delete.call_args_list == [go_delete(participant.resource_location)]
     finally:
         thread.join(timeout=1)
         orchestrator.close()
@@ -2708,7 +2702,7 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2724,7 +2718,7 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2769,7 +2763,7 @@ def test_go_generation_reset_during_lower_patch_fences_remaining_fanout(tmp_path
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -2794,7 +2788,7 @@ def test_go_generation_reset_during_lower_patch_fences_remaining_fanout(tmp_path
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2850,7 +2844,7 @@ def test_go_generation_reset_discards_server_process_and_callbacks(tmp_path):
             "000001",
         ),
         notification_correlation_id="old-callback",
-        resource_location="http://go.example/subscriptions/old-resource",
+        resource_location=f"http://go.example{TRAINING}/old-resource",
     )
     family_key = ("UE_COMMUNICATION", "001122")
     process = FLProcess(
@@ -2865,7 +2859,7 @@ def test_go_generation_reset_discards_server_process_and_callbacks(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         policy,
         Mock(),
         Mock(),
@@ -2885,7 +2879,7 @@ def test_go_generation_reset_discards_server_process_and_callbacks(tmp_path):
             orchestrator.receive_notification(
                 NwdafMLModelTrainNotif(notifCorreId="old-callback", termTrainReq="STOP")
             )
-        client.delete.assert_called_once_with(old_location)
+        assert client.delete.call_args_list == [go_delete(old_location)]
         policy.complete_retrain.assert_called_once_with(family_key)
     finally:
         registry.reset_generation()
@@ -2907,7 +2901,7 @@ def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_pa
             "000001",
         ),
         notification_correlation_id="cleanup-correlation",
-        resource_location="http://go.example/subscriptions/unreachable",
+        resource_location=f"http://go.example{TRAINING}/unreachable",
     )
     process = FLProcess(
         process_id="process-1",
@@ -2922,7 +2916,7 @@ def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_pa
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -2965,7 +2959,7 @@ def test_go_generation_reset_cleans_preparation_created_during_abort(tmp_path):
         assert allow_response.wait(1)
         return Mock(
             status_code=201,
-            headers={"Location": "http://go.example/subscriptions/late-resource"},
+            headers={"Location": f"http://go.example{TRAINING}/late-resource"},
         )
 
     client.post.side_effect = create_after_abort
@@ -3019,9 +3013,9 @@ def test_go_generation_reset_cleans_preparation_created_during_abort(tmp_path):
     try:
         assert thread.is_alive() is False
         assert failures == []
-        client.delete.assert_called_once_with(
-            "http://go.example/subscriptions/late-resource"
-        )
+        assert client.delete.call_args_list == [
+            go_delete(f"http://go.example{TRAINING}/late-resource")
+        ]
         assert orchestrator.processes() == ()
         assert registry.active().server_process_id is None
     finally:
@@ -3041,7 +3035,7 @@ def test_hierarchy_wrong_round_records_failure_but_still_collects_other_outcomes
             scope=scope(f"scope-{index}", f"00000{index}", nf_id),
             candidate=candidate(nf_id, f"00000{index}"),
             notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example/subscriptions/resource-{index}",
+            resource_location=f"http://go.example{TRAINING}/resource-{index}",
         )
         for index, nf_id in enumerate(participant_ids, start=1)
     ]
@@ -3057,7 +3051,7 @@ def test_hierarchy_wrong_round_records_failure_but_still_collects_other_outcomes
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3119,7 +3113,7 @@ def test_hierarchy_callback_during_dispatch_keeps_first_terminal_outcome(
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="round-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
         expected_round=3,
     )
     process = FLProcess(
@@ -3134,7 +3128,7 @@ def test_hierarchy_callback_during_dispatch_keeps_first_terminal_outcome(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3201,7 +3195,7 @@ def test_last_callback_accepted_at_deadline_wins_before_timeout(tmp_path, monkey
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3267,7 +3261,7 @@ def test_callback_after_collection_freeze_ignores_terminal_retries(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3316,7 +3310,7 @@ def test_flat_round_termination_freezes_first_terminal_outcome(tmp_path):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3365,7 +3359,7 @@ def test_hierarchy_cancellation_wakes_collection_and_late_callback_is_rejected(t
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="preparation-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(
         process_id="process-1",
@@ -3382,7 +3376,7 @@ def test_hierarchy_cancellation_wakes_collection_and_late_callback_is_rejected(t
             preparation_timeout_seconds=30,
             cleanup={"max_attempts": 1},
         ),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3437,7 +3431,7 @@ def test_preparation_uses_configured_historical_data_window(tmp_path, caplog):
     client = Mock()
     client.post.return_value = Mock(
         status_code=201,
-        headers={"Location": "http://go.example/subscriptions/preparation-a"},
+        headers={"Location": f"http://go.example{TRAINING}/preparation-a"},
     )
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
@@ -3471,7 +3465,7 @@ def test_preparation_uses_configured_historical_data_window(tmp_path, caplog):
         assert (
             "FL participant resource created process_id=process-1 "
             f"nf={owner_id} notif_corre_id=preparation-client-a "
-            "location=http://go.example/subscriptions/preparation-a"
+            f"location=http://go.example{TRAINING}/preparation-a"
         ) in caplog.text
     finally:
         orchestrator.close()
@@ -3484,7 +3478,7 @@ def test_participant_cleanup_logs_exact_deleted_resource(tmp_path, caplog):
         scope=scope("scope-a", "000001", owner_id),
         candidate=candidate(owner_id, "000001"),
         notification_correlation_id="cleanup-client-a",
-        resource_location="http://go.example/subscriptions/resource-a",
+        resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(process_id="process-1", intent=Mock())
     client = Mock()
@@ -3492,7 +3486,7 @@ def test_participant_cleanup_logs_exact_deleted_resource(tmp_path, caplog):
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         Mock(),
@@ -3637,7 +3631,7 @@ def test_root_aggregation_weights_two_branch_results_by_effective_sample_count(
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -3805,7 +3799,7 @@ def test_aggregation_rejects_local_artifact_with_different_model_contract(tmp_pa
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         workspace,
@@ -3828,9 +3822,7 @@ def test_aggregation_rejects_local_artifact_with_different_model_contract(tmp_pa
                 "mLModelInfos": [
                     {
                         "event": "UE_COMMUNICATION",
-                        "mLFileAddr": {
-                            "mLModelUrl": "http://client.example/local.tar.gz"
-                        },
+                        "mLFileAddr": {"mLModelUrl": "http://client.example/local.tar.gz"},
                     }
                 ],
             }

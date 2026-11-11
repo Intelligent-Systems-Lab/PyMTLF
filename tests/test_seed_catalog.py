@@ -19,9 +19,11 @@ from py_mtlf.core.model_records import (
 from py_mtlf.core.seed_catalog import SeedCatalog
 from py_mtlf.wire.ml_model import MLEventSubscription
 
+BASE_URL = "http://127.0.0.1:9094"
+
 
 def test_seed_catalog_validates_manifest_and_generic_applicability(settings, bundle_path):
-    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact, BASE_URL)
     repository.open()
     artifact = repository.publish(bundle_path)
     catalog = SeedCatalog(
@@ -58,7 +60,7 @@ def test_seed_catalog_treats_omitted_interoperability_as_no_filter(
     settings,
     bundle_path,
 ):
-    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact, BASE_URL)
     repository.open()
     artifact = repository.publish(bundle_path)
     catalog = SeedCatalog(
@@ -98,7 +100,7 @@ def test_seed_catalog_treats_omitted_interoperability_as_no_filter(
 
 
 def test_seed_catalog_rejects_descriptor_manifest_identity_mismatch(settings, bundle_path):
-    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact, BASE_URL)
     repository.open()
     artifact = repository.publish(bundle_path)
     catalog = SeedCatalog(
@@ -124,7 +126,7 @@ def test_catalog_promotes_candidate_with_new_model_identity(
     bundle_path,
     tmp_path,
 ):
-    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact, BASE_URL)
     repository.open()
     seed = repository.publish(bundle_path)
     catalog = SeedCatalog(
@@ -178,7 +180,7 @@ def test_catalog_restore_serves_completed_federated_revision_to_new_consumer(
     bundle_path,
     tmp_path,
 ):
-    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+    repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact, BASE_URL)
     repository.open()
     seed = repository.publish(bundle_path)
     candidate_path = tmp_path / "completed.tar.gz"

@@ -29,7 +29,11 @@ def main() -> None:
     if client is None or not isinstance(client.workload, ImageClassificationWorkloadSettings):
         raise ValueError("evaluation config must select the image_classification workload")
     if args.artifact_key is not None:
-        repository = ArtifactRepository(settings.storage.artifact_root, settings.artifact)
+        repository = ArtifactRepository(
+            settings.storage.artifact_root,
+            settings.artifact,
+            settings.external_server.base_url,
+        )
         artifact = repository.metadata(args.artifact_key)
     else:
         path = args.artifact_path.resolve()

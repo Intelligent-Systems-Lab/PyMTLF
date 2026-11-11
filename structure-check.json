@@ -84,27 +84,6 @@
       "reason": "3882 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
     },
     {
-      "path": "src/py_mtlf/api/ml_model_training.py",
-      "rule": "function-lines",
-      "function": "_record_received",
-      "max": 91,
-      "reason": "91 lines now: notify/record wrapper is replaced when the subscription ID, Location and callback identity move into PyMTLF; removed by ML1"
-    },
-    {
-      "path": "src/py_mtlf/api/ml_model_training.py",
-      "rule": "function-lines",
-      "function": "_record_received.decorate",
-      "max": 88,
-      "reason": "88 lines now: notify/record wrapper is replaced when the subscription ID, Location and callback identity move into PyMTLF; removed by ML1"
-    },
-    {
-      "path": "src/py_mtlf/api/ml_model_training.py",
-      "rule": "function-lines",
-      "function": "_record_received.decorate.wrapped",
-      "max": 82,
-      "reason": "82 lines now: notify/record wrapper is replaced when the subscription ID, Location and callback identity move into PyMTLF; removed by ML1"
-    },
-    {
       "path": "src/py_mtlf/app.py",
       "rule": "function-lines",
       "function": "create_app",
@@ -331,13 +310,6 @@
     {
       "path": "src/py_mtlf/core/fl_server.py",
       "rule": "function-lines",
-      "function": "FLServerEngine._create_preparation",
-      "max": 85,
-      "reason": "85 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
       "function": "FLServerEngine._create_protocol_preparation",
       "max": 107,
       "reason": "107 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
@@ -443,13 +415,6 @@
     {
       "path": "tests/test_fl_client.py",
       "rule": "function-lines",
-      "function": "test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read",
-      "max": 81,
-      "reason": "81 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
-    },
-    {
-      "path": "tests/test_fl_client.py",
-      "rule": "function-lines",
       "function": "test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete",
       "max": 129,
       "reason": "129 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
@@ -460,13 +425,6 @@
       "function": "test_protocol_leaf_rebind_handles_termination_delivery_failure",
       "max": 96,
       "reason": "96 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
-    },
-    {
-      "path": "tests/test_fl_client.py",
-      "rule": "function-lines",
-      "function": "test_protocol_topology_patch_reconfigures_branch_without_training_or_model_read",
-      "max": 83,
-      "reason": "83 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
     },
     {
       "path": "tests/test_fl_client.py",
@@ -558,13 +516,6 @@
       "function": "test_protocol_root_generation_reset_cleans_replacement_created_in_flight",
       "max": 146,
       "reason": "146 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
-    },
-    {
-      "path": "tests/test_fl_round_model_distribution.py",
-      "rule": "function-lines",
-      "function": "test_round_record_store_update_retrieve_and_cleanup_use_go_proxy",
-      "max": 89,
-      "reason": "89 lines now: covers round-model transport that becomes the ADRF ModelTransport; removed by U4"
     },
     {
       "path": "tests/test_fl_server.py",

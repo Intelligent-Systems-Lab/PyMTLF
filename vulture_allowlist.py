@@ -220,9 +220,6 @@ _.resource_revision  # unused variable
 _.delivered_version  # unused method
 _._deliver  # unused method
 
-# core/nwdaf_context.py: field written but never read in src/; removed by ML1
-_.resetting  # unused variable
-
 # core/publication.py: called only from tests (O-03); removed by U1
 _.resume  # unused method
 

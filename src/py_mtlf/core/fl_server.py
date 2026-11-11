@@ -29,7 +29,6 @@ from py_mtlf.core.fl_artifacts import (
     wape,
 )
 from py_mtlf.core.fl_experiment import (
-    ExperimentAdmissionClosedError,
     ExperimentLifecycle,
     ExperimentRegistryError,
     FLExperimentRegistry,
@@ -58,6 +57,16 @@ from py_mtlf.wire.features import (
     feature_mask,
     includes_feature,
 )
+from py_mtlf.wire.internal_api import (
+    ML_MODEL_TRAINING_API,
+    ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH,
+    NRF_DISCOVERY_PATH,
+    TARGET_API_ROOT_HEADER,
+    TRAINING_CALLBACK_PATH,
+    peer_response_invalid,
+    peer_unreachable,
+    split_location,
+)
 from py_mtlf.wire.ml_model import MLEventNotification, MLEventSubscription, MLModelAddress
 from py_mtlf.wire.ml_model_training import (
     DataAvReq,
@@ -72,7 +81,7 @@ from py_mtlf.wire.ml_model_training import (
     TrainingResourceIdentity,
     validate_fl_notification,
 )
-from py_mtlf.wire.private import SelectedTarget, selected_target_headers
+from py_mtlf.wire.private import SelectedTarget
 from py_mtlf.wire.reporting import ReportingInformation
 
 logger = logging.getLogger(__name__)
@@ -247,9 +256,8 @@ class FLClientResolver:
         tracking_areas = _scope_tracking_area_values(scope)
         if not tracking_areas:
             raise RuntimeError(f"FL scope {scope.scope_key} has no tracking area")
-        base = context.internal_api_root
         response = self._client.get(
-            base + "/internal/v1/nrf/nf-instances",
+            context.internal_api_root + NRF_DISCOVERY_PATH,
             params={
                 "target-nf-type": "NWDAF",
                 "requester-nf-type": "NWDAF",
@@ -272,8 +280,9 @@ class FLClientResolver:
             },
         )
         response.raise_for_status()
-        result = response.json()
-        profiles = result.get("nfInstances")
+        if peer_response_invalid(response.headers):
+            raise RuntimeError("NRF discovery response violates the specification")
+        profiles = response.json().get("nfInstances")
         if not isinstance(profiles, list):
             raise RuntimeError("NRF discovery returned malformed nfInstances")
         candidates = []
@@ -306,7 +315,6 @@ class FLClientResolver:
                                 nfServiceInstanceId=service_id,
                                 serviceName="nnwdaf-mlmodeltraining",
                                 apiRoot=str(root).rstrip("/"),
-                                selectionSource="NRF",
                             ),
                             tracking_areas=areas,
                         )
@@ -431,8 +439,6 @@ class FLServerEngine:
         try:
             reservation = self._experiments.reserve_server(process.process_id)
             process.experiment_reservation_id = reservation.reservation_id
-        except ExperimentAdmissionClosedError as error:
-            raise FLServerAdmissionClosedError(str(error)) from error
         except ExperimentRegistryError as error:
             raise FLServerProcessConflictError(str(error)) from error
         with self._lock:
@@ -1752,7 +1758,7 @@ class FLServerEngine:
         )
         value = NwdafMLModelTrainSubsc(
             mLEventSubscs=[event],
-            notifUri=self._server_settings.callback_uri,
+            notifUri=self._callback_uri(participant),
             notifCorreId=participant.notification_correlation_id,
             mlCorreId=process.process_id,
             mLPreFlag=True,
@@ -1786,20 +1792,9 @@ class FLServerEngine:
                 maxResTime=self._server_settings.preparation_timeout_seconds
             ),
         )
-        go_base = self._go_base()
         wire = value.model_dump(by_alias=True, exclude_none=True, mode="json")
-        response = self._send_training_operation(
-            process,
-            participant,
-            "CREATE",
-            lambda: self._client.post(
-                go_base + "/internal/v1/ml-model-training/subscriptions",
-                headers=selected_target_headers(participant.candidate.target),
-                json=wire,
-            ),
-            wire,
-        )
-        if response.status_code != 201 or not response.headers.get("Location"):
+        response = self._send_create(process, participant, wire)
+        if not _created(response):
             raise RuntimeError(
                 "participant preparation create failed with "
                 f"{response.status_code}: {response.text}"
@@ -1838,7 +1833,7 @@ class FLServerEngine:
                     modelInterInfo=model_interoperability,
                 )
             ],
-            notifUri=self._server_settings.callback_uri,
+            notifUri=self._callback_uri(participant),
             notifCorreId=participant.notification_correlation_id,
             mlCorreId=process.process_id,
             suppFeats=feature_mask(HIERARCHICAL_FL_ORCHESTRATION_FEATURE),
@@ -1868,19 +1863,9 @@ class FLServerEngine:
             fl_topology=topology,
         )
         wire = value.model_dump(by_alias=True, exclude_none=True, mode="json")
-        response = self._send_training_operation(
-            process,
-            participant,
-            "CREATE",
-            lambda: self._client.post(
-                self._go_base() + "/internal/v1/ml-model-training/subscriptions",
-                headers=selected_target_headers(participant.candidate.target),
-                json=wire,
-            ),
-            wire,
-        )
+        response = self._send_create(process, participant, wire)
         location = response.headers.get("Location", "")
-        if response.status_code != 201 or not location:
+        if not _created(response):
             raise RuntimeError(
                 "protocol participant preparation create failed with "
                 f"{response.status_code}: {response.text}"
@@ -1976,26 +1961,16 @@ class FLServerEngine:
             ),
         )
         try:
-            response = self._send_training_operation(
-                process,
-                participant,
-                "PATCH",
-                lambda: self._client.patch(
-                    participant.resource_location,
-                    headers={"Content-Type": "application/merge-patch+json"},
-                    content=patch.model_dump_json(by_alias=True, exclude_none=True),
-                ),
-                patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
-            )
+            response = self._send_patch(process, participant, patch)
         except httpx.TransportError as error:
             raise HierarchyParticipantAvailabilityError(
                 "participant round patch transport failed"
             ) from error
-        if response.status_code in {404, 410, 503}:
+        if _participant_unavailable(response):
             raise HierarchyParticipantAvailabilityError(
                 f"participant round patch failed with {response.status_code}"
             )
-        if response.status_code not in {200, 204}:
+        if not _patched(response):
             raise RuntimeError(f"participant round patch failed with {response.status_code}")
 
     def _patch_validation(
@@ -2022,26 +1997,16 @@ class FLServerEngine:
             ),
         )
         try:
-            response = self._send_training_operation(
-                process,
-                participant,
-                "PATCH",
-                lambda: self._client.patch(
-                    participant.resource_location,
-                    headers={"Content-Type": "application/merge-patch+json"},
-                    content=patch.model_dump_json(by_alias=True, exclude_none=True),
-                ),
-                patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
-            )
+            response = self._send_patch(process, participant, patch)
         except httpx.TransportError as error:
             raise HierarchyParticipantAvailabilityError(
                 "participant protocol round patch transport failed"
             ) from error
-        if response.status_code in {404, 410, 503}:
+        if _participant_unavailable(response):
             raise HierarchyParticipantAvailabilityError(
                 f"participant protocol round patch failed with {response.status_code}"
             )
-        if response.status_code not in {200, 204}:
+        if not _patched(response):
             raise RuntimeError(
                 f"participant final validation patch failed with {response.status_code}"
             )
@@ -2065,18 +2030,12 @@ class FLServerEngine:
                 maxResTime=timeout_seconds or self._server_settings.round_timeout_seconds
             ),
         )
-        response = self._send_training_operation(
-            process,
-            participant,
-            "PATCH",
-            lambda: self._client.patch(
-                participant.resource_location,
-                headers={"Content-Type": "application/merge-patch+json"},
-                content=patch.model_dump_json(by_alias=True, exclude_none=True),
-            ),
-            patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
-        )
-        if response.status_code not in {200, 204}:
+        response = self._send_patch(process, participant, patch)
+        if peer_unreachable(response.status_code, response.headers):
+            raise HierarchyParticipantAvailabilityError(
+                f"participant protocol round patch failed with {response.status_code}"
+            )
+        if not _patched(response):
             raise RuntimeError(
                 f"participant protocol round patch failed with {response.status_code}"
             )
@@ -2184,13 +2143,14 @@ class FLServerEngine:
         participant: FLParticipant,
     ) -> str:
         last_error = ""
+        url, headers = self._peer_target(participant)
         for attempt in range(self._server_settings.cleanup.max_attempts):
             try:
                 response = self._send_training_operation(
                     process,
                     participant,
                     "DELETE",
-                    lambda: self._client.delete(participant.resource_location),
+                    lambda: self._client.delete(url, headers=headers),
                 )
                 if response.status_code in {200, 204, 404}:
                     logger.info(
@@ -2235,18 +2195,8 @@ class FLServerEngine:
         self, process: FLProcess, participant: FLParticipant, extension: int
     ) -> None:
         patch = NwdafMLModelTrainSubscPatch(mLTrainRepInfo=MLTrainReportInfo(maxResTime=extension))
-        response = self._send_training_operation(
-            process,
-            participant,
-            "PATCH",
-            lambda: self._client.patch(
-                participant.resource_location,
-                headers={"Content-Type": "application/merge-patch+json"},
-                content=patch.model_dump_json(by_alias=True, exclude_none=True),
-            ),
-            patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
-        )
-        if response.status_code not in {200, 204}:
+        response = self._send_patch(process, participant, patch)
+        if not _patched(response):
             raise RuntimeError("participant delay extension PATCH failed")
 
     def _aggregate_round(
@@ -2485,8 +2435,40 @@ class FLServerEngine:
             self._server_settings.final_validation.enforce_performance_gate,
         )
 
-    def _go_base(self) -> str:
-        return self._nwdaf_context.get().internal_api_root
+    def _send_create(self, process: FLProcess, participant: FLParticipant, wire) -> httpx.Response:
+        url = self._nwdaf_context.get().internal_api_root + ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH
+        headers = {TARGET_API_ROOT_HEADER: participant.candidate.target.api_root}
+        return self._send_training_operation(
+            process,
+            participant,
+            "CREATE",
+            lambda: self._client.post(url, headers=headers, json=wire),
+            wire,
+        )
+
+    def _send_patch(self, process: FLProcess, participant: FLParticipant, patch) -> httpx.Response:
+        url, headers = self._peer_target(participant)
+        return self._send_training_operation(
+            process,
+            participant,
+            "PATCH",
+            lambda: self._client.patch(
+                url,
+                headers={**headers, "Content-Type": "application/merge-patch+json"},
+                content=patch.model_dump_json(by_alias=True, exclude_none=True),
+            ),
+            patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
+        )
+
+    def _peer_target(self, participant: FLParticipant) -> tuple[str, dict[str, str]]:
+        # Contract section 9.1: Location splits into the target header and the path.
+        api_root, path = split_location(participant.resource_location, ML_MODEL_TRAINING_API)
+        url = self._nwdaf_context.get().internal_api_root + path
+        return url, {TARGET_API_ROOT_HEADER: api_root}
+
+    def _callback_uri(self, participant: FLParticipant) -> str:
+        endpoint = self._nwdaf_context.get().mtlf_endpoint
+        return f"{endpoint}{TRAINING_CALLBACK_PATH}/{participant.notification_correlation_id}"
 
     def _server_id(self) -> str:
         return self._nwdaf_context.get().nf_instance_id
@@ -2494,6 +2476,20 @@ class FLServerEngine:
     def _future_done(self, future: Future) -> None:
         with self._lock:
             self._futures.discard(future)
+
+
+def _created(response: httpx.Response) -> bool:
+    valid = not peer_response_invalid(response.headers)
+    return valid and response.status_code == 201 and bool(response.headers.get("Location"))
+
+
+def _patched(response: httpx.Response) -> bool:
+    return response.status_code in {200, 204} and not peer_response_invalid(response.headers)
+
+
+def _participant_unavailable(response: httpx.Response) -> bool:
+    unreachable = peer_unreachable(response.status_code, response.headers)
+    return unreachable or response.status_code in {404, 410, 503}
 
 
 def _flat_execution(process: FLProcess) -> FlatExecutionRequest:

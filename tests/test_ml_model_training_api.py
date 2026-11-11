@@ -1,14 +1,12 @@
 import json
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
 from py_mtlf.app import create_app
 from py_mtlf.config import FederatedLearningSettings, FLClientSettings, Settings
 from py_mtlf.core.nwdaf_context import (
-    FLCapabilityType,
-    MLAnalyticsCapability,
     NwdafContext,
 )
 
@@ -56,7 +54,6 @@ def candidate_settings(settings, tmp_path) -> Settings:
     payload["local_training"] = None
     payload["federated_learning"] = FederatedLearningSettings(
         workspace_root=tmp_path / "fl-client",
-        public_base_url=settings.artifact.public_base_url,
         client=FLClientSettings(
             training_data={"collection_trigger": "consumer_subscription"},
             model_interoperability_ids=("001122",),
@@ -69,51 +66,32 @@ def candidate_context() -> Mock:
     client = Mock()
     client.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("UE_COMMUNICATION",),
-                fl_capability_type=FLCapabilityType.CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     return client
 
 
-def test_training_create_requires_go_resource_id_and_does_not_replace_existing(
-    settings,
-    tmp_path,
-):
+def test_training_create_returns_backend_owned_id_under_go_api_root(settings, tmp_path):
+    # Contract section 3.3: the backend generates the ID; Location uses the Go API root.
     configured = candidate_settings(settings, tmp_path)
-    resource_id = str(uuid4())
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
-        for value in (None, "not-a-uuid"):
-            response = client.post(
-                "/internal/v1/ml-model-training/subscriptions",
-                headers={"X-NWDAF-Subscription-Id": value} if value else {},
-                json=candidate_payload(),
-            )
-            assert response.status_code == 400
-
-        first = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": resource_id},
+        first = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=candidate_payload())
+        location = first.headers["Location"]
+        resource_id = location.rsplit("/", 1)[-1]
+        duplicate = client.post(
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=candidate_payload(),
         )
-        assert first.status_code == 201
-        assert first.headers["Location"].endswith("/" + resource_id)
 
-        duplicate_payload = candidate_payload()
-        duplicate_payload["notifCorreId"] = "correlation-2"
-        duplicate = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": resource_id},
-            json=duplicate_payload,
+        assert first.status_code == 201
+        assert location == (
+            "http://nwdaf.example/nnwdaf-mlmodeltraining/v1/subscriptions/" + resource_id
         )
-        assert duplicate.status_code == 403
+        assert UUID(resource_id).version == 4
         assert client.app.state.fl_client.get(resource_id).subscription_id == resource_id
+        assert duplicate.status_code == 403
 
 
 def test_receiving_create_records_actual_subscription_and_rejection(settings, tmp_path):
@@ -121,23 +99,15 @@ def test_receiving_create_records_actual_subscription_and_rejection(settings, tm
     values = configured.model_dump(mode="python")
     values["federated_learning"]["experiment_recording"] = {"directory": tmp_path / "records"}
     configured = Settings.model_validate(values)
-    resource_id = str(uuid4())
     procedure_id = str(uuid4())
     payload = candidate_payload()
     payload["mlCorreId"] = procedure_id
 
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
-        first = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": resource_id},
-            json=payload,
-        )
+        first = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=payload)
         assert first.status_code == 201
-        duplicate = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": resource_id},
-            json=payload,
-        )
+        resource_id = first.headers["location"].rsplit("/", 1)[-1]
+        duplicate = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=payload)
         assert duplicate.status_code == 403
         patch = client.patch(
             first.headers["location"],
@@ -184,7 +154,6 @@ def test_training_requirements_failure_identifies_invalid_parameters(
     payload["local_training"] = None
     payload["federated_learning"] = FederatedLearningSettings(
         workspace_root=tmp_path / "fl-client",
-        public_base_url=settings.artifact.public_base_url,
         client=FLClientSettings(
             training_data={"collection_trigger": "consumer_subscription"},
             model_interoperability_ids=("001122",),
@@ -193,8 +162,7 @@ def test_training_requirements_failure_identifies_invalid_parameters(
     configured = Settings.model_validate(payload)
     with TestClient(create_app(configured)) as client:
         response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json={
                 "mLEventSubscs": [
                     {
@@ -227,66 +195,6 @@ def test_training_requirements_failure_identifies_invalid_parameters(
     ]
 
 
-def test_training_admission_is_unavailable_without_containing_go_generation(
-    settings,
-    tmp_path,
-):
-    payload = settings.model_dump(mode="python")
-    payload["runtime"] = {"mode": "federated"}
-    payload["local_training"] = None
-    payload["federated_learning"] = FederatedLearningSettings(
-        workspace_root=tmp_path / "fl-client",
-        public_base_url=settings.artifact.public_base_url,
-        client=FLClientSettings(
-            training_data={"collection_trigger": "consumer_subscription"},
-            model_interoperability_ids=("001122",),
-        ),
-    )
-    configured = Settings.model_validate(payload)
-    with TestClient(create_app(configured)) as client:
-        response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
-            json={
-                "mLEventSubscs": [
-                    {
-                        "mLEvent": "UE_COMMUNICATION",
-                        "mLEventFilter": {},
-                        "modelInterInfo": "001122",
-                    }
-                ],
-                "notifUri": "http://server.example/callback",
-                "notifCorreId": "correlation-1",
-                "mlCorreId": "training-1",
-                "mLPreFlag": True,
-                "mLModelInfos": [
-                    {
-                        "event": "UE_COMMUNICATION",
-                        "mLFileAddr": {"mLModelUrl": "http://server.example/base.tar.gz"},
-                    }
-                ],
-                "mLModelTrainInfos": [
-                    {
-                        "dataAvReq": {
-                            "inpEvents": [{"upfEvent": "USER_DATA_USAGE_TRENDS"}],
-                            "minNumSamples": 1,
-                            "timeWindows": [
-                                {
-                                    "startTime": "2026-07-01T00:00:00Z",
-                                    "stopTime": "2026-07-02T00:00:00Z",
-                                }
-                            ],
-                        },
-                        "timeAvReq": "PT5M",
-                    }
-                ],
-            },
-        )
-
-    assert response.status_code == 503
-    assert response.json()["cause"] == "UNAVAILABLE_ML_MODEL_TRAINING_FOR_ALLEVENTS"
-
-
 def test_candidate_create_returns_lossless_persistent_contract_without_feature(
     settings,
     tmp_path,
@@ -294,8 +202,7 @@ def test_candidate_create_returns_lossless_persistent_contract_without_feature(
     configured = candidate_settings(settings, tmp_path)
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=candidate_payload(),
         )
 
@@ -315,13 +222,11 @@ def test_candidate_retained_result_instruction_is_rejected_atomically(settings, 
     payload["flTopology"]["children"][0]["retainedResultReq"] = True
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         rejected = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,
         )
         valid = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=candidate_payload(),
         )
 
@@ -340,8 +245,7 @@ def test_candidate_nested_validation_reports_alias_path(settings, tmp_path):
     }
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,
         )
 
@@ -359,8 +263,7 @@ def test_candidate_patch_is_rejected_when_feature_was_not_negotiated(settings, t
     configured = candidate_settings(settings, tmp_path)
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         created = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=candidate_payload(),
         )
         response = client.patch(
@@ -384,8 +287,7 @@ def test_candidate_put_is_rejected_when_feature_was_not_negotiated(settings, tmp
     configured = candidate_settings(settings, tmp_path)
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         created = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=candidate_payload(),
         )
         replacement = candidate_payload()
@@ -404,8 +306,7 @@ def test_candidate_receiver_mismatch_is_structured_bad_request(settings, tmp_pat
     payload["flTopology"]["nfInstanceId"] = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
     with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,
         )
 

@@ -4,6 +4,14 @@ server:
   binding_host: "127.0.0.1"
   port: 9092
 
+# Listener for connections that do not pass through Go: model downloads
+# and the testbed training trigger. Go's backend endpoint points at server.
+external_server:
+  binding_host: "127.0.0.1"
+  port: 9192
+  # Address other NFs use to reach this listener.
+  base_url: "http://127.0.0.1:9192"
+
 runtime:
   mode: "federated"
 
@@ -18,24 +26,19 @@ model_state:
 publication:
   directory: "data/publications"
 
-artifact:
-  public_base_url: "http://127.0.0.1:9092"
-
 federated_learning:
   workspace_root: "data/fl-workspaces"
   workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
     tombstone_ttl_seconds: 3600
-  public_base_url: "http://127.0.0.1:9092"
   request_timeout_seconds: 300
   artifact_download:
     allowed_origins:
-      - "http://127.0.0.1:9091"
-      - "http://127.0.0.1:9093"
+      - "http://127.0.0.1:9191"
+      - "http://127.0.0.1:9193"
     timeout_seconds: 300
   server:
-    callback_uri: "http://127.0.0.1:9092/internal/v1/ml-model-training/notifications"
     preparation_timeout_seconds: 300
     preparation_data_window_seconds: 3600
     round_timeout_seconds: 300

@@ -52,6 +52,8 @@ from py_mtlf.wire.ml_model_training import (
 )
 from py_mtlf.wire.private import SelectedTarget
 
+BASE_URL = "http://127.0.0.1:9094"
+
 
 def write_shard(
     path: Path,
@@ -82,7 +84,7 @@ def load_seed_bundle(tmp_path: Path, dataset: str, model_id: int = 1) -> LoadedB
         event=None,
         model_interoperability="image-classification-pytorch",
     )
-    repository = ArtifactRepository(tmp_path / f"{dataset}-artifacts", ArtifactSettings())
+    repository = ArtifactRepository(tmp_path / f"{dataset}-artifacts", ArtifactSettings(), BASE_URL)
     repository.open()
     return TrustedBundleLoader().load(repository.publish(bundle_path))
 
@@ -343,9 +345,8 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
     second = trainer.train(base, second_data, epochs=1, proximal_mu=0.01)
     fl_settings = FederatedLearningSettings(
         workspace_root=tmp_path / "workspace",
-        public_base_url="http://root.example",
     )
-    workspace = FLWorkspace(fl_settings, ArtifactSettings())
+    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://root.example")
     workspace.open()
     round_input = workspace.publish_round_input(
         process_id="image-process-001",
@@ -436,7 +437,6 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
                         nfServiceInstanceId=f"training-{index}",
                         serviceName="nnwdaf-mlmodeltraining",
                         apiRoot=f"http://client-{index}.example",
-                        selectionSource="STATIC",
                     ),
                     tracking_areas=(f"466-92-00000{index}",),
                 ),
@@ -517,16 +517,15 @@ def test_fl_client_round_uses_local_image_shard_and_publishes_real_result(tmp_pa
         event=None,
         model_interoperability="image-classification-pytorch",
     )
-    repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings())
+    repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings(), BASE_URL)
     repository.open()
     preparation_artifact = repository.publish(seed_path)
     base = TrustedBundleLoader().load(preparation_artifact)
 
     fl_settings = FederatedLearningSettings(
         workspace_root=tmp_path / "workspace",
-        public_base_url="http://client.example",
     )
-    workspace = FLWorkspace(fl_settings, ArtifactSettings())
+    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://client.example")
     workspace.open()
     plan_id = "550e8400-e29b-41d4-a716-446655440000"
     round_input = workspace.publish_round_input(
@@ -663,9 +662,9 @@ def test_image_round_artifact_preserves_profile_without_scaler(tmp_path):
     workspace = FLWorkspace(
         FederatedLearningSettings(
             workspace_root=tmp_path / "workspace",
-            public_base_url="http://root.example",
         ),
         ArtifactSettings(),
+        "http://root.example",
     )
     workspace.open()
     try:

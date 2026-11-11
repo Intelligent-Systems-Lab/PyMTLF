@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from py_mtlf.config import (
-    ArtifactSettings,
     FederatedLearningSettings,
     ModelStateSettings,
     PublicationSettings,
@@ -88,7 +87,6 @@ def settings(tmp_path: Path) -> Settings:
         ),
         model_state=ModelStateSettings(directory=tmp_path / "model-state"),
         publication=PublicationSettings(directory=tmp_path / "publications"),
-        artifact=ArtifactSettings(public_base_url="http://127.0.0.1:9092"),
         federated_learning=FederatedLearningSettings(
             workspace_root=tmp_path / "fl-workspaces",
         ),

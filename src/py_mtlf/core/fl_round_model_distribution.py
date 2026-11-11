@@ -19,6 +19,11 @@ from py_mtlf.wire.adrf import (
     MLModelInfo,
     NadrfMLModelStoreRecord,
 )
+from py_mtlf.wire.internal_api import (
+    ADRF_MODEL_RECORDS_PATH,
+    TARGET_API_ROOT_HEADER,
+    peer_response_invalid,
+)
 from py_mtlf.wire.ml_model import MLModelAdrf
 
 _STORED = "ML_MODEL_FILE_STORED_IN_ADRF"
@@ -140,13 +145,13 @@ class RoundModelDistribution:
         try:
             response = self._client.post(
                 _go_model_records_url(self._nwdaf_context),
-                headers={"Target-Api-Root": target.api_root},
+                headers={TARGET_API_ROOT_HEADER: target.api_root},
                 json=request_record.model_dump(by_alias=True, exclude_none=True, mode="json"),
             )
         except httpx.HTTPError as error:
             self._release_model_id(model_unique_id)
             raise RoundModelDistributionError("ADRF round model store transport failed") from error
-        if response.status_code != 201:
+        if response.status_code != 201 or peer_response_invalid(response.headers):
             self._release_model_id(model_unique_id)
             raise RoundModelDistributionError(
                 f"ADRF round model store returned status {response.status_code}"
@@ -224,7 +229,7 @@ class RoundModelDistribution:
         try:
             response = self._client.put(
                 _go_model_record_url(self._nwdaf_context, current.store_transaction_id),
-                headers={"Target-Api-Root": current.adrf_api_root},
+                headers={TARGET_API_ROOT_HEADER: current.adrf_api_root},
                 json=request_record.model_dump(by_alias=True, exclude_none=True, mode="json"),
             )
         except httpx.HTTPError as error:
@@ -265,7 +270,7 @@ class RoundModelDistribution:
         try:
             response = self._client.delete(
                 _go_model_record_url(self._nwdaf_context, current.store_transaction_id),
-                headers={"Target-Api-Root": current.adrf_api_root},
+                headers={TARGET_API_ROOT_HEADER: current.adrf_api_root},
             )
         except httpx.HTTPError as error:
             raise RoundModelDistributionError("ADRF round model delete transport failed") from error
@@ -303,14 +308,14 @@ class RoundModelDistribution:
         try:
             response = self._client.get(
                 _go_model_records_url(self._nwdaf_context),
-                headers={"Target-Api-Root": target.api_root},
+                headers={TARGET_API_ROOT_HEADER: target.api_root},
                 params={"store-trans-id": reference.storage_transaction_id},
             )
         except httpx.HTTPError as error:
             raise RoundModelDistributionError(
                 "ADRF round model retrieval transport failed"
             ) from error
-        if response.status_code != 200:
+        if response.status_code != 200 or peer_response_invalid(response.headers):
             raise RoundModelDistributionError(
                 f"ADRF round model retrieval returned status {response.status_code}"
             )
@@ -488,7 +493,7 @@ def _store_transaction_id(location: str, target_api_root: str) -> str:
 def _go_model_records_url(nwdaf_context: NwdafContextClient) -> str:
     return (
         nwdaf_context.get().internal_api_root
-        + "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records"
+        + ADRF_MODEL_RECORDS_PATH
     )
 
 

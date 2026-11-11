@@ -6,6 +6,14 @@ server:
   # HTTP listen port for this PyMTLF process.
   port: 9092
 
+# Listener for connections that do not pass through Go: model downloads
+# and the testbed training trigger. Go's backend endpoint points at server.
+external_server:
+  binding_host: "127.0.0.1"
+  port: 9192
+  # Address other NFs use to reach this listener.
+  base_url: "http://127.0.0.1:9192"
+
 # Standalone MTLF runtime with bounded local retraining.
 runtime:
   # Allowed values: "local" or "federated".
@@ -43,8 +51,6 @@ cutover:
 
 # Limits applied when serving or unpacking model bundle archives.
 artifact:
-  # Externally reachable origin used to construct formal model download URLs.
-  public_base_url: "http://127.0.0.1:9092"
   # Maximum accepted compressed bundle size in bytes (256 MiB).
   max_compressed_bytes: 268435456
   # Maximum total extracted bundle size in bytes (1 GiB).
@@ -66,14 +72,12 @@ federated_learning:
     terminal_status_ttl_seconds: 3600
     # Seconds to retain duplicate-cleanup and retired-plan tombstones.
     tombstone_ttl_seconds: 3600
-  # Externally reachable origin used for temporary FL artifact URLs.
-  public_base_url: "http://127.0.0.1:9092"
   # Seconds allowed for one outbound Model Training HTTP request.
   request_timeout_seconds: 300
   artifact_download:
     # Add every trusted peer PyMTLF origin that may serve FL model artifacts.
     allowed_origins:
-      - "http://127.0.0.1:9092"
+      - "http://127.0.0.1:9192"
     # Seconds allowed to download one remote FL artifact.
     timeout_seconds: 300
 
@@ -111,8 +115,6 @@ notification:
 
 # Accuracy-monitor subscription and report handling.
 model_monitor:
-  # Callback on this PyMTLF that receives Model Accuracy Monitoring reports.
-  callback_uri: "http://127.0.0.1:9092/internal/v1/ml-model-monitor/notifications"
   # Requested seconds between periodic reports from the model consumer.
   report_period_seconds: 90
   # Cancel the monitor after two missed periods plus a 30-second grace window.

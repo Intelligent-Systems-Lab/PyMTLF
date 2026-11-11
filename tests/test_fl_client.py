@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 import pytest
 import torch
+from nwdaf_context import context_client
 
 from py_mtlf.config import (
     DatasetSettings,
@@ -37,8 +38,6 @@ from py_mtlf.core.fl_workspace import (
     ValidatedArchive,
 )
 from py_mtlf.core.nwdaf_context import (
-    FLCapabilityType,
-    MLAnalyticsCapability,
     NwdafContext,
 )
 from py_mtlf.core.trainer import LocalTrainer
@@ -299,7 +298,7 @@ def test_create_admits_before_async_adrf_preparation(tmp_path):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         Mock(),
     )
@@ -331,9 +330,9 @@ def test_candidate_create_rejects_retained_instruction_before_resource_creation(
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     service = FLClientEngine(
         fl_settings(tmp_path),
@@ -373,15 +372,9 @@ def test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read(t
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("X_IMAGE_CLASSIFICATION",),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     datasets = Mock()
     workspace = Mock()
@@ -472,15 +465,9 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("X_IMAGE_CLASSIFICATION",),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     registry = BlockingRegistry()
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -608,15 +595,9 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("X_IMAGE_CLASSIFICATION",),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     registry = FLExperimentRegistry()
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -688,15 +669,9 @@ def test_protocol_preparation_with_model_reference_refuses_hierarchy_feature(
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("X_IMAGE_CLASSIFICATION",),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     workspace = Mock()
     branch = Mock()
@@ -744,7 +719,7 @@ def test_protocol_intermediate_accepts_image_round_without_local_training_config
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -774,15 +749,9 @@ def test_protocol_leaf_refuses_feature_for_unsupported_image_contract(
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id=("11111111-1111-4111-8111-111111111111"),
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("X_IMAGE_CLASSIFICATION",),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     settings = FLClientSettings(
         workload={"profile": "image_classification"},
@@ -830,7 +799,7 @@ def test_protocol_leaf_rejects_first_round_bundle_with_incompatible_dataset(
         fl_settings(tmp_path),
         settings,
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -861,15 +830,9 @@ def test_protocol_topology_patch_reconfigures_branch_without_training_or_model_r
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id=("11111111-1111-4111-8111-111111111111"),
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
-        ml_analytics_capabilities=(
-            MLAnalyticsCapability(
-                ml_analytics_ids=("X_IMAGE_CLASSIFICATION",),
-                fl_capability_type=FLCapabilityType.SERVER_AND_CLIENT,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     datasets = Mock()
     workspace = Mock()
@@ -938,9 +901,9 @@ def test_candidate_create_validates_containing_nwdaf_identity(tmp_path):
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-        containing_nwdaf_process_instance_id="11111111-1111-4111-8111-111111111111",
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     service = FLClientEngine(
         fl_settings(tmp_path),
@@ -966,9 +929,9 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id=("11111111-1111-4111-8111-111111111111"),
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     service = FLClientEngine(
         fl_settings(tmp_path),
@@ -1033,9 +996,9 @@ def test_candidate_resource_delete_and_generation_reset_remove_contract(tmp_path
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        containing_nwdaf_process_instance_id=("11111111-1111-4111-8111-111111111111"),
         api_root="http://nwdaf.example",
         internal_api_root="http://nwdaf-internal.example",
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     registry = FLExperimentRegistry()
     service = FLClientEngine(
@@ -1077,9 +1040,9 @@ def test_unnegotiated_candidate_put_is_gated_before_context_lookup(tmp_path):
     context.get.side_effect = [
         NwdafContext(
             nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            containing_nwdaf_process_instance_id=("11111111-1111-4111-8111-111111111111"),
             api_root="http://nwdaf.example",
             internal_api_root="http://nwdaf-internal.example",
+            mtlf_endpoint="http://127.0.0.1:9292",
         ),
         RuntimeError("containing NWDAF context is unavailable"),
     ]
@@ -1111,7 +1074,7 @@ def test_create_defers_training_scope_resolution_to_preparation_worker(tmp_path,
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         Mock(),
     )
@@ -1139,7 +1102,7 @@ def test_create_reserves_same_correlation_group_and_rejects_another(tmp_path, mo
             max_concurrent_jobs=3,
         ),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         experiments=registry,
@@ -1173,7 +1136,7 @@ def test_create_failure_rolls_back_experiment_reservation(tmp_path, monkeypatch)
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         experiments=registry,
@@ -1205,7 +1168,7 @@ def test_go_generation_reset_discards_idle_prepared_client_resource(
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         workspace,
         experiments=registry,
@@ -1252,7 +1215,7 @@ def test_go_generation_reset_releases_active_client_capacity_for_new_work(
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         experiments=registry,
@@ -1283,7 +1246,7 @@ def test_delete_rolls_back_unbound_client_reservation(tmp_path, monkeypatch):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         experiments=registry,
@@ -1307,7 +1270,7 @@ def test_delete_cancels_bound_leaf_and_is_idempotent(tmp_path, monkeypatch):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         workspace,
         experiments=registry,
@@ -1345,7 +1308,7 @@ def test_cancelled_client_resource_tombstone_is_pruned_lazily(tmp_path, monkeypa
         settings,
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
         experiments=registry,
@@ -1394,7 +1357,7 @@ def test_delete_still_rejects_in_progress_flat_preparation(tmp_path, monkeypatch
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -1420,7 +1383,7 @@ def test_duplicate_notification_correlation_is_rejected(tmp_path):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         Mock(),
     )
@@ -1465,7 +1428,7 @@ def test_preparation_rejects_unsupported_contract_requirements(
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -1483,7 +1446,7 @@ def test_preparation_uses_trainable_samples_instead_of_raw_records(tmp_path, cap
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -1529,7 +1492,7 @@ def test_preparation_success_returns_validated_input_model_url(tmp_path, caplog)
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -1698,7 +1661,7 @@ def test_flat_preparation_uses_consumer_collected_absolute_window_snapshot(
         fl_settings(tmp_path / "workspaces"),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         workspace,
     )
@@ -1746,7 +1709,7 @@ def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_pat
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         workspace,
     )
@@ -1792,7 +1755,7 @@ def test_leaf_scope_failure_is_reported_as_async_preparation_termination(tmp_pat
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         workspace,
     )
@@ -1840,7 +1803,7 @@ def test_deadline_extension_patch_does_not_restart_preparation(tmp_path):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         datasets,
         Mock(),
     )
@@ -1869,7 +1832,7 @@ def test_accuracy_check_patch_enters_validation_without_training(tmp_path):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )
@@ -2118,10 +2081,7 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
     datasets = Mock()
     datasets.submit_external.return_value = "dataset-job-1"
     client = Mock()
-    client.post.side_effect = [
-        httpx.Response(503),
-        httpx.Response(204),
-    ]
+    client.post.side_effect = [httpx.Response(503), httpx.Response(204)]
     procedure_id = str(uuid4())
     recorder = ExperimentRecorder(ExperimentRecordingSettings(directory=tmp_path / "records"))
     recorder.open("10000000-0000-4000-8000-000000000001")
@@ -2129,11 +2089,9 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(
-            max_attempts=1,
-            initial_backoff_seconds=0.001,
-            max_backoff_seconds=0.001,
+            max_attempts=1, initial_backoff_seconds=0.001, max_backoff_seconds=0.001
         ),
-        Mock(),
+        context_client(),
         datasets,
         Mock(),
         client=client,
@@ -2169,19 +2127,20 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
         else:
             raise AssertionError("callback outbox did not retry through acknowledgement")
         assert client.post.call_count == 2
-        assert (
-            client.post.call_args_list[0].kwargs["json"]
-            == client.post.call_args_list[1].kwargs["json"]
+        first, second = client.post.call_args_list
+        assert first.kwargs["json"] == second.kwargs["json"]
+        # Contract section 9.2: Notify leaves through the containing Go.
+        assert first.args == (
+            "http://go-internal.example/internal/notifications/nnwdaf-mlmodeltraining",
         )
+        assert first.kwargs["headers"] == {
+            "X-NWDAF-Target-Uri": "http://go.internal/training/callback"
+        }
     finally:
         service.close()
         recorder.close()
-    records = [
-        json.loads(line)
-        for line in (tmp_path / "records" / procedure_id / "observations.jsonl")
-        .read_text()
-        .splitlines()
-    ]
+    observations = tmp_path / "records" / procedure_id / "observations.jsonl"
+    records = [json.loads(line) for line in observations.read_text().splitlines()]
     notifications = [
         record
         for record in records
@@ -2213,7 +2172,7 @@ def test_duplicate_round_patch_is_idempotent_and_conflict_is_rejected(tmp_path):
         fl_settings(tmp_path),
         client_settings(),
         NotificationSettings(),
-        Mock(),
+        context_client(),
         Mock(),
         Mock(),
     )

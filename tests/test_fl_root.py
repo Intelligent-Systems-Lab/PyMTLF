@@ -24,8 +24,6 @@ from py_mtlf.core.fl_server import (
 )
 from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.core.nwdaf_context import (
-    FLCapabilityType,
-    MLAnalyticsCapability,
     NwdafContext,
 )
 from py_mtlf.wire.ml_model import MLModelAdrf
@@ -247,7 +245,6 @@ def root_coordinator(
                 nfServiceInstanceId=f"training-{nf_instance_id}",
                 serviceName="nnwdaf-mlmodeltraining",
                 apiRoot=f"http://{nf_instance_id}.example",
-                selectionSource="NRF",
             ),
         )
 
@@ -255,15 +252,9 @@ def root_coordinator(
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id=ROOT_ID,
-        containing_nwdaf_process_instance_id="22222222-2222-4222-8222-222222222222",
         api_root="http://root.example",
         internal_api_root="http://go.example",
-        ml_analytics_capabilities=(
-                MLAnalyticsCapability(
-                    ml_analytics_ids=(ml_event,),
-                fl_capability_type=FLCapabilityType.SERVER,
-            ),
-        ),
+        mtlf_endpoint="http://127.0.0.1:9292",
     )
     model = SimpleNamespace(
         model_id=1,
@@ -641,9 +632,7 @@ def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
             )
         return HierarchyPreparationCollection(
             process_id=process_id,
-            plan_id=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            plan_id=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             participants=tuple(participants),
             timed_out_participant_nf_instance_ids=(),
         )
@@ -684,9 +673,7 @@ def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
         == BRANCH_REPLACEMENT_ID
     )
     assert server.remove_protocol_participant.call_args_list[0].args[1] == BRANCH_ID
-    assert resolver.resolve.call_args_list[-1].kwargs["nf_instance_id"] == (
-        BRANCH_REPLACEMENT_ID
-    )
+    assert resolver.resolve.call_args_list[-1].kwargs["nf_instance_id"] == (BRANCH_REPLACEMENT_ID)
     assert server.execute_hierarchy_round.call_args.kwargs[
         "selected_participant_nf_instance_ids"
     ] == (BRANCH_REPLACEMENT_ID, BRANCH_B_ID)
@@ -753,9 +740,7 @@ def test_protocol_root_stores_before_round_dispatch_and_cleans_record(tmp_path):
         }
         return HierarchyPreparationCollection(
             process_id=process,
-            plan_id=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            plan_id=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             participants=tuple(
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=branch_id,
@@ -925,9 +910,7 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
     def report(branch_id, leaf_ids):
         return NwdafMLModelTrainNotif(
             notifCorreId=f"callback-{branch_id}",
-            mlCorreId=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            mlCorreId=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             **{
                 "flTopologyReport": FlTopologyReport.model_validate(
                     {
@@ -948,13 +931,11 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
     server.collect_hierarchy_preparation.side_effect = lambda process_id: (
         HierarchyPreparationCollection(
             process_id=process_id,
-            plan_id=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            plan_id=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             participants=(
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=BRANCH_ID,
-                    resource_location="http://primary.example/subscriptions/1",
+                    resource_location="http://primary.example/nnwdaf-mlmodeltraining/v1/subscriptions/1",
                     notification=report(BRANCH_ID, (LEAF_A_ID, LEAF_B_ID)),
                     failure="",
                     delay_extensions=0,
@@ -962,7 +943,7 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
                 ),
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=BRANCH_B_ID,
-                    resource_location="http://branch-b.example/subscriptions/1",
+                    resource_location="http://branch-b.example/nnwdaf-mlmodeltraining/v1/subscriptions/1",
                     notification=report(BRANCH_B_ID, (LEAF_C_ID, LEAF_D_ID)),
                     failure="",
                     delay_extensions=0,
@@ -998,7 +979,7 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
     server.prepare_protocol_replacement_target.side_effect = lambda **_kwargs: (
         HierarchyParticipantPreparationOutcome(
             participant_nf_instance_id=BRANCH_REPLACEMENT_ID,
-            resource_location="http://replacement.example/subscriptions/2",
+            resource_location="http://replacement.example/nnwdaf-mlmodeltraining/v1/subscriptions/2",
             notification=report(
                 BRANCH_REPLACEMENT_ID,
                 (LEAF_A_ID, LEAF_B_ID),
@@ -1090,9 +1071,7 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
     def report(branch_id, leaf_ids):
         return NwdafMLModelTrainNotif(
             notifCorreId=f"callback-{branch_id}",
-            mlCorreId=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            mlCorreId=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             **{
                 "flTopologyReport": FlTopologyReport.model_validate(
                     {
@@ -1113,13 +1092,11 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
     server.collect_hierarchy_preparation.side_effect = lambda process_id: (
         HierarchyPreparationCollection(
             process_id=process_id,
-            plan_id=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            plan_id=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             participants=(
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=BRANCH_ID,
-                    resource_location="http://primary.example/subscriptions/1",
+                    resource_location="http://primary.example/nnwdaf-mlmodeltraining/v1/subscriptions/1",
                     notification=report(BRANCH_ID, (LEAF_A_ID, LEAF_B_ID)),
                     failure="",
                     delay_extensions=0,
@@ -1127,7 +1104,7 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
                 ),
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=BRANCH_B_ID,
-                    resource_location="http://branch-b.example/subscriptions/1",
+                    resource_location="http://branch-b.example/nnwdaf-mlmodeltraining/v1/subscriptions/1",
                     notification=report(BRANCH_B_ID, (LEAF_C_ID, LEAF_D_ID)),
                     failure="",
                     delay_extensions=0,
@@ -1163,7 +1140,7 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
     server.prepare_protocol_replacement_target.side_effect = lambda **_kwargs: (
         HierarchyParticipantPreparationOutcome(
             participant_nf_instance_id=BRANCH_REPLACEMENT_ID,
-            resource_location="http://replacement.example/subscriptions/2",
+            resource_location="http://replacement.example/nnwdaf-mlmodeltraining/v1/subscriptions/2",
             notification=report(
                 BRANCH_REPLACEMENT_ID,
                 (LEAF_A_ID, LEAF_B_ID),
@@ -1271,9 +1248,7 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
     def report(branch_id, leaf_ids):
         return NwdafMLModelTrainNotif(
             notifCorreId=f"callback-{branch_id}",
-            mlCorreId=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            mlCorreId=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             **{
                 "flTopologyReport": FlTopologyReport.model_validate(
                     {
@@ -1294,13 +1269,11 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
     server.collect_hierarchy_preparation.side_effect = lambda process_id: (
         HierarchyPreparationCollection(
             process_id=process_id,
-            plan_id=server.start_protocol_preparation.call_args.kwargs[
-                "ml_correlation_id"
-            ],
+            plan_id=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
             participants=(
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=BRANCH_ID,
-                    resource_location="http://primary.example/subscriptions/1",
+                    resource_location="http://primary.example/nnwdaf-mlmodeltraining/v1/subscriptions/1",
                     notification=report(BRANCH_ID, (LEAF_A_ID, LEAF_B_ID)),
                     failure="",
                     delay_extensions=0,
@@ -1308,7 +1281,7 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
                 ),
                 HierarchyParticipantPreparationOutcome(
                     participant_nf_instance_id=BRANCH_B_ID,
-                    resource_location="http://branch-b.example/subscriptions/1",
+                    resource_location="http://branch-b.example/nnwdaf-mlmodeltraining/v1/subscriptions/1",
                     notification=report(BRANCH_B_ID, (LEAF_C_ID, LEAF_D_ID)),
                     failure="",
                     delay_extensions=0,
@@ -1368,7 +1341,7 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
         replacement_completed.set()
         return HierarchyParticipantPreparationOutcome(
             participant_nf_instance_id=BRANCH_REPLACEMENT_ID,
-            resource_location="http://replacement.example/subscriptions/2",
+            resource_location="http://replacement.example/nnwdaf-mlmodeltraining/v1/subscriptions/2",
             notification=report(
                 BRANCH_REPLACEMENT_ID,
                 (LEAF_A_ID, LEAF_B_ID),
@@ -1900,7 +1873,7 @@ def test_protocol_root_generation_reset_cleans_replacement_created_in_flight(
         ]
         result = HierarchyParticipantPreparationOutcome(
             participant_nf_instance_id=BRANCH_REPLACEMENT_ID,
-            resource_location="http://replacement.example/subscriptions/2",
+            resource_location="http://replacement.example/nnwdaf-mlmodeltraining/v1/subscriptions/2",
             notification=NwdafMLModelTrainNotif(
                 notifCorreId="callback-replacement",
                 mlCorreId=plan_id,

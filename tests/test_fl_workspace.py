@@ -17,6 +17,7 @@ def workspace(tmp_path) -> FLWorkspace:
     return FLWorkspace(
         FederatedLearningSettings(workspace_root=tmp_path / "fl-workspaces"),
         ArtifactSettings(),
+        "http://127.0.0.1:9094",
     )
 
 

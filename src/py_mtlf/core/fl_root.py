@@ -25,7 +25,6 @@ from py_mtlf.core.fl_candidate_orchestration import (
     resolve_effective_node_contract,
 )
 from py_mtlf.core.fl_experiment import (
-    ExperimentAdmissionClosedError,
     ExperimentConflictError,
     ExperimentLifecycle,
     FLExperimentRegistry,
@@ -54,7 +53,7 @@ from py_mtlf.core.fl_server import (
 )
 from py_mtlf.core.fl_topology import TopologyBranchGroupAssignment, TopologyPlanner
 from py_mtlf.core.fl_workspace import FLWorkspace, FLWorkspaceArtifact
-from py_mtlf.core.nwdaf_context import FLCapabilityType, NwdafContextClient
+from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.ml_model import MLEventNotification
@@ -476,8 +475,6 @@ class FLRootCoordinator:
             plan_id = str(uuid4())
             try:
                 reservation = self._experiments.reserve_root(plan_id)
-            except ExperimentAdmissionClosedError as error:
-                raise RootCoordinatorUnavailableError(str(error)) from error
             except ExperimentConflictError as error:
                 raise RootRequestConflictError(str(error)) from error
             initiation = RootInitiation(
@@ -537,15 +534,6 @@ class FLRootCoordinator:
             if not descriptor.model_interoperability:
                 raise RuntimeError("FL base model has no model interoperability identifier")
             context = self._nwdaf_context.get()
-            if not any(
-                descriptor.event in capability.ml_analytics_ids
-                and capability.fl_capability_type
-                in {FLCapabilityType.SERVER, FLCapabilityType.SERVER_AND_CLIENT}
-                for capability in context.ml_analytics_capabilities
-            ):
-                raise RuntimeError(
-                    "containing NWDAF does not advertise the required FL Server capability"
-                )
             topology = self._planner.build(root_nf_instance_id=context.nf_instance_id)
             base = self._loader.load(current.artifact)
             if (

@@ -39,6 +39,7 @@ from py_mtlf.wire.adrf import (
     MLModelInfo,
     NadrfMLModelStoreRecord,
 )
+from py_mtlf.wire.internal_api import ADRF_MODEL_RECORDS_PATH, TARGET_API_ROOT_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -420,13 +421,9 @@ class PublicationCoordinator:
             )
             try:
                 response = self._client.post(
-                    self._go_base() + "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records",
-                    headers={"Target-Api-Root": target_api_root},
-                    json=request_record.model_dump(
-                        by_alias=True,
-                        exclude_none=True,
-                        mode="json",
-                    ),
+                    self._go_base() + ADRF_MODEL_RECORDS_PATH,
+                    headers={TARGET_API_ROOT_HEADER: target_api_root},
+                    json=request_record.model_dump(by_alias=True, exclude_none=True, mode="json"),
                 )
             except httpx.HTTPError as error:
                 raise RecoverablePublicationError("ADRF ML model store transport failed") from error
@@ -490,8 +487,8 @@ class PublicationCoordinator:
     ) -> NadrfMLModelStoreRecord | None:
         try:
             response = self._client.get(
-                self._go_base() + "/internal/v1/adrf-mlmodelmanagement/mlmodel-store-records",
-                headers={"Target-Api-Root": target_api_root},
+                self._go_base() + ADRF_MODEL_RECORDS_PATH,
+                headers={TARGET_API_ROOT_HEADER: target_api_root},
                 params={"model-unique-ids": str(publication.reserved_model_id)},
             )
         except httpx.HTTPError as error:

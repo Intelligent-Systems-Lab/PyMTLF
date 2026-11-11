@@ -6,6 +6,7 @@ import httpx
 
 from py_mtlf.config import AdrfSettings
 from py_mtlf.core.nwdaf_context import NwdafContextClient
+from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH, peer_response_invalid
 from py_mtlf.wire.private import SelectedTarget
 
 
@@ -92,7 +93,6 @@ class AdrfResolver:
                 nfServiceInstanceId=f"configured-{service_name}",
                 serviceName=service_name,
                 apiRoot=self._settings.configured_endpoint,
-                selectionSource="CONFIG",
             )
         now = time.monotonic()
         cache_key = f"{service_name}|{required_nf_instance_id}"
@@ -113,11 +113,10 @@ class AdrfResolver:
         }
         if required_nf_instance_id:
             params["target-nf-instance-id"] = required_nf_instance_id
-        response = self._client.get(
-            f"{base}/internal/v1/nrf/nf-instances",
-            params=params,
-        )
+        response = self._client.get(base + NRF_DISCOVERY_PATH, params=params)
         response.raise_for_status()
+        if peer_response_invalid(response.headers):
+            raise ValueError("NRF discovery response violates the specification")
         result = response.json()
         validity = result.get("validityPeriod")
         instances = result.get("nfInstances")
@@ -159,7 +158,6 @@ class AdrfResolver:
                 nfServiceInstanceId=(candidates[0][1] or f"{candidates[0][0]}:{service_name}"),
                 serviceName=service_name,
                 apiRoot=candidates[0][2],
-                selectionSource="NRF",
             )
             if candidates
             else None

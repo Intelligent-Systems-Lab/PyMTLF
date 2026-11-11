@@ -6,18 +6,17 @@ from uuid import uuid4
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client, verified_capability_checker
+from nwdaf_context import context_client
 from pydantic import ValidationError
 
 from py_mtlf.api.ml_model_monitor import _dispatch_retrain_intents
-from py_mtlf.app import create_app
+from py_mtlf.app import create_app, create_external_app
 from py_mtlf.config import (
     FLClientSettings,
     FLServerSettings,
 )
 from py_mtlf.core.accuracy_policy import PolicyDecision
 from py_mtlf.core.fl_experiment import ExperimentRole
-from py_mtlf.core.nwdaf_context import NwdafContext
 
 
 def with_engines(
@@ -33,7 +32,6 @@ def with_engines(
     payload["local_training"] = None if federated else payload["local_training"]
     payload["federated_learning"] = {
         "workspace_root": workspace,
-        "public_base_url": settings.artifact.public_base_url,
         "server": FLServerSettings() if server else None,
         "client": (
             FLClientSettings(
@@ -148,7 +146,6 @@ clients:
 def test_local_mode_preserves_local_training_lifecycle(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "local"),
-        capability_checker=verified_capability_checker(),
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
@@ -158,8 +155,8 @@ def test_local_mode_preserves_local_training_lifecycle(settings, tmp_path):
         assert app.state.fl_coordinator is None
         assert app.state.training_coordinator is not None
         assert app.state.training_coordinator._workers
-        assert "/internal/v1/ml-model-provision/subscriptions" in app.openapi()["paths"]
-        assert "/internal/v1/ml-model-training/subscriptions" not in app.openapi()["paths"]
+        assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in app.openapi()["paths"]
+        assert "/nnwdaf-mlmodeltraining/v1/subscriptions" not in app.openapi()["paths"]
 
 
 def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
@@ -191,7 +188,6 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
     configured = settings.__class__.model_validate(payload)
     app = create_app(
         configured,
-        capability_checker=verified_capability_checker(server=True),
         nwdaf_context_client=context_client(),
     )
 
@@ -204,7 +200,6 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
 def test_fl_server_owns_model_services_without_local_training(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "server", server=True),
-        capability_checker=verified_capability_checker(server=True),
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
@@ -216,14 +211,13 @@ def test_fl_server_owns_model_services_without_local_training(settings, tmp_path
         assert app.state.fl_root is None
         assert app.state.training_coordinator is None
         paths = app.openapi()["paths"]
-        assert "/internal/v1/ml-model-provision/subscriptions" in paths
-        assert "/internal/v1/ml-model-monitor/registrations" in paths
+        assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
+        assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
         response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=_training_subscription_body(),
         )
-        assert response.status_code == 503
+        assert response.status_code == 404
     assert app.state.fl_server._closing.is_set()
 
 
@@ -231,7 +225,6 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
     workspace = tmp_path / "client"
     app = create_app(
         with_engines(settings, workspace, client=True),
-        capability_checker=verified_capability_checker(client=True),
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
@@ -242,15 +235,18 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
         assert app.state.fl_coordinator is None
         assert app.state.training_coordinator is None
         paths = app.openapi()["paths"]
-        assert "/internal/v1/artifacts/{artifact_key}" in paths
-        assert "/internal/v1/ml-model-provision/subscriptions" not in paths
-        assert "/internal/v1/ml-model-monitor/registrations" not in paths
-        assert "/internal/v1/ml-model-training/subscriptions" in paths
+        assert "/internal/v1/artifacts/{artifact_key}" not in paths
+        assert (
+            "/internal/v1/artifacts/{artifact_key}" in (create_external_app(app).openapi()["paths"])
+        )
+        assert "/nnwdaf-mlmodelprovision/v1/subscriptions" not in paths
+        assert "/nnwdaf-mlmodelmonitor/v1/registrations" not in paths
+        assert "/nnwdaf-mlmodeltraining/v1/subscriptions" in paths
         response = client.post(
-            "/internal/v1/ml-model-training/notifications",
+            "/callbacks/training/unknown",
             json={"notifCorreId": "unknown", "termTrainReq": "STOP"},
         )
-        assert response.status_code == 503
+        assert response.status_code == 404
     assert workspace.is_dir()
     assert app.state.fl_client._closing.is_set()
 
@@ -258,7 +254,6 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
 def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "combined", server=True, client=True),
-        capability_checker=verified_capability_checker(server=True, client=True),
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
@@ -272,17 +267,16 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
         assert app.state.fl_server._experiments is app.state.fl_experiments
         assert app.state.training_coordinator is None
         paths = app.openapi()["paths"]
-        assert "/internal/v1/ml-model-provision/subscriptions" in paths
-        assert "/internal/v1/ml-model-monitor/registrations" in paths
-        assert "/internal/v1/ml-model-training/subscriptions" in paths
-        assert "/internal/v1/ml-model-training/notifications" in paths
+        assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
+        assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
+        assert "/nnwdaf-mlmodeltraining/v1/subscriptions" in paths
+        assert "/callbacks/training/{notif_corre_id}" in paths
         subscription_response = client.post(
-            "/internal/v1/ml-model-training/subscriptions",
-            headers={"X-NWDAF-Subscription-Id": str(uuid4())},
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=_training_subscription_body(),
         )
         notification_response = client.post(
-            "/internal/v1/ml-model-training/notifications",
+            "/callbacks/training/unknown",
             json={"notifCorreId": "unknown", "termTrainReq": "STOP"},
         )
         assert subscription_response.status_code == 403
@@ -297,16 +291,14 @@ def test_generic_training_api_is_mounted_only_when_enabled(settings, tmp_path):
     write_topology(topology_path)
     disabled = create_app(
         with_hierarchy(settings, tmp_path / "disabled", topology_path, private_api=False),
-        capability_checker=verified_capability_checker(server=True),
         nwdaf_context_client=context_client(),
     )
     enabled = create_app(
         with_hierarchy(settings, tmp_path / "enabled", topology_path, private_api=True),
-        capability_checker=verified_capability_checker(server=True),
         nwdaf_context_client=context_client(),
     )
 
-    with TestClient(disabled) as client:
+    with TestClient(disabled), TestClient(create_external_app(disabled)) as client:
         assert disabled.state.fl_root is not None
         assert disabled.state.fl_coordinator is disabled.state.fl_root
         assert (
@@ -316,7 +308,7 @@ def test_generic_training_api_is_mounted_only_when_enabled(settings, tmp_path):
             ).status_code
             == 404
         )
-    with TestClient(enabled) as client:
+    with TestClient(enabled), TestClient(create_external_app(enabled)) as client:
         malformed = client.post(
             "/internal/v1/federated-learning/training-requests",
             json={},
@@ -365,15 +357,15 @@ def test_static_flat_constructs_the_only_top_level_owner_and_generic_route(setti
     write_flat_topology(topology_path)
     app = create_app(
         with_static_flat(settings, tmp_path / "static-flat", topology_path),
-        capability_checker=verified_capability_checker(server=True),
         nwdaf_context_client=context_client(),
     )
 
-    with TestClient(app) as client:
+    with TestClient(app), TestClient(create_external_app(app)) as client:
         assert type(app.state.fl_coordinator).__name__ == "FlatFLCoordinator"
         assert app.state.fl_root is None
         assert app.state.fl_branch is None
-        paths = app.openapi()["paths"]
+        assert "/internal/v1/federated-learning/training-requests" not in app.openapi()["paths"]
+        paths = client.app.openapi()["paths"]
         assert "/internal/v1/federated-learning/training-requests" in paths
         assert "/internal/v1/hierarchical-fl/training-requests" not in paths
         assert (
@@ -406,7 +398,6 @@ def test_hierarchy_app_construction_rejects_invalid_topology(settings, tmp_path)
 def test_combined_profile_exposes_upper_client_lower_server_pairing_seam(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "combined", server=True, client=True),
-        capability_checker=verified_capability_checker(server=True, client=True),
         nwdaf_context_client=context_client(),
     )
     with TestClient(app):
@@ -432,46 +423,17 @@ def test_combined_profile_exposes_upper_client_lower_server_pairing_seam(setting
 def test_new_app_construction_uses_a_fresh_experiment_registry(settings, tmp_path):
     first = create_app(
         with_engines(settings, tmp_path / "first", client=True),
-        capability_checker=verified_capability_checker(client=True),
         nwdaf_context_client=context_client(),
     )
     with TestClient(first):
         first.state.fl_experiments.reserve_client("subscription-a", "correlation-a")
     second = create_app(
         with_engines(settings, tmp_path / "second", client=True),
-        capability_checker=verified_capability_checker(client=True),
         nwdaf_context_client=context_client(),
     )
     with TestClient(second):
         assert second.state.fl_experiments is not first.state.fl_experiments
         assert second.state.fl_experiments.active() is None
-
-
-def test_app_generation_change_clears_old_slot_and_workspace_before_reopening(
-    settings,
-):
-    context = MutableContextClient()
-    app = create_app(
-        settings,
-        capability_checker=verified_capability_checker(),
-        nwdaf_context_client=context,
-    )
-    old_plan = str(uuid4())
-    new_plan = str(uuid4())
-
-    with TestClient(app):
-        app.state.fl_experiments.reserve_root(old_plan)
-        old_directory = settings.federated_learning.workspace_root / old_plan
-        old_directory.mkdir()
-        (old_directory / "old-artifact").write_bytes(b"old")
-        context.process_instance_id = "33333333-3333-4333-8333-333333333333"
-
-        snapshot = app.state.generation_monitor.refresh_once()
-
-        assert snapshot.ready is True
-        assert app.state.fl_experiments.active() is None
-        assert not old_directory.exists()
-        assert app.state.fl_experiments.reserve_root(new_plan).plan_id == new_plan
 
 
 def test_registry_fences_admission_before_server_and_publication_stop(settings, tmp_path):
@@ -481,7 +443,6 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
     close_server = app.state.fl_server.close
     stop_publication = app.state.publication.stop
     close_publication = app.state.publication.close
-    stop_generation_monitor = app.state.generation_monitor.stop
 
     def record_registry_shutdown():
         shutdown_order.append("registry")
@@ -500,46 +461,20 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
         app.state.publication.stop = stop_publication
         close_publication()
 
-    def record_generation_monitor_stop():
-        shutdown_order.append("generation-monitor")
-        stop_generation_monitor()
-
     app.state.fl_experiments.shutdown = record_registry_shutdown
     app.state.fl_server.close = record_server_close
     app.state.publication.stop = record_publication_stop
     app.state.publication.close = record_publication_close
-    app.state.generation_monitor.stop = record_generation_monitor_stop
 
     with TestClient(app):
         pass
 
     assert shutdown_order == [
-        "generation-monitor",
         "publication-stop",
         "registry",
         "server",
         "publication-close",
     ]
-
-
-class MutableContextClient:
-    def __init__(self):
-        self.process_instance_id = "22222222-2222-4222-8222-222222222222"
-
-    def open(self):
-        return None
-
-    def close(self):
-        return None
-
-    def get(self, *, refresh=False):
-        del refresh
-        return NwdafContext(
-            nf_instance_id="11111111-1111-4111-8111-111111111111",
-            containing_nwdaf_process_instance_id=self.process_instance_id,
-            api_root="http://go.example",
-            internal_api_root="http://go-internal.example",
-        )
 
 
 def test_local_and_federated_modes_dispatch_to_selected_owners():

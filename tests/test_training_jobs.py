@@ -226,6 +226,7 @@ def coordinator_subject(settings, tmp_path, record_count):
     artifacts = ArtifactRepository(
         settings.storage.artifact_root,
         settings.artifact,
+        settings.external_server.base_url,
     )
     artifacts.open()
     seed = artifacts.publish(seed_path)

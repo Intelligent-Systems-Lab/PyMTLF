@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client, verified_capability_checker
+from nwdaf_context import context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.config import PrivateAPITrainingDataSettings
@@ -247,7 +247,6 @@ def private_app_settings(settings, tmp_path):
     payload["local_training"] = None
     payload["federated_learning"] = {
         "workspace_root": tmp_path / "fl-workspaces",
-        "public_base_url": settings.artifact.public_base_url,
         "client": {
             "training_data": private_settings(tmp_path / "collection-state").model_dump(
                 by_alias=True,
@@ -1002,7 +1001,6 @@ def test_private_collection_routes_expose_bounded_status_and_problem_details(
     relay = RelayStub()
     app = create_app(
         private_app_settings(settings, tmp_path),
-        capability_checker=verified_capability_checker(client=True),
         nwdaf_context_client=context_client(),
         collection_relay_client=relay,
     )
@@ -1124,7 +1122,6 @@ def test_collection_manager_lifecycle_wraps_dataset_and_containing_context(
     containing = context_client()
     app = create_app(
         private_app_settings(settings, tmp_path),
-        capability_checker=verified_capability_checker(client=True),
         nwdaf_context_client=containing,
         collection_relay_client=relay,
     )
@@ -1167,35 +1164,3 @@ def test_collection_manager_lifecycle_wraps_dataset_and_containing_context(
     assert order.index("context-open") < order.index("collection-open")
     assert order.index("collection-shutdown") < order.index("dataset-shutdown")
     assert order.index("dataset-shutdown") < order.index("context-close")
-
-
-def test_app_generation_reset_fences_collection_before_other_fl_owners(
-    settings,
-    tmp_path,
-):
-    app = create_app(
-        private_app_settings(settings, tmp_path),
-        capability_checker=verified_capability_checker(client=True),
-        nwdaf_context_client=context_client(),
-        collection_relay_client=RelayStub(),
-    )
-    order = []
-    app.state.training_data_collection_manager.abort_generation = (
-        lambda _reason: order.append("collection")
-    )
-    app.state.publication.abort_generation = lambda: order.append("publication")
-    app.state.fl_client.abort_generation = lambda _reason: order.append("client")
-    app.state.accuracy_policy.abort_generation = lambda: order.append("accuracy")
-    app.state.fl_experiments.reset_generation = lambda: order.append("experiments")
-    app.state.fl_workspace.reset_generation = lambda: order.append("workspace")
-
-    app.state.generation_monitor._reset_callback("generation changed")
-
-    assert order == [
-        "collection",
-        "publication",
-        "client",
-        "accuracy",
-        "experiments",
-        "workspace",
-    ]

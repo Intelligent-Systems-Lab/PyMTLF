@@ -35,7 +35,6 @@ def test_containing_nwdaf_monitor_uses_stateless_context_without_nrf():
     assert target.nf_instance_id == context.get().nf_instance_id
     assert target.nf_service_instance_id == "containing-nwdaf-mlmodelmonitor"
     assert target.api_root == "http://go-c.example"
-    assert target.selection_source == "CONFIGURED"
     assert calls == 0
     client.close()
 
@@ -105,7 +104,6 @@ def test_exact_monitor_discovery_selects_requested_nwdaf_and_caches():
     assert first.nf_instance_id == TARGET_ID
     assert first.nf_service_instance_id == "monitor-a"
     assert first.api_root == "http://nwdaf-a.example"
-    assert first.selection_source == "NRF"
     assert calls == 1
     client.close()
 
