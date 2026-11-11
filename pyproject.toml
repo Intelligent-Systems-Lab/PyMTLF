@@ -27,9 +27,11 @@ packages = ["src/py_mtlf"]
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
+    "import-linter>=2.16",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
     "ruff>=0.14.14",
+    "vulture>=2.16",
 ]
 
 [tool.pytest.ini_options]
@@ -38,10 +40,242 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-extend-exclude = ["seed_models"]
+extend-exclude = ["seed_models", "vulture_allowlist.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+# PLR0904 is a preview rule; only the explicitly selected preview rules run.
+preview = true
+explicit-preview-rules = true
+select = [
+    "E", "F", "I", "UP", "B", "SIM",
+    "PLR0915", "PLR0913", "PLR0904", "C901", "SLF001", "BLE001", "TID251",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+max-args = 8
+max-public-methods = 20
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"httpx".msg = "HTTP calls belong in clients/ (tests are exempt)."
+"requests".msg = "requests is banned; use httpx in clients/."
+
+[tool.ruff.lint.per-file-ignores]
+# Each entry: the code violates the rule now, and a named refactor slice removes it.
+"src/**" = ["SLF001"]  # rule applies to tests/ only
+"tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
+"src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
+# readiness check is rewritten to compare FL engines with the Go-announced capability (ML1)
+"src/py_mtlf/api/health.py" = [
+    "BLE001",  # 1 broad catch outside a boundary (readiness); ML1
+]
+# create_app builds every object in one function; FLCoordinator wiring and config-key reduction shrink it (U5)
+"src/py_mtlf/app.py" = [
+    "C901",  # too complex (create_app); U5
+    "PLR0915",  # too many statements (create_app, lifespan); U5
+]
+# one loader for every settings key; the key reduction of the unification design section 2.6 shrinks it (U5)
+"src/py_mtlf/config.py" = [
+    "C901",  # too complex (load_settings); U5
+]
+# NRF/ADRF resolution is written in core/; it converges into clients/nrf.py (U1)
+"src/py_mtlf/core/adrf_discovery.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+]
+# manifest validation moves into core/fl/artifacts.py when FLProcedure takes over aggregation (U4)
+"src/py_mtlf/core/artifacts.py" = [
+    "C901",  # too complex (_validate_manifest); U4
+]
+# PyMTLF-owned data collection is deleted (ML2)
+"src/py_mtlf/core/collection_relay.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; ML2
+]
+# descriptor receipt is deleted and ADRF retrieval is rewritten for tgtRepUe (ML2)
+"src/py_mtlf/core/dataset.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "BLE001",  # 2 broad catch outside a boundary (_run_job, _select_source); ML2
+]
+# recorder arguments are regrouped when FLCoordinator owns the A-X2 records (U5)
+"src/py_mtlf/core/experiment_recording.py" = [
+    "PLR0913",  # too many parameters (record_training_operation); U5
+]
+# trainer moves to core/fl/trainer.py unchanged in behavior; split during the final cleanup (U6)
+"src/py_mtlf/core/federated_trainer.py" = [
+    "PLR0915",  # too many statements (train); U6
+]
+# flat/hierarchical preparation and rounds are written twice; BranchWork reuses FLProcedure (U4)
+"src/py_mtlf/core/fl_branch.py" = [
+    "C901",  # too complex (prepare_protocol); U4
+    "PLR0915",  # too many statements (prepare_protocol); U4
+    "PLR0913",  # too many parameters (execute_protocol_round); U4
+]
+# extra candidate discovery and CandidatePool reconcile (lines 350-1024) are deleted (U1)
+"src/py_mtlf/core/fl_candidate_orchestration.py" = [
+    "C901",  # too complex (_reconcile_locked); U1
+    "PLR0904",  # CandidatePool has 23 public methods; U1
+]
+# two Client engines merge into one FLClientEngine with LocalWork and Workload (U3)
+"src/py_mtlf/core/fl_client.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "C901",  # too complex (_run_protocol_preparation, _run_round, delete); U3
+    "PLR0915",  # too many statements (_deliver_until_ack, _run_preparation, _run_protocol_preparation, _run_round, ...); U3
+    "PLR0913",  # too many parameters (__init__, execute_protocol_round); U3
+    "BLE001",  # 1 broad catch outside a boundary (_preparation_complete); U3
+]
+# node discovery moves to core/fl/discovery.py with the two planners (U5)
+"src/py_mtlf/core/fl_hierarchy_discovery.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+]
+# FLRootCoordinator is replaced by FLCoordinator with two planners (U5)
+"src/py_mtlf/core/fl_root.py" = [
+    "C901",  # too complex (_run, _run_protocol_hierarchy); U5
+    "PLR0915",  # too many statements (_run, _run_protocol_hierarchy); U5
+    "PLR0913",  # too many parameters (__init__, _reparent_leaf); U5
+    "BLE001",  # 1 broad catch outside a boundary (_replace_branch_group); U5
+]
+# round-model transport becomes the ModelTransport ADRF implementation (U4)
+"src/py_mtlf/core/fl_round_model_distribution.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+]
+# flat _run and hierarchy methods are replaced by FLProcedure (U4)
+"src/py_mtlf/core/fl_server.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "C901",  # too complex (_run, execute_hierarchy_round, receive_notification); U4
+    "PLR0915",  # too many statements (_evaluate_final_validation, _run, execute_hierarchy_round, receive_notification); U4
+    "PLR0913",  # too many parameters (__init__, _aggregate_round, execute_hierarchy_round); U4
+    "BLE001",  # 3 broad catch outside a boundary (_attempt_protocol_preparation, _wait_for_protocol_participant_preparation, collect_hierarchy_preparation); U4
+]
+# workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup (U6)
+"src/py_mtlf/core/fl_workspace.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "C901",  # too complex (_validated_manifest); U6
+]
+# closed-loop module outside the unification; HTTP moves in U1, the catch is narrowed during the final cleanup (U6)
+"src/py_mtlf/core/monitor_reconciler.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "BLE001",  # 1 broad catch outside a boundary (_expire); U6
+]
+# closed-loop delivery module outside the unification; HTTP moves to clients/model_provision.py in U1, the loop is split during the final cleanup (U6)
+"src/py_mtlf/core/notification_delivery.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "C901",  # too complex (_deliver_loop); U6
+    "PLR0915",  # too many statements (_deliver_loop); U6
+]
+# the generation monitor and its catch are deleted with the processInstanceId polling (ML1)
+"src/py_mtlf/core/nwdaf_context.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "BLE001",  # 1 broad catch outside a boundary (_run); ML1
+]
+# monitor-scope resolution becomes MonitorScopePlanner (U5)
+"src/py_mtlf/core/nwdaf_discovery.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+]
+# closed-loop publication module outside the unification; split during the final cleanup (U6)
+"src/py_mtlf/core/publication.py" = [
+    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "C901",  # too complex (_store_in_adrf); U6
+    "PLR0915",  # too many statements (_store_in_adrf); U6
+    "PLR0913",  # too many parameters (__init__); U6
+]
+# dataset builder is outside the unification; split during the final cleanup (U6)
+"src/py_mtlf/core/training_data.py" = [
+    "C901",  # too complex (_observations); U6
+]
+# PyMTLF-owned data collection is deleted (ML2)
+"src/py_mtlf/core/training_data_collection.py" = [
+    "C901",  # too complex (_cleanup_request); ML2
+    "PLR0915",  # too many statements (_cleanup_request, _store_inbox); ML2
+    "BLE001",  # 1 broad catch outside a boundary (_provision); ML2
+]
+# candidate-field rules move into wire/, which is split into standard types and fl_topology.py (ML1)
+"src/py_mtlf/wire/ml_model_training.py" = [
+    "C901",  # too complex (validate_fl_subscription); ML1
+]
+# covers the deleted data collection (ML2)
+"tests/test_collection_relay.py" = [
+    "SLF001",  # 6 private-member accesses; ML2
+]
+# covers descriptor receipt and ADRF retrieval, both rewritten (ML2)
+"tests/test_dataset.py" = [
+    "SLF001",  # 51 private-member accesses; ML2
+]
+# covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure (U4)
+"tests/test_fl_branch.py" = [
+    "SLF001",  # 2 private-member accesses; U4
+]
+# covers the two Client engines, merged into FLClientEngine (U3)
+"tests/test_fl_client.py" = [
+    "PLR0915",  # too many statements (test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete); U3
+    "SLF001",  # 109 private-member accesses; U3
+]
+# covers static flat coordination, which is deleted (U1)
+"tests/test_fl_flat.py" = [
+    "PLR0915",  # too many statements (test_static_manual_runs_server_publication_and_cleanup_without_cutover); U1
+    "SLF001",  # 8 private-member accesses; U1
+]
+# covers hierarchy artifacts that move into core/fl/artifacts.py (U4)
+"tests/test_fl_hierarchy_artifacts.py" = [
+    "SLF001",  # 6 private-member accesses; U4
+]
+# covers FLRootCoordinator, replaced by FLCoordinator (U5)
+"tests/test_fl_root.py" = [
+    "PLR0915",  # too many statements (test_protocol_root_continues_while_replacement_prepares_and_adopts_next_cohort, test_protocol_root_generation_reset_cleans_replacement_created_in_flight, test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges, test_protocol_root_stores_before_round_dispatch_and_cleans_record); U5
+    "PLR0913",  # too many parameters (root_coordinator); U5
+    "SLF001",  # 7 private-member accesses; U5
+]
+# covers FLServerEngine, replaced by FLProcedure (U4)
+"tests/test_fl_server.py" = [
+    "PLR0915",  # too many statements (test_flat_server_publishes_round_input_with_server_owned_epochs, test_protocol_preparation_is_model_free_and_accepts_topology_only_callback, test_root_aggregation_weights_two_branch_results_by_effective_sample_count); U4
+    "SLF001",  # 114 private-member accesses; U4
+]
+# covers workspace internals; rewritten against the public interface during the final cleanup (U6)
+"tests/test_fl_workspace.py" = [
+    "SLF001",  # 3 private-member accesses; U6
+]
+# reaches into app internals; rewritten during the final cleanup (U6)
+"tests/test_health_and_artifact_api.py" = [
+    "SLF001",  # 1 private-member accesses; U6
+]
+# drives Client and Server engines directly; rewritten with FLProcedure (U4)
+"tests/test_image_classification.py" = [
+    "PLR0915",  # too many statements (test_fl_client_round_uses_local_image_shard_and_publishes_real_result); U4
+    "SLF001",  # 6 private-member accesses; U4
+]
+# covers local retraining (runtime.mode: local), which is deleted (U1)
+"tests/test_local_trainer.py" = [
+    "SLF001",  # 2 private-member accesses; U1
+]
+# reaches into app internals; rewritten during the final cleanup (U6)
+"tests/test_ml_model_monitor_api.py" = [
+    "SLF001",  # 1 private-member accesses; U6
+]
+# reaches into app internals; rewritten during the final cleanup (U6)
+"tests/test_model_provision_api.py" = [
+    "SLF001",  # 1 private-member accesses; U6
+]
+# covers a closed-loop module outside the unification; rewritten during the final cleanup (U6)
+"tests/test_monitor_reconciler.py" = [
+    "SLF001",  # 18 private-member accesses; U6
+]
+# covers a closed-loop module outside the unification; rewritten during the final cleanup (U6)
+"tests/test_publication.py" = [
+    "SLF001",  # 16 private-member accesses; U6
+]
+# covers runtime.mode and the removed consistency mechanisms (U1)
+"tests/test_runtime_modes.py" = [
+    "SLF001",  # 10 private-member accesses; U1
+]
+# covers the dataset builder; rewritten during the final cleanup (U6)
+"tests/test_training_data.py" = [
+    "SLF001",  # 1 private-member accesses; U6
+]
+# covers the deleted data collection (ML2)
+"tests/test_training_data_collection.py" = [
+    "SLF001",  # 17 private-member accesses; ML2
+]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu121", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }
@@ -55,3 +289,29 @@ constraint-dependencies = [
 name = "pytorch-cu121"
 url = "https://download.pytorch.org/whl/cu121"
 explicit = true
+
+[tool.importlinter]
+root_package = "py_mtlf"
+include_external_packages = false
+exclude_type_checking_imports = false
+
+[[tool.importlinter.contracts]]
+name = "Layers"
+type = "layers"
+layers = [
+    "py_mtlf.app : py_mtlf.api",
+    "py_mtlf.core",
+    "(py_mtlf.clients)",
+    "py_mtlf.wire : py_mtlf.models : py_mtlf.config",
+]
+ignore_imports = []
+
+[tool.vulture]
+paths = ["src", "vulture_allowlist.py"]
+min_confidence = 60
+ignore_decorators = [
+    "@router.*",
+    "@app.exception_handler",
+    "@field_validator",
+    "@model_validator",
+]

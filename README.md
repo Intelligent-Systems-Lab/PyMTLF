@@ -165,3 +165,31 @@ The configured listener defaults to `127.0.0.1:9092`. FastAPI exposes
 See [`docs/api.md`](docs/api.md) for the complete current private HTTP surface,
 route availability, Model Training resource semantics, and outbound Go NWDAF
 dependencies.
+
+### Lint And Structure Checks
+
+```bash
+uv run python scripts/lint.py
+```
+
+The command runs every check and exits non-zero if any fails:
+
+| Check | Tool | Rule |
+| --- | --- | --- |
+| Statements, complexity, parameters, public methods | ruff `PLR0915`, `C901`, `PLR0913`, `PLR0904` | 50 statements, complexity 15, 8 parameters, 20 public methods |
+| Private access in tests, broad catch, HTTP libraries | ruff `SLF001` (`tests/`), `BLE001` (`src/`), `TID251` | `httpx` only in `clients/` and `tests/`; `requests` banned |
+| Layers | import-linter | `app` and `api` over `core` over `clients` over `wire`, `models`, `config`; `TYPE_CHECKING` imports count |
+| Unused code | vulture | `src/` only, confidence 60 |
+| Function and file size | `scripts/check_structure.py` | functions 80 lines (tests included), files 800 lines, `tests/` files 1,500 lines |
+
+Exceptions for violations that already existed live only in these files, never
+as `# noqa`:
+
+- ruff: `[tool.ruff.lint.per-file-ignores]` in `pyproject.toml`
+- import-linter: `ignore_imports` of the contract in `pyproject.toml` (empty today)
+- vulture: `vulture_allowlist.py`
+- sizes: `structure-check.json` (the current size is the ceiling)
+
+Each entry gives a reason and the step that removes it. Delete an entry when
+its code is fixed; the size check and the vulture allowlist check fail on
+entries that are no longer needed.
