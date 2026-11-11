@@ -257,6 +257,9 @@ class NwdafMLModelTrainSubscPatch(StandardModel):
     )
 
 
+DEFAULT_NOTIFICATION_METHOD = "ON_EVENT_DETECTION"
+
+
 @dataclass(frozen=True)
 class TrainingResourceIdentity:
     subscription_id: str
@@ -434,9 +437,9 @@ def validate_fl_subscription(
             )
     if value.ml_preparation_flag:
         violations.extend(_preparation_violations(value))
-    if value.ml_training_report_info is not None and (
-        value.event_request is None
-        or value.event_request.notification_method != "ON_EVENT_DETECTION"
+    if (
+        value.ml_training_report_info is not None
+        and _effective_notification_method(value.event_request) != "ON_EVENT_DETECTION"
     ):
         violations.append(
             InvalidParameter(
@@ -453,6 +456,14 @@ def validate_fl_subscription(
             violations.append(InvalidParameter("notifCorreId", "must match the existing resource"))
     if violations:
         raise RequirementsError(violations)
+
+
+def _effective_notification_method(event_request: ReportingInformation | None) -> str:
+    # TS 29.520 5.5.6: without eventReq or notifMethod the ReportingInformation default applies,
+    # which is ON_EVENT_DETECTION.
+    if event_request is None or event_request.notification_method is None:
+        return DEFAULT_NOTIFICATION_METHOD
+    return event_request.notification_method
 
 
 def _preparation_violations(value: NwdafMLModelTrainSubsc) -> list[InvalidParameter]:
@@ -489,9 +500,9 @@ def validate_fl_patch(
     if not existing.ml_correlation_id:
         raise ValueError("existing training resource identity is required")
     effective_method = (
-        value.event_request.notification_method
+        _effective_notification_method(value.event_request)
         if value.event_request is not None
-        else existing.notification_method
+        else existing.notification_method or DEFAULT_NOTIFICATION_METHOD
     )
     if value.ml_training_report_info is not None and effective_method != "ON_EVENT_DETECTION":
         raise RequirementsError(

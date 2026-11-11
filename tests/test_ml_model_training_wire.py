@@ -290,6 +290,41 @@ def test_training_notification_process_and_round_identity() -> None:
         validate_fl_notification(changed, identity)
 
 
+@pytest.mark.parametrize(
+    "event_request",
+    [None, {"immRep": True}, {"notifMethod": "ON_EVENT_DETECTION"}],
+)
+def test_c01_train_rep_info_accepted_when_notif_method_defaults_to_on_event_detection(
+    event_request,
+) -> None:
+    payload = preparation_payload()
+    payload["mLTrainRepInfo"] = {"maxResTime": 30}
+    if event_request is None:
+        payload.pop("eventReq")
+    else:
+        payload["eventReq"] = event_request
+    value = NwdafMLModelTrainSubsc.model_validate(payload)
+    validate_fl_subscription(value)
+
+
+def test_c01_train_rep_info_still_rejected_for_explicit_periodic_method() -> None:
+    payload = preparation_payload()
+    payload["mLTrainRepInfo"] = {"maxResTime": 30}
+    payload["eventReq"] = {"notifMethod": "PERIODIC", "repPeriod": 60}
+    with pytest.raises(RequirementsError):
+        validate_fl_subscription(NwdafMLModelTrainSubsc.model_validate(payload))
+
+
+def test_c01_patch_uses_default_method_when_existing_resource_has_none() -> None:
+    patch = NwdafMLModelTrainSubscPatch.model_validate({"mLTrainRepInfo": {"maxResTime": 30}})
+    identity = TrainingResourceIdentity(
+        subscription_id="sub-1",
+        ml_correlation_id="fl-process-001",
+        notification_correlation_id="corr",
+    )
+    validate_fl_patch(patch, identity)
+
+
 def test_training_patch_uses_existing_reporting_method() -> None:
     patch = NwdafMLModelTrainSubscPatch.model_validate({"mLTrainRepInfo": {"maxResTime": 30}})
     valid_identity = TrainingResourceIdentity(
