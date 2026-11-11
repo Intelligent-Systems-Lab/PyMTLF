@@ -109,7 +109,6 @@ def preparation_payload() -> dict:
 
 def candidate_preparation_payload() -> dict:
     payload = preparation_payload()
-    payload.pop("mLModelInfos")
     payload["suppFeats"] = "4"
     payload["flTopology"] = {
         "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -128,6 +127,13 @@ def candidate_preparation_payload() -> dict:
     return payload
 
 
+# Contract section 7: the Root's base model reference that Branch and Leaf echo back.
+ROOT_BASE_MODEL = {
+    "event": "X_IMAGE_CLASSIFICATION",
+    "mLFileAddr": {"mLModelUrl": "http://127.0.0.1:9194/internal/v1/artifacts/base"},
+}
+
+
 def protocol_leaf_preparation_payload() -> dict:
     payload = candidate_preparation_payload()
     payload["mlCorreId"] = "99999999-9999-4999-8999-999999999999"
@@ -138,6 +144,7 @@ def protocol_leaf_preparation_payload() -> dict:
             "modelInterInfo": "pymtlf-image-classification-mnist",
         }
     ]
+    payload["mLModelInfos"] = [ROOT_BASE_MODEL]
     payload["flTopology"] = {
         "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "strategy": {
@@ -420,6 +427,7 @@ def test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read(t
             {
                 "mlCorreId": "99999999-9999-4999-8999-999999999999",
                 "notifCorreId": "prep-client-a",
+                "mLModelInfos": [ROOT_BASE_MODEL],
                 "flTopologyReport": {
                     "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                     "strategy": {
@@ -665,7 +673,7 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
         client.close()
 
 
-def test_protocol_preparation_with_model_reference_refuses_hierarchy_feature(
+def test_protocol_preparation_without_base_model_reference_refuses_hierarchy_feature(
     tmp_path,
 ):
     context = Mock()
@@ -697,12 +705,7 @@ def test_protocol_preparation_with_model_reference_refuses_hierarchy_feature(
         round_model_distribution=Mock(),
     )
     payload = protocol_leaf_preparation_payload()
-    payload["mLModelInfos"] = [
-        {
-            "event": "X_IMAGE_CLASSIFICATION",
-            "mLFileAddr": {"mLModelUrl": "http://legacy.example/assignment.tar.gz"},
-        }
-    ]
+    payload.pop("mLModelInfos")
     try:
         resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
 

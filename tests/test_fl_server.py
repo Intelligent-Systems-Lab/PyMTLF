@@ -45,11 +45,17 @@ from py_mtlf.core.fl_server import (
     _assign,
 )
 from py_mtlf.wire.fl_topology import FlTopologyNode
+from py_mtlf.wire.ml_model import MLEventNotification
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 from py_mtlf.wire.private import SelectedTarget
 from py_mtlf.wire.training_errors import RequirementsError
 
 TRAINING = "/nnwdaf-mlmodeltraining/v1/subscriptions"
+# Contract section 7: the Root's preparation subscription carries the base model reference.
+BASE_MODEL_JSON = {
+    "event": "X_IMAGE_CLASSIFICATION",
+    "mLFileAddr": {"mLModelUrl": "http://127.0.0.1:9194/internal/v1/artifacts/base"},
+}
 
 
 def go_delete(location: str):
@@ -196,7 +202,7 @@ def test_assignment_does_not_substitute_another_eligible_same_tai_client():
         )
 
 
-def test_protocol_preparation_is_model_free_and_accepts_topology_only_callback(caplog, tmp_path):
+def test_protocol_preparation_carries_base_model_and_accepts_its_echo(caplog, tmp_path):
     caplog.set_level(logging.INFO, logger="py_mtlf.core.fl_server")
     root_id = "11111111-1111-4111-8111-111111111111"
     branch_id = "22222222-2222-4222-8222-222222222222"
@@ -267,6 +273,7 @@ def test_protocol_preparation_is_model_free_and_accepts_topology_only_callback(c
             ml_event="X_IMAGE_CLASSIFICATION",
             ml_event_filter={},
             model_interoperability="pymtlf-image-classification-mnist",
+            base_model=MLEventNotification.model_validate(BASE_MODEL_JSON),
             targets=(
                 ProtocolPreparationTarget(
                     participant_nf_instance_id=branch_id,
@@ -279,7 +286,7 @@ def test_protocol_preparation_is_model_free_and_accepts_topology_only_callback(c
         assert create_payload["mlCorreId"] == procedure_id
         assert create_payload["suppFeats"] == "4"
         assert create_payload["mLPreFlag"] is True
-        assert "mLModelInfos" not in create_payload
+        assert create_payload["mLModelInfos"] == [BASE_MODEL_JSON]
         data_requirement = create_payload["mLModelTrainInfos"][0]["dataAvReq"]
         assert data_requirement["inpEvents"] == [
             {"nwdafEvent": "X_IMAGE_CLASSIFICATION"}
@@ -308,6 +315,7 @@ def test_protocol_preparation_is_model_free_and_accepts_topology_only_callback(c
             {
                 "notifCorreId": callback,
                 "mlCorreId": procedure_id,
+                "mLModelInfos": [BASE_MODEL_JSON],
                 "flTopologyReport": {"nfInstanceId": branch_id},
             }
         )
@@ -414,6 +422,7 @@ def test_protocol_feature_mismatch_is_a_participant_failure():
             ml_event="X_IMAGE_CLASSIFICATION",
             ml_event_filter={},
             model_interoperability="pymtlf-image-classification-mnist",
+            base_model=MLEventNotification.model_validate(BASE_MODEL_JSON),
             targets=(
                 ProtocolPreparationTarget(
                     participant_nf_instance_id=branch_id,
@@ -445,13 +454,8 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
         if request.method == "DELETE":
             return httpx.Response(204, request=request)
         payload = json.loads(request.content)
-        target = request.headers["x-nwdaf-target-api-root"]
-        return httpx.Response(
-            201,
-            request=request,
-            headers={"Location": f"{target}{TRAINING}/resource"},
-            json=payload,
-        )
+        location = f"{request.headers['x-nwdaf-target-api-root']}{TRAINING}/resource"
+        return httpx.Response(201, request=request, headers={"Location": location}, json=payload)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     registry = FLExperimentRegistry()
@@ -506,6 +510,7 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
             ml_event="X_IMAGE_CLASSIFICATION",
             ml_event_filter={},
             model_interoperability="pymtlf-image-classification-mnist",
+            base_model=MLEventNotification.model_validate(BASE_MODEL_JSON),
             targets=(target(branch_a),),
         )
         first = process.participants[0]
@@ -555,6 +560,8 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
             for participant in process.participants
         ) == (branch_b,)
         assert [request.method for request in requests] == ["POST", "POST", "DELETE"]
+        # A participant added later receives the same base model reference.
+        assert json.loads(requests[1].content)["mLModelInfos"] == [BASE_MODEL_JSON]
     finally:
         orchestrator.close()
         registry.reset_generation()
@@ -575,12 +582,8 @@ def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp
             return httpx.Response(204, request=request)
         payload = json.loads(request.content)
         request_started.set()
-        return httpx.Response(
-            201,
-            request=request,
-            headers={"Location": f"http://replacement.example{TRAINING}/new"},
-            json=payload,
-        )
+        location = f"http://replacement.example{TRAINING}/new"
+        return httpx.Response(201, request=request, headers={"Location": location}, json=payload)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     orchestrator = FLServerEngine(
@@ -608,6 +611,7 @@ def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp
         intent=None,
         hierarchy_plan_id=procedure_id,
         protocol_hierarchy=True,
+        protocol_base_model=MLEventNotification.model_validate(BASE_MODEL_JSON),
         state=FLServerState.READY,
         participants=[existing],
         hierarchy_selected_participant_ids=frozenset({existing_id}),
@@ -2977,6 +2981,7 @@ def test_go_generation_reset_cleans_preparation_created_during_abort(tmp_path):
                 ml_event="X_IMAGE_CLASSIFICATION",
                 ml_event_filter={},
                 model_interoperability="pymtlf-image-classification-mnist",
+                base_model=MLEventNotification.model_validate(BASE_MODEL_JSON),
                 targets=(
                     ProtocolPreparationTarget(
                         participant_nf_instance_id=(

@@ -507,7 +507,7 @@
     {
       "path": "tests/test_fl_server.py",
       "rule": "function-lines",
-      "function": "test_protocol_preparation_is_model_free_and_accepts_topology_only_callback",
+      "function": "test_protocol_preparation_carries_base_model_and_accepts_its_echo",
       "max": 159,
       "reason": "159 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
     },

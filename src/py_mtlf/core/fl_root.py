@@ -63,7 +63,7 @@ from py_mtlf.wire.fl_topology import (
     FlTopologyNode,
     FlTopologyReport,
 )
-from py_mtlf.wire.ml_model import MLEventNotification
+from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
 
 logger = logging.getLogger(__name__)
 
@@ -636,6 +636,9 @@ class FLRootCoordinator:
             ml_event=descriptor.event,
             ml_event_filter=descriptor.event_filter,
             model_interoperability=descriptor.model_interoperability,
+            base_model=MLEventNotification(
+                event=descriptor.event, mLFileAddr=MLModelAddress(mLModelUrl=current.artifact.url)
+            ),
             targets=targets,
         )
         with self._condition:
@@ -654,8 +657,7 @@ class FLRootCoordinator:
             ):
                 if outcome.resource_location:
                     self._server.remove_protocol_participant(
-                        process.process_id,
-                        outcome.participant_nf_instance_id,
+                        process.process_id, outcome.participant_nf_instance_id
                     )
                 intent, target = self._resolve_next_branch_target(
                     group,
@@ -672,10 +674,7 @@ class FLRootCoordinator:
                 )
                 collection = self._server.collect_hierarchy_preparation(process.process_id)
                 self._validate_preparation_collection(record, process, collection)
-                outcome = self._preparation_outcome(
-                    collection,
-                    target.participant_nf_instance_id,
-                )
+                outcome = self._preparation_outcome(collection, target.participant_nf_instance_id)
         self._server.admit_hierarchy_preparation(process.process_id)
         with self._condition:
             if self._active_request_id != record.initiation.request_id:

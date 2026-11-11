@@ -39,6 +39,10 @@ BRANCH = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 LEAF_A = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 LEAF_B = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 PLAN = "11111111-1111-4111-8111-111111111111"
+ROOT_BASE_MODEL = {
+    "event": "X_IMAGE_CLASSIFICATION",
+    "mLFileAddr": {"mLModelUrl": "http://127.0.0.1:9194/internal/v1/artifacts/base"},
+}
 
 
 def _protocol_representation() -> NwdafMLModelTrainSubsc:
@@ -55,6 +59,7 @@ def _protocol_representation() -> NwdafMLModelTrainSubsc:
             "notifCorreId": "branch-callback",
             "mlCorreId": PLAN,
             "mLPreFlag": True,
+            "mLModelInfos": [ROOT_BASE_MODEL],
             "suppFeats": "4",
             "flTopology": {
                 "nfInstanceId": BRANCH,
@@ -214,8 +219,12 @@ def test_protocol_branch_establishes_children_and_composes_topology_report():
         LEAF_B,
     )
     assert all(child.status == "ACTIVE" for child in report.children)
-    targets = server.start_protocol_preparation.call_args.kwargs["targets"]
-    assert tuple(target.participant_nf_instance_id for target in targets) == (LEAF_A,)
+    started = server.start_protocol_preparation.call_args.kwargs
+    assert tuple(target.participant_nf_instance_id for target in started["targets"]) == (LEAF_A,)
+    # The Branch passes the Root's base model reference to its Leaves unchanged.
+    assert started["base_model"].model_dump(by_alias=True, mode="json", exclude_none=True) == (
+        ROOT_BASE_MODEL
+    )
     added = server.add_protocol_preparation_targets.call_args.kwargs["targets"]
     assert tuple(target.participant_nf_instance_id for target in added) == (LEAF_B,)
     server.admit_hierarchy_preparation.assert_called_once_with(PLAN)

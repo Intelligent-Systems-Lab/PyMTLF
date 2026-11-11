@@ -191,6 +191,7 @@ class FLProcess:
     hierarchy_cleanup_complete: bool = False
     hierarchy_selected_participant_ids: frozenset[str] = frozenset()
     protocol_hierarchy: bool = False
+    protocol_base_model: MLEventNotification | None = None
     condition: threading.Condition = field(
         default_factory=lambda: threading.Condition(threading.RLock())
     )
@@ -491,6 +492,7 @@ class FLServerEngine:
         ml_event: str,
         ml_event_filter: dict,
         model_interoperability: str,
+        base_model: MLEventNotification,
         targets: tuple[ProtocolPreparationTarget, ...],
     ) -> FLProcess:
         with self._lock:
@@ -503,18 +505,7 @@ class FLServerEngine:
             raise ValueError("protocol hierarchy requires mlCorreId")
         if not targets:
             raise ValueError("protocol hierarchy requires at least one participant target")
-        participant_ids = tuple(item.participant_nf_instance_id for item in targets)
-        if participant_ids != tuple(sorted(participant_ids)) or len(participant_ids) != len(
-            set(participant_ids)
-        ):
-            raise ValueError("protocol participant targets must be unique and canonically ordered")
-        for target in targets:
-            if target.candidate.target.nf_instance_id != target.participant_nf_instance_id:
-                raise ValueError(
-                    "protocol participant target identity does not match its candidate"
-                )
-            if target.topology.nf_instance_id != target.participant_nf_instance_id:
-                raise ValueError("protocol participant target identity does not match its topology")
+        _validate_protocol_targets(targets)
         process = FLProcess(
             process_id=ml_correlation_id,
             intent=None,
@@ -522,6 +513,7 @@ class FLServerEngine:
             experiment_reservation_id=reservation_id,
             hierarchy_plan_id=ml_correlation_id,
             protocol_hierarchy=True,
+            protocol_base_model=base_model,
         )
         self._experiments.attach_server(
             reservation_id,
@@ -584,21 +576,10 @@ class FLServerEngine:
             FLServerState.READY,
         }:
             raise RuntimeError("protocol participants cannot change during an active operation")
-        participant_ids = tuple(item.participant_nf_instance_id for item in targets)
-        if participant_ids != tuple(sorted(participant_ids)) or len(participant_ids) != len(
-            set(participant_ids)
-        ):
-            raise ValueError("protocol participant targets must be unique and canonically ordered")
         existing_ids = {item.candidate.target.nf_instance_id for item in process.participants}
-        for target in targets:
-            if target.participant_nf_instance_id in existing_ids:
-                raise ValueError("protocol participant target already exists")
-            if target.candidate.target.nf_instance_id != target.participant_nf_instance_id:
-                raise ValueError(
-                    "protocol participant target identity does not match its candidate"
-                )
-            if target.topology.nf_instance_id != target.participant_nf_instance_id:
-                raise ValueError("protocol participant target identity does not match its topology")
+        if any(target.participant_nf_instance_id in existing_ids for target in targets):
+            raise ValueError("protocol participant target already exists")
+        _validate_protocol_targets(targets)
         added = [
             FLParticipant(
                 scope=ScopeReference(
@@ -1838,6 +1819,7 @@ class FLServerEngine:
             mlCorreId=process.process_id,
             suppFeats=feature_mask(HIERARCHICAL_FL_ORCHESTRATION_FEATURE),
             mLPreFlag=True,
+            mLModelInfos=[process.protocol_base_model],
             eventReq=ReportingInformation(notifMethod="ON_EVENT_DETECTION"),
             mLModelTrainInfos=[
                 MLModelTrainInfo(
@@ -2665,3 +2647,16 @@ def _workspace_artifact_metadata(artifact: FLWorkspaceArtifact) -> ArtifactMetad
         path=artifact.path,
         url=artifact.url,
     )
+
+
+def _validate_protocol_targets(targets: tuple[ProtocolPreparationTarget, ...]) -> None:
+    participant_ids = tuple(item.participant_nf_instance_id for item in targets)
+    if participant_ids != tuple(sorted(participant_ids)) or len(participant_ids) != len(
+        set(participant_ids)
+    ):
+        raise ValueError("protocol participant targets must be unique and canonically ordered")
+    for target in targets:
+        if target.candidate.target.nf_instance_id != target.participant_nf_instance_id:
+            raise ValueError("protocol participant target identity does not match its candidate")
+        if target.topology.nf_instance_id != target.participant_nf_instance_id:
+            raise ValueError("protocol participant target identity does not match its topology")

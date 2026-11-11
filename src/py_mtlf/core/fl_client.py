@@ -683,7 +683,8 @@ class FLClientEngine:
         node = value.fl_topology
         if (
             value.ml_preparation_flag is not True
-            or value.ml_model_infos
+            # The base model reference is echoed in the preparation notification, never fetched.
+            or not value.ml_model_infos
             or node is None
             or self._round_model_distribution is None
         ):
@@ -925,13 +926,6 @@ class FLClientEngine:
             violations.append(
                 InvalidParameter("mLPreFlag", "must be true for protocol preparation")
             )
-        if initial and value.ml_model_infos:
-            violations.append(
-                InvalidParameter(
-                    "mLModelInfos",
-                    "must be omitted from protocol preparation",
-                )
-            )
         if value.fl_topology is None:
             violations.append(
                 InvalidParameter("flTopology", "is required for protocol preparation")
@@ -1038,6 +1032,7 @@ class FLClientEngine:
             notification = NwdafMLModelTrainNotif(
                 notifCorreId=value.notification_correlation_id,
                 mlCorreId=value.ml_correlation_id,
+                mLModelInfos=value.ml_model_infos[:1] or None,
                 fl_topology_report=report,
             )
         self._enqueue_delivery(current, notification, FLClientState.PREPARED)

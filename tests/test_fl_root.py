@@ -406,7 +406,7 @@ def two_group_preparation_collection(server, process_id):
     )
 
 
-def test_protocol_root_dispatches_model_free_recursive_preparation(tmp_path):
+def test_protocol_root_dispatches_recursive_preparation_with_base_model(tmp_path):
     distribution = Mock()
     (
         coordinator,
@@ -444,6 +444,10 @@ def test_protocol_root_dispatches_model_free_recursive_preparation(tmp_path):
         assert kwargs["model_interoperability"] == (
             "pymtlf-image-classification-mnist"
         )
+        assert kwargs["base_model"].model_dump(by_alias=True, exclude_none=True, mode="json") == {
+            "event": "X_IMAGE_CLASSIFICATION",
+            "mLFileAddr": {"mLModelUrl": "http://root.example/base"},
+        }
         branch = kwargs["targets"][0].topology
         assert branch.nf_instance_id == BRANCH_ID
         assert tuple(child.nf_instance_id for child in branch.children) == (

@@ -108,9 +108,7 @@ class FLBranchPreparationCoordinator:
             defaults=LocalContractDefaults(),
         )
         with self._lock:
-            execution = self._protocol_executions.get(
-                representation.ml_correlation_id
-            )
+            execution = self._protocol_executions.get(representation.ml_correlation_id)
         if execution is None:
             pool = CandidatePool(contract)
             process_id = ""
@@ -201,6 +199,7 @@ class FLBranchPreparationCoordinator:
                     ml_event=event.ml_event,
                     ml_event_filter=dict(event.ml_event_filter),
                     model_interoperability=event.model_interoperability,
+                    base_model=representation.ml_model_infos[0],
                     targets=(target,),
                 )
                 process_id = process.process_id
