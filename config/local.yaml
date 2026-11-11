@@ -168,8 +168,7 @@ adrf:
   # Maximum seconds between ADRF availability/recovery attempts.
   retry_max_backoff_seconds: 30
 
-# Training data retrieval. ADRF is preferred by the active distributed design;
-# MongoDB remains available to the local data-source path.
+# Training data retrieval from ADRF, found through NRF.
 dataset:
   # Seconds of historical data requested before the retraining trigger time.
   retrieval_window_seconds: 1800
@@ -189,17 +188,6 @@ dataset:
   max_concurrent_jobs: 2
   # Safety limit on records accepted by one dataset job.
   max_records_per_job: 100000
-  mongodb:
-    # MongoDB connection URI used by the local fallback data source.
-    url: "mongodb://127.0.0.1:27017"
-    # Database containing raw NWDAF training notifications.
-    database: "free5gc"
-    # Collection containing raw NWDAF training notifications.
-    collection: "nwdaf_raw_notifications"
-    # Milliseconds allowed to establish the MongoDB connection.
-    connect_timeout_ms: 5000
-    # Milliseconds allowed for a MongoDB read operation.
-    read_timeout_ms: 30000
 
 # Standalone local retraining policy.
 local_training:

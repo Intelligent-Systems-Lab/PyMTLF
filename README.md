@@ -40,8 +40,9 @@ peers, NRF, and ADRF use the standard API paths on it with the
 
 PyMTLF serves two listeners. `server` receives what Go forwards, at the
 standard API paths and the callback paths under the MTLF endpoint, plus
-`/health/ready`. `external_server` serves model and round-artifact downloads
-and the private training trigger to callers that do not pass through Go; its
+`/health/ready`. `external_server` serves model and round-artifact downloads,
+ADRF data retrieval notifications, and the private training trigger to callers
+that do not pass through Go; its
 `base_url` is the address written into download URLs.
 
 A new PyMTLF process starts with empty volatile subscription, round, and FL
@@ -72,12 +73,10 @@ Tracked profiles are examples and must be adapted for a real deployment:
 | --- | --- |
 | `config/local.yaml` | Standalone local retraining. |
 | `config/fl-server.yaml` | Flat FL Server. |
-| `config/fl-client.yaml` | FL Client using consumer-subscription data collection. |
+| `config/fl-client.yaml` | FL Client taking training data from ADRF for the UEs in `tgtRepUe`. |
 | `config/fl-server-client.yaml` | Combined Server and Client engines for an Intermediate node. |
 | `config/fl-server-hierarchy.yaml` | Root-side static hierarchical orchestration with a private manual trigger. |
 | `config/fl-client-image-classification.yaml` | Local-shard MNIST example; change the dataset and interoperability identifier for CIFAR-10. |
-| `config/fl-client-private-collection.yaml` | FL Client with private operator-triggered data collection. |
-| `config/fl-server-client-private-collection.yaml` | Combined Intermediate-capable profile with private data collection. |
 | `config/topology/hierarchical-topology.yaml` | Example Root topology, participant policies, FedProx strategy, reporting cadence, and branch-failure action. |
 
 `federated_learning.server.max_active_processes` is currently required to be

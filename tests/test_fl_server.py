@@ -3459,6 +3459,9 @@ def test_preparation_uses_configured_historical_data_window(tmp_path, caplog):
         start = datetime.fromisoformat(window["startTime"].replace("Z", "+00:00"))
         stop = datetime.fromisoformat(window["stopTime"].replace("Z", "+00:00"))
         assert (stop - start).total_seconds() == 3600
+        # The UEs whose data the Client takes are tgtRepUe (TS 29.520 5.5.6.2.2), taken from
+        # the Monitor Register target; the Client expands the group (D20, D21).
+        assert payload["tgtRepUe"] == {"intGroupIds": ["group-G"]}
         assert (
             "FL participant resource created process_id=process-1 "
             f"nf={owner_id} notif_corre_id=preparation-client-a "

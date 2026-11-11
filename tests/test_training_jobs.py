@@ -154,17 +154,16 @@ def snapshot(record_count: int) -> DatasetSnapshot:
         triggering_scope_key="scope-a",
         required_scope_keys=("scope-a",),
         time_window=TimeWindow(startTime=start, stopTime=stop),
-        source="mongodb",
+        source="adrf",
         records=(
             DatasetRecord(
                 identity="record-1",
                 scope_keys=("scope-a",),
-                source="mongodb",
+                source="adrf",
                 measurement_time=None,
                 record={"dataNotif": {"upfEventNotifs": [{"notificationItems": items}]}},
             ),
         ),
-        scope_record_counts={"scope-a": 1},
     )
 
 

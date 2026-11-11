@@ -64,7 +64,7 @@ def snapshot(*, second_scope_observations: int = 400) -> DatasetSnapshot:
         DatasetRecord(
             identity="record-a",
             scope_keys=("scope-a",),
-            source="mongodb",
+            source="adrf",
             measurement_time=None,
             record={
                 "dataSub": [{"smfDataSub": {"supi": "imsi-a"}}],
@@ -81,7 +81,7 @@ def snapshot(*, second_scope_observations: int = 400) -> DatasetSnapshot:
         DatasetRecord(
             identity="record-b",
             scope_keys=("scope-b",),
-            source="mongodb",
+            source="adrf",
             measurement_time=None,
             record={
                 "dataSub": [{"smfDataSub": {"supi": "imsi-b"}}],
@@ -105,9 +105,8 @@ def snapshot(*, second_scope_observations: int = 400) -> DatasetSnapshot:
             startTime=start,
             stopTime=start + timedelta(seconds=500),
         ),
-        source="mongodb",
+        source="adrf",
         records=tuple(records),
-        scope_record_counts={"scope-a": 1, "scope-b": 1},
     )
 
 

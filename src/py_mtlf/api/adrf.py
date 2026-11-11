@@ -3,15 +3,13 @@ from fastapi.responses import Response
 
 from py_mtlf.api.problems import problem_response
 from py_mtlf.wire.adrf import NadrfDataRetrievalNotification
+from py_mtlf.wire.internal_api import ADRF_RETRIEVAL_CALLBACK_PATH
 
-router = APIRouter(
-    prefix="/internal/v1/adrf-data-management",
-    tags=["adrf-data-management"],
-)
+router = APIRouter(tags=["adrf-data-management"])
 
 
 @router.post(
-    "/retrieval-notifications",
+    ADRF_RETRIEVAL_CALLBACK_PATH,
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def receive_retrieval_notification(

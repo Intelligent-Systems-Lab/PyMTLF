@@ -9,17 +9,17 @@ import httpx
 import numpy as np
 import pytest
 import torch
+from adrf_fake import RETRIEVAL, FakeGo, new_coordinator
 from nwdaf_context import context_client
 
 from py_mtlf.config import (
-    DatasetSettings,
     ExperimentRecordingSettings,
     FederatedLearningSettings,
     FLClientSettings,
     NotificationSettings,
 )
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.dataset import DatasetCoordinator, DatasetJobState
+from py_mtlf.core.dataset import DatasetJobState
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl_client import (
     FLClientCapacityError,
@@ -44,8 +44,6 @@ from py_mtlf.core.trainer import LocalTrainer
 from py_mtlf.core.training_data import FEATURE_ORDER, ScopeTrainingData, TrainingDataset
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.core.workloads import WorkloadProfile
-from py_mtlf.models import TrainingDataDescriptor
-from py_mtlf.wire.adrf import DataNotification, DataSubscription, NadrfDataStoreRecord
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import (
     NwdafMLModelTrainNotif,
@@ -1102,7 +1100,6 @@ def test_create_defers_training_scope_resolution_to_preparation_worker(tmp_path,
         )
 
         assert resource.state is FLClientState.PREPARING
-        datasets.validate_external_scope.assert_not_called()
         submit.assert_called_once()
     finally:
         service.close()
@@ -1546,107 +1543,54 @@ def test_preparation_success_returns_validated_input_model_url(tmp_path, caplog)
         service.close()
 
 
-@pytest.mark.parametrize(
-    ("descriptor_present", "expected_state"),
-    [(True, FLClientState.PREPARED), (False, FLClientState.FAILED)],
-    ids=("consumer-collected", "missing-collected-precondition"),
-)
-def test_flat_preparation_uses_consumer_collected_absolute_window_snapshot(
-    tmp_path,
-    descriptor_present,
-    expected_state,
-):
-    request = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    policy = Mock()
-    resolver = Mock()
-    resolver.resolve.return_value = "http://adrf.example"
-    datasets = DatasetCoordinator(
-        DatasetSettings(),
-        Mock(get=Mock(return_value=Mock())),
-        policy,
-        resolver,
-    )
-    if descriptor_present:
-        descriptor = TrainingDataDescriptor.model_validate(
-            {
-                "correlationId": "descriptor-static-flat",
-                "state": "ACTIVE",
-                "storedDataSpec": {
-                    "dataSpec": {
-                        "smfDataSub": {
-                            "supi": "imsi-static-flat",
-                            "notifId": "smf-static-flat",
-                            "notifUri": "http://anlf.example/callback",
-                            "eventSubs": [{"event": "UPF_EVENT"}],
-                        }
-                    },
-                    "timePeriod": {
-                        "startTime": "2026-07-01T00:00:00Z",
-                        "stopTime": "2026-07-27T00:00:00Z",
-                    },
-                },
-                "mlEventSubscription": {
-                    "mLEvent": "UE_COMMUNICATION",
-                    "mLEventFilter": request.ml_event_subscriptions[0].ml_event_filter,
-                    "tgtUe": {"intGroupIds": ["group-G"]},
-                },
-                "sourceNfInstanceId": "11111111-1111-4111-8111-111111111111",
-                "adrfInstanceId": "22222222-2222-4222-8222-222222222222",
-                "retainUntil": "2099-08-04T10:30:00Z",
-            }
-        )
-        datasets.put_training_data_descriptor(descriptor.correlation_id, descriptor)
-
-    observation_start = datetime(2026, 7, 20, tzinfo=UTC)
-    notification_items = [
+def upf_notifications(fetch_id: str) -> list[dict]:
+    """One UPF notification with 100 per-second observations of the UE behind the fetch ID."""
+    address = f"10.0.0.{fetch_id.split('/')[0][-1]}"
+    start = datetime(2026, 7, 20, tzinfo=UTC)
+    measurement = {
+        "volumeMeasurement": {
+            "totalVolume": 1,
+            "ulVolume": 2,
+            "dlVolume": 3,
+            "totalNbOfPackets": 4,
+            "ulNbOfPackets": 5,
+            "dlNbOfPackets": 6,
+        },
+        "throughputMeasurement": {
+            "ulThroughput": "1 Mbps",
+            "dlThroughput": "2 Mbps",
+            "ulPacketThroughput": "3 kpps",
+            "dlPacketThroughput": "4 kpps",
+        },
+    }
+    items = [
         {
             "eventType": "USER_DATA_USAGE_MEASURES",
-            "ueIpv4Addr": "10.0.0.1",
-            "timeStamp": (observation_start + timedelta(seconds=index)).isoformat(),
-            "userDataUsageMeasurements": [
-                {
-                    "volumeMeasurement": {
-                        "totalVolume": 1,
-                        "ulVolume": 2,
-                        "dlVolume": 3,
-                        "totalNbOfPackets": 4,
-                        "ulNbOfPackets": 5,
-                        "dlNbOfPackets": 6,
-                    },
-                    "throughputMeasurement": {
-                        "ulThroughput": "1 Mbps",
-                        "dlThroughput": "2 Mbps",
-                        "ulPacketThroughput": "3 kpps",
-                        "dlPacketThroughput": "4 kpps",
-                    },
-                }
-            ],
+            "ueIpv4Addr": address,
+            "timeStamp": (start + timedelta(seconds=index)).isoformat(),
+            "userDataUsageMeasurements": [measurement],
         }
         for index in range(100)
     ]
+    return [{"correlationId": "upf-flat", "notificationItems": items}]
 
-    def retrieve_collected(job, _context):
-        for resource in job.resources:
-            datasets._append_record(
-                job,
-                resource,
-                NadrfDataStoreRecord(
-                    dataSub=[DataSubscription(smfDataSub=resource.smf_data_sub)],
-                    dataNotif=DataNotification(
-                        upfEventNotifs=[
-                            {
-                                "correlationId": "upf-static-flat",
-                                "notificationItems": notification_items,
-                            }
-                        ]
-                    ),
-                ),
-                "adrf",
-                None,
-                "collected-record-1",
-            )
 
-    datasets._retrieve_adrf = Mock(side_effect=retrieve_collected)
+BASE_MANIFEST = {
+    "analytics_event": "UE_COMMUNICATION",
+    "model_interoperability": "001122",
+    "runtime_compatibility": {"framework": "torch"},
+    "model": {"input_size": 10, "output_size": 2},
+    "inference": {
+        "seq_length": 30,
+        "out_seq_len": 1,
+        "feature_order": list(FEATURE_ORDER),
+        "output_fields": ["ul_vol", "dl_vol"],
+        "preprocessing": "log1p_standard_scaler",
+    },
+}
+
+
+def workspace_with_base_archive(tmp_path) -> Mock:
     workspace = Mock()
     artifact_path = tmp_path / "base.tar.gz"
     artifact_path.write_bytes(b"base")
@@ -1660,19 +1604,45 @@ def test_flat_preparation_uses_consumer_collected_absolute_window_snapshot(
         metadata=artifact,
         validated=ValidatedArchive(manifest={}, contract=None),
     )
-    base_manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-        "runtime_compatibility": {"framework": "torch"},
-        "model": {"input_size": 10, "output_size": 2},
-        "inference": {
-            "seq_length": 30,
-            "out_seq_len": 1,
-            "feature_order": list(FEATURE_ORDER),
-            "output_fields": ["ul_vol", "dl_vol"],
-            "preprocessing": "log1p_standard_scaler",
-        },
-    }
+    return workspace
+
+
+@pytest.mark.parametrize(
+    ("minimum_samples", "adrf_available", "expected_state", "expected_error"),
+    [
+        (1, True, FLClientState.PREPARED, ""),
+        (10_000, True, FLClientState.FAILED, "minNumSamples"),
+        (1, False, FLClientState.FAILED, "ADRF"),
+    ],
+    ids=("enough-samples", "below-minNumSamples", "no-adrf-in-nrf"),
+)
+def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
+    tmp_path,
+    minimum_samples,
+    adrf_available,
+    expected_state,
+    expected_error,
+):
+    payload = preparation_payload()
+    payload["mLModelTrainInfos"][0]["dataAvReq"]["minNumSamples"] = minimum_samples
+    request = NwdafMLModelTrainSubsc.model_validate(payload)
+    area = request.ml_event_subscriptions[0].ml_event_filter["networkArea"]
+    fake = FakeGo(
+        {"group-G": ["imsi-1", "imsi-2", "imsi-3"]},
+        {"imsi-1": area, "imsi-2": area, "imsi-3": {"tais": []}},
+        adrf=adrf_available,
+        records_per_ue=1,
+        notifications=upf_notifications,
+    )
+    datasets = new_coordinator(fake)
+    workspace = workspace_with_base_archive(tmp_path)
+    delivered = []
+
+    def deliver(http_request: httpx.Request) -> httpx.Response:
+        delivered.append(json.loads(http_request.content))
+        return httpx.Response(204, request=http_request)
+
+    delivery_client = httpx.Client(transport=httpx.MockTransport(deliver))
     service = FLClientEngine(
         fl_settings(tmp_path / "workspaces"),
         client_settings(),
@@ -1680,42 +1650,45 @@ def test_flat_preparation_uses_consumer_collected_absolute_window_snapshot(
         context_client(),
         datasets,
         workspace,
+        client=delivery_client,
     )
     service._loader = Mock()
-    service._loader.load.return_value = Mock(manifest=base_manifest)
-    terminal = threading.Event()
-
-    def record_delivery(resource, _notification, final_state):
-        resource.state = final_state
-        terminal.set()
-
-    service._enqueue_delivery = Mock(side_effect=record_delivery)
+    service._loader.load.return_value = Mock(manifest=BASE_MANIFEST)
     try:
         created = service.create(str(uuid4()), request)
-        assert terminal.wait(timeout=2)
-        resource = service.get(created.subscription_id)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            resource = service.get(created.subscription_id)
+            if delivered and resource.state in {FLClientState.PREPARED, FLClientState.FAILED}:
+                break
+            time.sleep(0.01)
 
         assert resource.state is expected_state
-        if descriptor_present:
+        subscriptions = fake.requests_to("POST", RETRIEVAL)
+        if adrf_available:
+            assert sorted(
+                json.loads(item.content)["dataSub"]["smfDataSub"]["supi"] for item in subscriptions
+            ) == ["imsi-1", "imsi-2", "imsi-3"]
+            assert json.loads(subscriptions[0].content)["timePeriod"] == {
+                "startTime": "2026-07-01T00:00:00Z",
+                "stopTime": "2026-07-27T00:00:00Z",
+            }
+        else:
+            assert subscriptions == []
+        if expected_state is FLClientState.PREPARED:
             assert resource.dataset_snapshot is not None
             assert resource.dataset_snapshot.source == "adrf"
-            assert resource.dataset_snapshot.time_window.start_time == datetime(
-                2026, 7, 1, tzinfo=UTC
-            )
-            assert resource.dataset_snapshot.time_window.stop_time == datetime(
-                2026, 7, 27, tzinfo=UTC
-            )
-            assert tuple(record.identity for record in resource.dataset_snapshot.records) == (
-                "collected-record-1",
-            )
+            identities = sorted(record.identity for record in resource.dataset_snapshot.records)
+            assert identities == ["imsi-1/0", "imsi-2/0"]
+            assert "termTrainReq" not in delivered[0]
         else:
             assert resource.dataset_snapshot is None
-            assert "no usable training-data descriptor" in resource.last_error
-            resolver.resolve.assert_not_called()
-            datasets._retrieve_adrf.assert_not_called()
+            assert expected_error in resource.last_error
+            assert delivered[0]["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
     finally:
         service.close()
         datasets.shutdown()
+        delivery_client.close()
 
 
 def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_path):
@@ -1756,58 +1729,6 @@ def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_pat
         assert updated.state is FLClientState.FAILED
         assert "interoperability" in updated.last_error
         datasets.submit_external.assert_not_called()
-    finally:
-        service.close()
-
-
-def test_leaf_scope_failure_is_reported_as_async_preparation_termination(tmp_path):
-    datasets = Mock()
-    datasets.validate_external_scope.side_effect = RuntimeError(
-        "scope has no usable training-data descriptor"
-    )
-    workspace = Mock()
-    workspace.inspect_artifact.return_value = None
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        workspace,
-    )
-    value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.PREPARING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-    )
-    service._resources[resource.subscription_id] = resource
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-    }
-    service._enqueue_delivery = Mock()
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._run_preparation(
-            resource.subscription_id,
-            resource.revision,
-            Mock(),
-            Mock(),
-        )
-
-        updated = service.get(resource.subscription_id)
-        assert updated.state is FLClientState.FAILED
-        assert "no usable training-data descriptor" in updated.last_error
-        datasets.submit_external.assert_not_called()
-        service._enqueue_delivery.assert_called_once()
-        notification = service._enqueue_delivery.call_args.args[1]
-        assert notification.notification_correlation_id == "prep-client-a"
-        assert notification.ml_correlation_id == "fl-process-001"
-        assert notification.termination_request == "NOT_AVAILABLE_ML_TRAIN"
-        assert service._enqueue_delivery.call_args.args[2] is FLClientState.FAILED
     finally:
         service.close()
 

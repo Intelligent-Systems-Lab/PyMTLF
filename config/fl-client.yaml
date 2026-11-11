@@ -119,13 +119,6 @@ dataset:
   # Bound for concurrently prepared datasets and records retained per job.
   max_concurrent_jobs: 2
   max_records_per_job: 100000
-  mongodb:
-    # Local fallback data source when ADRF is unavailable.
-    url: "mongodb://127.0.0.1:27017"
-    database: "free5gc"
-    collection: "nwdaf_raw_notifications"
-    connect_timeout_ms: 5000
-    read_timeout_ms: 30000
 
 log:
   # Allowed values: "DEBUG", "INFO", "WARNING", "ERROR", or "CRITICAL".

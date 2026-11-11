@@ -10,7 +10,6 @@ dependencies = [
     "joblib>=1.5.3",
     "numpy>=2.4.2",
     "pydantic>=2.12.5",
-    "pymongo>=4.11.0",
     "pyyaml>=6.0.3",
     "scikit-learn>=1.8.0",
     "torch==2.5.1",
@@ -85,14 +84,9 @@ max-public-methods = 20
 "src/py_mtlf/core/artifacts.py" = [
     "C901",  # too complex (_validate_manifest); U4
 ]
-# PyMTLF-owned data collection is deleted (ML2)
-"src/py_mtlf/core/collection_relay.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; ML2
-]
-# descriptor receipt is deleted and ADRF retrieval is rewritten for tgtRepUe (ML2)
+# dataset retrieval builds its own HTTP client before the rename to clients/ (U1)
 "src/py_mtlf/core/dataset.py" = [
     "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-    "BLE001",  # 2 broad catch outside a boundary (_run_job, _select_source); ML2
 ]
 # recorder arguments are regrouped when FLCoordinator owns the A-X2 records (U5)
 "src/py_mtlf/core/experiment_recording.py" = [
@@ -178,20 +172,6 @@ max-public-methods = 20
 "src/py_mtlf/core/training_data.py" = [
     "C901",  # too complex (_observations); U6
 ]
-# PyMTLF-owned data collection is deleted (ML2)
-"src/py_mtlf/core/training_data_collection.py" = [
-    "C901",  # too complex (_cleanup_request); ML2
-    "PLR0915",  # too many statements (_cleanup_request, _store_inbox); ML2
-    "BLE001",  # 1 broad catch outside a boundary (_provision); ML2
-]
-# covers the deleted data collection (ML2)
-"tests/test_collection_relay.py" = [
-    "SLF001",  # 6 private-member accesses; ML2
-]
-# covers descriptor receipt and ADRF retrieval, both rewritten (ML2)
-"tests/test_dataset.py" = [
-    "SLF001",  # 51 private-member accesses; ML2
-]
 # covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure (U4)
 "tests/test_fl_branch.py" = [
     "SLF001",  # 2 private-member accesses; U4
@@ -261,10 +241,6 @@ max-public-methods = 20
 # covers the dataset builder; rewritten during the final cleanup (U6)
 "tests/test_training_data.py" = [
     "SLF001",  # 1 private-member accesses; U6
-]
-# covers the deleted data collection (ML2)
-"tests/test_training_data_collection.py" = [
-    "SLF001",  # 17 private-member accesses; ML2
 ]
 
 [tool.uv.sources]

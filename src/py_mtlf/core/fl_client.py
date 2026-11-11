@@ -784,7 +784,7 @@ class FLClientEngine:
         value = resource.representation
         window = _requested_window(value)
         event = value.ml_event_subscriptions[0]
-        target = value.target_reporting_ue or event.target_ue
+        target = value.target_reporting_ue
         scope = ScopeReference(
             scope_key=f"fl:{resource.subscription_id}:event:0",
             consumer_id="",
@@ -874,8 +874,6 @@ class FLClientEngine:
                 return
             if self._client_settings.training_data is None:
                 raise RuntimeError("image classification local training data is not configured")
-            collection_trigger = self._client_settings.training_data.collection_trigger
-            self._datasets.validate_external_scope(intent, collection_trigger)
             job_id = self._datasets.submit_external(
                 intent,
                 window,
@@ -885,7 +883,6 @@ class FLClientEngine:
                     job,
                     base.manifest,
                 ),
-                collection_trigger,
             )
             with self._lock:
                 current = self._resources.get(subscription_id)

@@ -14,7 +14,7 @@ PyMTLF serves two listeners:
 | Listener | Settings | Routes |
 | --- | --- | --- |
 | Internal | `server` | Requests forwarded by Go, callbacks under the MTLF endpoint, and readiness. |
-| External | `external_server` | Model and round-artifact downloads and the private training trigger. |
+| External | `external_server` | Model and round-artifact downloads, ADRF data retrieval notifications, and the private training trigger. |
 
 The implementation is authoritative:
 
@@ -30,11 +30,10 @@ FastAPI exposes the exact running schema through `/openapi.json`, `/docs`, and
 
 | Runtime capability | Routes enabled |
 | --- | --- |
-| Always | readiness, artifact download, training-data descriptors, ADRF retrieval notifications |
+| Always | readiness, artifact download, ADRF retrieval notifications |
 | `runtime.mode: local` | Model Provision and Model Monitor routes |
 | FL Server engine | Model Provision, Model Monitor, Model Training notification callbacks |
 | FL Client engine | Model Training subscription create, replace, patch, and delete |
-| Private training-data collection | collection-control and UPF callback routes |
 | Top-level coordinator with private trigger enabled | federated training-request routes |
 
 ## Complete Inbound Route Summary
@@ -51,25 +50,16 @@ Completed bundles use immutable cache headers and a SHA-256 ETag. Round
 artifacts are temporary workspace objects and are removed with their FL
 lifecycle.
 
-### Training-data inputs
+### Training-data retrieval
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |
-| PyAnLF through Go | `PUT /internal/v1/anlf/training-data-descriptors/{descriptor_id}` | `204` | Create or replace a local training-data descriptor. |
-| PyAnLF through Go | `DELETE /internal/v1/anlf/training-data-descriptors/{descriptor_id}` | `204` | Remove a descriptor. |
-| Go NWDAF | `POST /internal/v1/adrf-data-management/retrieval-notifications` | `204` | Deliver an ADRF retrieval notification to the dataset coordinator. |
+| ADRF (external listener) | `POST /callbacks/adrf-data-retrieval` | `204` | Deliver a data retrieval notification to the dataset coordinator. The retrieval subscription's `notificationURI` is `external_server.base_url` plus this path, and Go does not rewrite it. |
 
-### Private training-data collection
-
-These routes exist only when an FL Client selects the `private_api` collection
-trigger.
-
-| Caller | Method and path | Success | Purpose |
-| --- | --- | --- | --- |
-| Operator | `POST /internal/v1/training-data-collections` | `202` | Start one configured collection request. |
-| Operator | `GET /internal/v1/training-data-collections/{request_id}` | `200` | Read collection progress and outcome. |
-| Operator | `DELETE /internal/v1/training-data-collections/{request_id}` | `202` | Request collection cancellation and cleanup. |
-| Event Exposure producer | `POST /callbacks/upf-event-exposure` | `204` | Deliver data collected for an active request. |
+An FL Client takes the UEs of a flat Training subscription from `tgtRepUe`,
+expands Internal Groups through the UDM, finds an ADRF that provides
+`nadrf-datamanagement` through NRF, and retrieves each UE's data for the first
+`timeWindows` entry. `minNumSamples` decides whether the data is enough.
 
 ### Model Provision
 
@@ -159,7 +149,9 @@ to the standard API path on the Go internal API, naming the peer with
 
 | Go internal path | Purpose |
 | --- | --- |
-| `GET /nnrf-disc/v1/nf-instances` | Resolve ADRF, FL participants, or model-monitor peers through NRF discovery. |
+| `GET /nnrf-disc/v1/nf-instances` | Resolve UDM, ADRF, FL participants, or model-monitor peers through NRF discovery. |
+| `GET /nudm-sdm/v2/group-data/group-identifiers` | Expand an Internal Group in `tgtRepUe` into member SUPIs. |
+| `/nadrf-datamanagement/v1/data-retrieval-subscriptions...` | Create and remove ADRF data retrieval subscriptions for training data. |
 | `/nnwdaf-mlmodeltraining/v1/subscriptions...` | Create, update, or remove peer Model Training resources. |
 | `/nnwdaf-mlmodelmonitor/v1/subscriptions...` | Reconcile Model Monitor subscriptions at the producer. |
 | `/nadrf-mlmodelmanagement/v1/mlmodel-store-records...` | Publish, query, or remove ADRF model records. |
@@ -168,14 +160,6 @@ to the standard API path on the Go internal API, naming the peer with
 Go marks each response with `X-NWDAF-Response-Source`. PyMTLF treats `GO` with
 `502` or `504` as an unreachable peer and `PEER_INVALID` as a peer response
 that violates the specification.
-
-Training-data retrieval and private collection still use these routes:
-
-| Private Go route family | Purpose |
-| --- | --- |
-| `/internal/v1/adrf-data-management/...` | Create and remove retrieval subscriptions or store collected records. |
-| `/internal/v1/udm-sdm/...` and `/internal/v1/udm-uecm/...` | Resolve group members and serving-SMF registrations for private collection. |
-| `/internal/v1/smf-event-exposure/subscriptions...` | Establish and remove Event Exposure subscriptions for private collection. |
 
 ## Error Representation
 

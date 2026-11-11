@@ -24,17 +24,6 @@ from py_mtlf.config import (
 from py_mtlf.core.fl_topology import StaticTopologyPlanner
 
 
-def private_network_area(tac: str = "001101") -> dict:
-    return {
-        "tais": [
-            {
-                "plmn_id": {"mcc": "466", "mnc": "92"},
-                "tac": tac,
-            }
-        ]
-    }
-
-
 def test_defaults_use_confirmed_phase_one_values():
     settings = Settings()
 
@@ -338,7 +327,7 @@ def test_runtime_engine_configuration_matrix(
             Settings.model_validate(payload)
 
 
-def test_fl_client_requires_explicit_training_data_collection_trigger(tmp_path):
+def test_fl_client_requires_explicit_training_data_collection_trigger():
     with pytest.raises(ValidationError, match="training_data"):
         FLClientSettings()
 
@@ -350,39 +339,9 @@ def test_fl_client_requires_explicit_training_data_collection_trigger(tmp_path):
 
     assert client.training_data.collection_trigger == "consumer_subscription"
 
-    private = FLClientSettings.model_validate(
-        {
-            "training_data": {
-                "collection_trigger": "private_api",
-                "callback_base_uri": "http://127.0.0.1:9092",
-                "state_directory": str(tmp_path / "collections"),
-                "consent": {
-                    "purpose": "model_training",
-                    "policy": "not_required_by_local_policy",
-                },
-                "collection_profiles": [
-                    {
-                        "profile_id": "ue-communication-default",
-                        "ml_event": "UE_COMMUNICATION",
-                        "ml_event_filter": {},
-                        "target_ue": {"intGroupIds": ["group-a.example"]},
-                        "network_area": private_network_area(),
-                        "dnns": ["internet"],
-                        "snssais": [{"sst": 1, "sd": "010203"}],
-                        "sampling_interval_seconds": 2,
-                    }
-                ],
-            }
-        }
-    )
-
-    assert private.training_data.collection_trigger == "private_api"
-    assert private.training_data.collection_profiles[0].target_ue.int_group_ids == (
-        "group-a.example",
-    )
-
-    with pytest.raises(ValidationError):
-        FLClientSettings.model_validate({"training_data": {"collection_trigger": "local_file"}})
+    for retired in ("private_api", "local_file"):
+        with pytest.raises(ValidationError):
+            FLClientSettings.model_validate({"training_data": {"collection_trigger": retired}})
 
 
 def test_fl_client_accepts_only_matching_local_image_workload(tmp_path):
@@ -447,198 +406,6 @@ federated_learning:
     assert settings.federated_learning.client is not None
     assert settings.federated_learning.client.training_data.shard_path == (
         tmp_path / "datasets" / "client-01.npz"
-    )
-
-
-@pytest.mark.parametrize(
-    "override",
-    [
-        {"consent": {"purpose": "model_training", "policy": "required"}},
-        {"collection_profiles": []},
-        {"callback_base_uri": "http://127.0.0.1:9092/callback"},
-        {"state_directory": ""},
-        {"retry_initial_backoff_seconds": 2, "retry_max_backoff_seconds": 1},
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "ml_event_filter": {"networkArea": {"tais": []}},
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": private_network_area(),
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"supis": ["imsi-001"]},
-                    "network_area": private_network_area(),
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example", "group-a.example"]},
-                    "network_area": private_network_area(),
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": private_network_area(),
-                    "dnns": ["invalid_dnn"],
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": private_network_area(),
-                    "snssais": [
-                        {"sst": 1, "sd": "010203"},
-                        {"sst": 1, "sd": "010203"},
-                    ],
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": private_network_area(),
-                    "sampling_interval_seconds": 0,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": {"tais": []},
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": private_network_area("not-a-tac"),
-                    "sampling_interval_seconds": 2,
-                }
-            ]
-        },
-        {
-            "collection_profiles": [
-                {
-                    "profile_id": "ue-communication-default",
-                    "ml_event": "UE_COMMUNICATION",
-                    "target_ue": {"intGroupIds": ["group-a.example"]},
-                    "network_area": private_network_area(),
-                    "sampling_interval_seconds": 2,
-                    "minimum_observation_count": 1,
-                }
-            ]
-        },
-    ],
-)
-def test_private_collection_settings_fail_closed(tmp_path, override):
-    payload = {
-        "collection_trigger": "private_api",
-        "callback_base_uri": "http://127.0.0.1:9092",
-        "state_directory": str(tmp_path / "collections"),
-        "consent": {
-            "purpose": "model_training",
-            "policy": "not_required_by_local_policy",
-        },
-        "collection_profiles": [
-            {
-                "profile_id": "ue-communication-default",
-                "ml_event": "UE_COMMUNICATION",
-                "target_ue": {"intGroupIds": ["group-a.example"]},
-                "network_area": private_network_area(),
-                "sampling_interval_seconds": 2,
-            }
-        ],
-    }
-    payload.update(override)
-
-    with pytest.raises(ValidationError):
-        FLClientSettings.model_validate({"training_data": payload})
-
-
-def test_consumer_subscription_rejects_private_collection_fields(tmp_path):
-    with pytest.raises(ValidationError):
-        FLClientSettings.model_validate(
-            {
-                "training_data": {
-                    "collection_trigger": "consumer_subscription",
-                    "state_directory": str(tmp_path / "collections"),
-                }
-            }
-        )
-
-
-def test_load_settings_resolves_private_collection_state_directory(tmp_path):
-    config = tmp_path / "config.yaml"
-    config.write_text(
-        """
-runtime:
-  mode: federated
-federated_learning:
-  client:
-    training_data:
-      collection_trigger: private_api
-      callback_base_uri: http://127.0.0.1:9092
-      state_directory: state/collections
-      consent:
-        purpose: model_training
-        policy: not_required_by_local_policy
-      collection_profiles:
-        - profile_id: ue-communication-default
-          ml_event: UE_COMMUNICATION
-          target_ue:
-            intGroupIds: [group-a.example]
-          network_area:
-            tais:
-              - plmn_id:
-                  mcc: "466"
-                  mnc: "92"
-                tac: "001101"
-          sampling_interval_seconds: 2
-""".strip(),
-        encoding="utf-8",
-    )
-
-    settings = load_settings(config)
-
-    assert settings.federated_learning.client is not None
-    assert settings.federated_learning.client.training_data.state_directory == (
-        tmp_path / "state" / "collections"
     )
 
 
@@ -714,8 +481,6 @@ def test_federated_server_requires_single_active_process():
         ("fl-client.yaml", "federated"),
         ("fl-server-client.yaml", "federated"),
         ("fl-client-image-classification.yaml", "federated"),
-        ("fl-client-private-collection.yaml", "federated"),
-        ("fl-server-client-private-collection.yaml", "federated"),
         ("fl-server-hierarchy.yaml", "federated"),
     ],
 )

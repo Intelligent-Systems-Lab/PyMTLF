@@ -8,12 +8,12 @@ scripts/lint.py fails on entries vulture no longer reports.
 # Pydantic schema fields in wire/ and models.py: read by validation and model_dump,
 # never by attribute name; the schema stays (permanent).
 _.code  # unused variable
-_.notif_id  # unused variable
-_.notif_uri  # unused variable
-_.event_subs  # unused variable
 _.cons_trig_notif  # unused variable
 _.target_period  # unused variable
 _.expiry_time  # unused variable
+_.time_period  # unused variable
+_.time_stamp  # unused variable
+_.updated_at  # unused variable
 _.time_model_needed  # unused variable
 _.report_condition  # unused variable
 _.nf_consumer_info  # unused variable
@@ -56,25 +56,6 @@ _.group_reporting_time  # unused variable
 _.notification_flag  # unused variable
 _.notification_flag_instruction  # unused variable
 _.muting_setting  # unused variable
-_.intended_group_count  # unused variable
-_.resolved_smf_target_count  # unused variable
-_.active_peer_resource_count  # unused variable
-_.pending_cleanup_peer_resource_count  # unused variable
-_.total_volume  # unused variable
-_.ul_volume  # unused variable
-_.dl_volume  # unused variable
-_.total_nb_of_packets  # unused variable
-_.ul_nb_of_packets  # unused variable
-_.dl_nb_of_packets  # unused variable
-_.ul_throughput  # unused variable
-_.dl_throughput  # unused variable
-_.ul_packet_throughput  # unused variable
-_.dl_packet_throughput  # unused variable
-_.volume_measurement  # unused variable
-_.throughput_measurement  # unused variable
-_.event_type  # unused variable
-_.user_data_usage_measurements  # unused variable
-_.achieved_sampling_ratio  # unused variable
 
 # app.py: permanent, called from run.py, outside the scanned src/
 _.create_app  # unused function
@@ -83,8 +64,6 @@ _.create_app  # unused function
 #  reduction
 _.binding_host  # unused variable
 _.probe_attempts  # unused variable
-_.purpose  # unused variable
-_.consent  # unused variable
 _.level  # unused variable
 _.cutover  # unused variable
 
@@ -108,30 +87,6 @@ _.uid  # unused attribute
 _.gid  # unused attribute
 _.uname  # unused attribute
 _.gname  # unused attribute
-
-# core/collection_relay.py: field written but never read in src/; removed by ML2
-_._timeout  # unused attribute
-
-# core/dataset.py: field written but never read in src/; removed by ML2
-_.scope_record_counts  # unused variable
-_.callback_count  # unused variable
-_.malformed_records  # unused variable
-
-# core/dataset.py: called only from tests (O-03); removed by ML2
-_.put_training_data_descriptor  # unused method
-
-# core/dataset.py: no callers; removed by ML2
-_.delete_training_data_descriptor  # unused method
-
-# core/dataset.py: called only from tests (O-03); removed by ML2
-_._descriptor_snapshot  # unused method
-
-# core/dataset.py: no callers; removed by ML2
-_.ready_snapshots  # unused method
-
-# core/dataset.py: called only from tests (O-03); removed by ML2
-_._resolve  # unused method
-_._matches_scope  # unused method
 
 # core/fl_artifacts.py: field written but never read in src/; removed by U1
 _.local_artifact_digest  # unused variable
@@ -234,3 +189,7 @@ _.build_seed_bundle  # unused function
 
 # core/training_jobs.py: called only from tests (O-03); removed by U1
 _.job_for_dataset  # unused method
+
+# config.py: discriminator of the training_data settings union, chosen by the YAML value and
+# never read as an attribute (permanent).
+_.collection_trigger  # unused variable
