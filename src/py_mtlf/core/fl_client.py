@@ -683,8 +683,6 @@ class FLClientEngine:
         node = value.fl_topology
         if (
             value.ml_preparation_flag is not True
-            # The base model reference is echoed in the preparation notification, never fetched.
-            or not value.ml_model_infos
             or node is None
             or self._round_model_distribution is None
         ):
@@ -1032,7 +1030,7 @@ class FLClientEngine:
             notification = NwdafMLModelTrainNotif(
                 notifCorreId=value.notification_correlation_id,
                 mlCorreId=value.ml_correlation_id,
-                mLModelInfos=value.ml_model_infos[:1] or None,
+                mLModelInfos=(value.ml_model_infos or [])[:1] or None,
                 fl_topology_report=report,
             )
         self._enqueue_delivery(current, notification, FLClientState.PREPARED)

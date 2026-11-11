@@ -673,9 +673,13 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
         client.close()
 
 
-def test_protocol_preparation_without_base_model_reference_refuses_hierarchy_feature(
-    tmp_path,
-):
+def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_path):
+    delivered = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        delivered.append(json.loads(request.content))
+        return httpx.Response(204, request=request)
+
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -683,8 +687,7 @@ def test_protocol_preparation_without_base_model_reference_refuses_hierarchy_fea
         internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
-    workspace = Mock()
-    branch = Mock()
+    client = httpx.Client(transport=httpx.MockTransport(handler))
     settings = FLClientSettings(
         workload={"profile": "image_classification"},
         training_data={
@@ -700,21 +703,29 @@ def test_protocol_preparation_without_base_model_reference_refuses_hierarchy_fea
         NotificationSettings(),
         context,
         Mock(),
-        workspace,
-        branch_coordinator=branch,
+        Mock(),
+        client=client,
+        branch_coordinator=Mock(),
         round_model_distribution=Mock(),
     )
     payload = protocol_leaf_preparation_payload()
     payload.pop("mLModelInfos")
     try:
         resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            resource = service.get(resource.subscription_id)
+            if resource.state is FLClientState.PREPARED:
+                break
+            time.sleep(0.01)
 
-        assert resource.state is FLClientState.READY
-        assert resource.representation.supported_features == ""
-        assert workspace.method_calls == []
-        branch.prepare_protocol.assert_not_called()
+        assert resource.state is FLClientState.PREPARED
+        assert resource.representation.supported_features == "4"
+        assert len(delivered) == 1
+        assert "mLModelInfos" not in delivered[0]
     finally:
         service.close()
+        client.close()
 
 
 def test_protocol_intermediate_accepts_image_round_without_local_training_config(
