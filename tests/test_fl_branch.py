@@ -1,5 +1,4 @@
 import json
-from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import numpy as np
@@ -13,8 +12,6 @@ from py_mtlf.core.fl_artifacts import RoundGlobalArtifact
 from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
 from py_mtlf.core.fl_candidate_orchestration import IntermediateLocalWork
 from py_mtlf.core.fl_hierarchy_discovery import (
-    HierarchyDiscoveryScope,
-    HierarchyDiscoverySnapshot,
     HierarchyNodeRole,
     ResolvedHierarchyNode,
 )
@@ -228,140 +225,6 @@ def test_protocol_branch_establishes_children_and_composes_topology_report():
     added = server.add_protocol_preparation_targets.call_args.kwargs["targets"]
     assert tuple(target.participant_nf_instance_id for target in added) == (LEAF_B,)
     server.admit_hierarchy_preparation.assert_called_once_with(PLAN)
-    coordinator.close()
-
-
-def test_protocol_branch_combines_explicit_and_discovered_candidates_until_ready():
-    leaf_c = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-    resolver = Mock()
-    resolver.resolve.return_value = _node(LEAF_A)
-    discovered_at = datetime.now(UTC)
-    discovered_b = _node(LEAF_B)
-    discovered_c = _node(leaf_c)
-    scope = HierarchyDiscoveryScope(
-        containing_nf_instance_id=BRANCH,
-        role=HierarchyNodeRole.LEAF,
-        ml_event="X_IMAGE_CLASSIFICATION",
-        model_interoperability="pymtlf-image-classification-mnist",
-        tracking_areas=(("466", "92", "000001"),),
-    )
-    resolver.discovery_scope_for_subscription.return_value = scope
-    resolver.discover_for_subscription.return_value = HierarchyDiscoverySnapshot(
-        scope=scope,
-        nodes=(discovered_b, discovered_c),
-        observed_at=discovered_at,
-        validity_period=300,
-        returned_count=2,
-        complete_nf_instance_count=2,
-    )
-    server = Mock()
-    server.default_protocol_client_epochs = 2
-    server.start_protocol_preparation.return_value = Mock(process_id=PLAN)
-    server.collect_hierarchy_preparation.side_effect = [
-        _protocol_collection((LEAF_A,)),
-        _protocol_collection((LEAF_A, LEAF_B)),
-    ]
-    payload = _protocol_representation().model_dump(
-        by_alias=True,
-        exclude_none=True,
-        mode="json",
-    )
-    payload["mLEventSubscs"][0]["mLEventFilter"] = {
-        "networkArea": {
-            "tais": [
-                {
-                    "plmnId": {"mcc": "466", "mnc": "92"},
-                    "tac": "000001",
-                }
-            ]
-        }
-    }
-    topology = payload["flTopology"]
-    topology["policy"].update(
-        {
-            "allowAdditionalCandidates": True,
-            "additionalCandidatePriority": 10,
-            "minAvailableNodes": 2,
-            "minTrainNodes": 2,
-        }
-    )
-    topology["children"] = [topology["children"][0]]
-    representation = NwdafMLModelTrainSubsc.model_validate(payload)
-    coordinator = _coordinator(
-        resolver,
-        Mock(),
-        server,
-        ml_event="X_IMAGE_CLASSIFICATION",
-    )
-
-    report = coordinator.prepare_protocol(
-        representation=representation,
-        reservation_id="reservation-1",
-    )
-
-    statuses = {child.nf_instance_id: child.status for child in report.children}
-    assert statuses == {
-        LEAF_A: "ACTIVE",
-        LEAF_B: "ACTIVE",
-        leaf_c: "UNCONFIRMED",
-    }
-    resolver.discover_for_subscription.assert_called_once()
-    first_target = server.start_protocol_preparation.call_args.kwargs["targets"]
-    assert tuple(item.participant_nf_instance_id for item in first_target) == (LEAF_A,)
-    added = server.add_protocol_preparation_targets.call_args.kwargs["targets"]
-    assert tuple(item.participant_nf_instance_id for item in added) == (LEAF_B,)
-    assert added[0].topology.strategy.method == "fedProx"
-    assert added[0].topology.report_after.count == 2
-    assert added[0].topology.report_after.unit == "epoch"
-    repeated = coordinator.prepare_protocol(
-        representation=representation,
-        reservation_id="reservation-1",
-    )
-    assert repeated == report
-    resolver.discover_for_subscription.assert_called_once()
-    server.start_protocol_preparation.assert_called_once()
-    server.add_protocol_preparation_targets.assert_called_once()
-    coordinator.close()
-
-
-def test_protocol_branch_patch_deletes_disabled_child_and_keeps_existing_process():
-    resolver = Mock()
-    resolver.resolve.side_effect = [_node(LEAF_A), _node(LEAF_B)]
-    server = Mock()
-    server.default_protocol_client_epochs = 2
-    server.start_protocol_preparation.return_value = Mock(process_id=PLAN)
-    server.collect_hierarchy_preparation.return_value = _protocol_collection(
-        (LEAF_A, LEAF_B)
-    )
-    coordinator = _coordinator(
-        resolver,
-        Mock(),
-        server,
-        ml_event="X_IMAGE_CLASSIFICATION",
-    )
-    coordinator.prepare_protocol(
-        representation=_protocol_representation(),
-        reservation_id="reservation-1",
-    )
-    payload = _protocol_representation().model_dump(
-        by_alias=True,
-        exclude_none=True,
-        mode="json",
-    )
-    payload["flTopology"]["policy"]["minAvailableNodes"] = 1
-    payload["flTopology"]["policy"]["minTrainNodes"] = 1
-    payload["flTopology"]["children"][0]["enabled"] = False
-
-    report = coordinator.prepare_protocol(
-        representation=NwdafMLModelTrainSubsc.model_validate(payload),
-        reservation_id="reservation-1",
-    )
-
-    statuses = {child.nf_instance_id: child.status for child in report.children}
-    assert statuses[LEAF_A] == "INACTIVE"
-    assert statuses[LEAF_B] == "ACTIVE"
-    server.remove_protocol_participant.assert_called_once_with(PLAN, LEAF_A)
-    server.start_protocol_preparation.assert_called_once()
     coordinator.close()
 
 

@@ -105,11 +105,6 @@ max-public-methods = 20
     "PLR0915",  # too many statements (prepare_protocol); U4
     "PLR0913",  # too many parameters (execute_protocol_round); U4
 ]
-# extra candidate discovery and CandidatePool reconcile (lines 350-1024) are deleted (U1)
-"src/py_mtlf/core/fl_candidate_orchestration.py" = [
-    "C901",  # too complex (_reconcile_locked); U1
-    "PLR0904",  # CandidatePool has 23 public methods; U1
-]
 # two Client engines merge into one FLClientEngine with LocalWork and Workload (U3)
 "src/py_mtlf/core/fl_client.py" = [
     "TID251",  # HTTP client built in core/ before the rename to clients/; U1

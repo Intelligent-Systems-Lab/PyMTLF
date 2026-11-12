@@ -104,8 +104,7 @@ containing Go NWDAF's external API root.
 
 The example topology supports:
 
-- ordered candidates through `priority`;
-- optional additional discovery;
+- ordered explicit candidates through `priority` (no additional discovery);
 - minimum available and training-node requirements;
 - fractional participant selection;
 - completion and failure acceptance policy;

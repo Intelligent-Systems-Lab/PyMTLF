@@ -657,9 +657,7 @@ class FLClientEngine:
             )
         except ValueError:
             return False
-        intermediate_role = bool(node.children) or (
-            node.policy is not None and node.policy.allow_additional_candidates is True
-        )
+        intermediate_role = bool(node.children)
         if intermediate_role:
             if self._branch_coordinator is None or not hasattr(
                 self._branch_coordinator,
@@ -875,9 +873,7 @@ class FLClientEngine:
         event = value.ml_event_subscriptions[0]
         contract = image_training_contract(event.ml_event, event.model_interoperability)
         context = self._nwdaf_context.get()
-        intermediate_role = bool(node.children) or (
-            node.policy is not None and node.policy.allow_additional_candidates is True
-        )
+        intermediate_role = bool(node.children)
         with self._lock:
             current = self._resources.get(subscription_id)
             reservation_id = "" if current is None else current.experiment_reservation_id

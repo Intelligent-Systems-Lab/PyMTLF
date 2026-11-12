@@ -56,6 +56,7 @@ _.group_reporting_time  # unused variable
 _.notification_flag  # unused variable
 _.notification_flag_instruction  # unused variable
 _.muting_setting  # unused variable
+_.validity_period  # unused variable
 
 # app.py: permanent, called from run.py, outside the scanned src/
 _.create_app  # unused function
@@ -100,17 +101,6 @@ _.validate_tensor_compatibility  # unused function
 
 # core/fl_branch.py: no callers; removed by U4
 _._ensure_dispatch_active  # unused method
-
-# core/fl_candidate_orchestration.py: field written but never read in src/; removed by U1
-_.FEATURE_NOT_SUPPORTED  # unused variable
-_.establishment_intents  # unused variable
-_.pool_revision  # unused variable
-
-# core/fl_candidate_orchestration.py: called only from tests (O-03); removed by U1
-_.discovery_snapshot  # unused method
-_.deactivate  # unused method
-_.pending_delete_intents  # unused method
-_.evaluate_completion  # unused method
 
 # core/fl_client.py: field written but never read in src/; removed by U3
 _.protocol_image_dataset  # unused variable

@@ -179,8 +179,10 @@ class StaticTopologyBranchGroup(TopologyContractModel):
             raise ValueError(
                 "enabled Leaf candidates require priority for priority selection"
             )
+        if self.policy.allow_additional_candidates:
+            raise ValueError("Branch group policy does not support additional Leaf discovery")
         enabled_leaves = sum(leaf.enabled for leaf in self.leaves)
-        if not self.policy.allow_additional_candidates and (
+        if (
             self.policy.minimum_available_nodes > enabled_leaves
             or self.policy.minimum_train_nodes > enabled_leaves
         ):

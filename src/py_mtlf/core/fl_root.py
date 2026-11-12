@@ -944,7 +944,6 @@ class FLRootCoordinator:
             except HierarchyDiscoveryError:
                 group.candidate_pool.complete_establishment(
                     intent.nf_instance_id,
-                    intent.revision,
                     failure_cause=CandidateStatusCause.COMMUNICATION_FAILURE,
                 )
                 continue
@@ -952,8 +951,6 @@ class FLRootCoordinator:
                 intent,
                 resolved,
             )
-            if resolved_intent.instruction is None:
-                raise RuntimeError("Root Branch candidate has no topology instruction")
             return (
                 resolved_intent,
                 ProtocolPreparationTarget(
@@ -1012,7 +1009,6 @@ class FLRootCoordinator:
         if outcome.failure or report is None:
             if not group.candidate_pool.complete_establishment(
                 intent.nf_instance_id,
-                intent.revision,
                 resource_location=outcome.resource_location,
                 failure_cause=outcome.failure or CandidateStatusCause.REQUIREMENTS_NOT_MET,
             ):
@@ -1021,7 +1017,6 @@ class FLRootCoordinator:
         self._validate_group_report(group, intent.nf_instance_id, report)
         if not group.candidate_pool.complete_establishment(
             intent.nf_instance_id,
-            intent.revision,
             resource_location=outcome.resource_location,
         ):
             raise RuntimeError("Branch preparation completion became stale")
@@ -1055,9 +1050,7 @@ class FLRootCoordinator:
             )
         active_children = _active_report_children(report)
         configured = {leaf.nf_instance_id for leaf in group.assignment.leaves if leaf.enabled}
-        if not group.assignment.policy.allow_additional_candidates and not set(
-            active_children
-        ).issubset(configured):
+        if not set(active_children).issubset(configured):
             raise RootPreparationError(
                 RootFailureCause.RESULT_VALIDATION_FAILED,
                 "Branch topology report contains an unassigned active child",

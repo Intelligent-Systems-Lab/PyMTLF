@@ -6,12 +6,6 @@
   },
   "exceptions": [
     {
-      "path": "src/py_mtlf/core/fl_candidate_orchestration.py",
-      "rule": "file-lines",
-      "max": 1049,
-      "reason": "1049 lines now: extra candidate discovery and CandidatePool reconcile (lines 350-1024) are deleted; removed by U1"
-    },
-    {
       "path": "src/py_mtlf/core/fl_client.py",
       "rule": "file-lines",
       "max": 2185,
@@ -95,13 +89,6 @@
       "reason": "124 lines now: node-contract resolution moves into the topology planner; removed by U5"
     },
     {
-      "path": "src/py_mtlf/core/fl_candidate_orchestration.py",
-      "rule": "function-lines",
-      "function": "CandidatePool._apply_discovery_snapshot_locked",
-      "max": 85,
-      "reason": "85 lines now: extra candidate discovery and CandidatePool reconcile (lines 350-1024) are deleted; removed by U1"
-    },
-    {
       "path": "src/py_mtlf/core/fl_client.py",
       "rule": "function-lines",
       "function": "FLClientEngine.create",
@@ -149,20 +136,6 @@
       "function": "FLClientEngine._deliver_until_ack",
       "max": 95,
       "reason": "95 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_hierarchy_discovery.py",
-      "rule": "function-lines",
-      "function": "HierarchyNodeResolver.resolve",
-      "max": 87,
-      "reason": "87 lines now: node discovery moves to core/fl/discovery.py with the two planners; removed by U5"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_hierarchy_discovery.py",
-      "rule": "function-lines",
-      "function": "HierarchyNodeResolver.discover",
-      "max": 102,
-      "reason": "102 lines now: node discovery moves to core/fl/discovery.py with the two planners; removed by U5"
     },
     {
       "path": "src/py_mtlf/core/fl_root.py",
@@ -307,13 +280,6 @@
     {
       "path": "tests/test_fl_branch.py",
       "rule": "function-lines",
-      "function": "test_protocol_branch_combines_explicit_and_discovered_candidates_until_ready",
-      "max": 91,
-      "reason": "91 lines now: covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_branch.py",
-      "rule": "function-lines",
       "function": "test_protocol_branch_reuses_adrf_then_uses_local_round_input",
       "max": 187,
       "reason": "187 lines now: covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure; removed by U4"
@@ -338,13 +304,6 @@
       "function": "test_flat_round_and_final_validation_reuse_the_prepared_snapshot",
       "max": 98,
       "reason": "98 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
-    },
-    {
-      "path": "tests/test_fl_hierarchy_discovery.py",
-      "rule": "function-lines",
-      "function": "test_list_discovery_uses_bounded_query_and_filters_profiles_deterministically",
-      "max": 94,
-      "reason": "94 lines now: covers node discovery that moves to core/fl/discovery.py; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",

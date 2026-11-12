@@ -38,7 +38,6 @@ from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.fl_topology import (
     FlReportAfter,
-    FlTopologyNode,
     FlTopologyReport,
 )
 from py_mtlf.wire.ml_model import MLEventNotification
@@ -108,75 +107,22 @@ class FLBranchPreparationCoordinator:
             defaults=LocalContractDefaults(),
         )
         with self._lock:
-            execution = self._protocol_executions.get(representation.ml_correlation_id)
-        if execution is None:
-            pool = CandidatePool(contract)
-            process_id = ""
-            reconciliation = None
-        else:
-            pool = execution.candidate_pool
-            process_id = execution.process_id
-            reconciliation = pool.reconfigure(contract)
-        if reconciliation is not None:
-            for intent in reconciliation.delete_intents:
-                try:
-                    failure = self._server.remove_protocol_participant(
-                        process_id,
-                        intent.nf_instance_id,
-                    )
-                except (KeyError, RuntimeError):
-                    pool.complete_delete(
-                        intent.nf_instance_id,
-                        intent.revision,
-                        cause=CandidateStatusCause.COMMUNICATION_FAILURE,
-                    )
-                else:
-                    pool.complete_delete(intent.nf_instance_id, intent.revision)
-                    if failure:
-                        logger.warning(
-                            "Protocol participant cleanup remains pending nf=%s error=%s",
-                            intent.nf_instance_id,
-                            failure,
-                        )
-        records = {record.nf_instance_id: record for record in pool.records()}
+            if representation.ml_correlation_id in self._protocol_executions:
+                raise RuntimeError("protocol Branch preparation already exists")
+        pool = CandidatePool(contract)
+        process_id = ""
         for child in contract.explicit_children:
-            record = records[child.nf_instance_id]
-            if child.enabled is False or record.resolved is not None:
+            if child.enabled is False:
                 continue
-            role = (
-                HierarchyNodeRole.BRANCH
-                if child.children
-                or (
-                    child.policy is not None
-                    and child.policy.allow_additional_candidates is True
+            role = HierarchyNodeRole.BRANCH if child.children else HierarchyNodeRole.LEAF
+            pool.set_resolved(
+                self._resolver.resolve(
+                    nf_instance_id=child.nf_instance_id,
+                    role=role,
+                    ml_event=event.ml_event,
+                    model_interoperability=event.model_interoperability,
                 )
-                else HierarchyNodeRole.LEAF
             )
-            resolved = self._resolver.resolve(
-                nf_instance_id=child.nf_instance_id,
-                role=role,
-                ml_event=event.ml_event,
-                model_interoperability=event.model_interoperability,
-            )
-            pool.set_resolved(resolved)
-        if contract.policy.allow_additional_candidates:
-            scope = self._resolver.discovery_scope_for_subscription(
-                representation,
-                role=HierarchyNodeRole.LEAF,
-            )
-            refresh = pool.request_discovery_refresh(scope)
-            if refresh is not None:
-                try:
-                    snapshot = self._resolver.discover_for_subscription(
-                        representation,
-                        role=HierarchyNodeRole.LEAF,
-                        excluded_nf_instance_ids=(context.nf_instance_id,),
-                    )
-                except Exception:
-                    pool.fail_discovery_refresh(refresh)
-                    raise
-                if not pool.complete_discovery_refresh(refresh, snapshot):
-                    raise RuntimeError("protocol Branch discovery result became stale")
 
         established = False
         while not pool.ready():
@@ -227,7 +173,6 @@ class FLBranchPreparationCoordinator:
                 failure = CandidateStatusCause.REQUIREMENTS_NOT_MET.value
             applied = pool.complete_establishment(
                 intent.nf_instance_id,
-                intent.revision,
                 resource_location=outcome.resource_location,
                 failure_cause=failure or None,
             )
@@ -251,34 +196,25 @@ class FLBranchPreparationCoordinator:
             raise RuntimeError("protocol Branch has no downstream Server process")
         if established:
             self._server.admit_hierarchy_preparation(process_id)
-        if execution is None:
-            execution = ProtocolBranchExecution(
-                ml_correlation_id=representation.ml_correlation_id,
-                process_id=process_id,
-                candidate_pool=pool,
-            )
-            with self._lock:
-                if self._closing:
-                    self._server.cancel_hierarchy_preparation(
-                        process_id,
-                        "Branch preparation coordinator is closing",
-                    )
-                    raise RuntimeError("Branch preparation coordinator is closing")
-                self._protocol_executions[
-                    representation.ml_correlation_id
-                ] = execution
+        execution = ProtocolBranchExecution(
+            ml_correlation_id=representation.ml_correlation_id,
+            process_id=process_id,
+            candidate_pool=pool,
+        )
+        with self._lock:
+            if self._closing:
+                self._server.cancel_hierarchy_preparation(
+                    process_id,
+                    "Branch preparation coordinator is closing",
+                )
+                raise RuntimeError("Branch preparation coordinator is closing")
+            self._protocol_executions[representation.ml_correlation_id] = execution
         return pool.snapshot()
 
     def _protocol_target(self, intent, contract) -> ProtocolPreparationTarget:
         if intent.target is None:
             raise RuntimeError("protocol Branch candidate target is unresolved")
         instruction = intent.instruction
-        if instruction is None:
-            instruction = FlTopologyNode(
-                nfInstanceId=intent.nf_instance_id,
-                enabled=True,
-                priority=contract.policy.additional_candidate_priority,
-            )
         updates = {}
         if instruction.strategy is None:
             updates["strategy"] = contract.strategy.as_wire()
