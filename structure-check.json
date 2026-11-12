@@ -18,13 +18,6 @@
       "function": "test_final_bundle_receives_durable_hierarchy_validation",
       "max": 85,
       "reason": "85 lines now: covers a closed-loop module outside the unification; rewritten during the final cleanup; removed by U6"
-    },
-    {
-      "path": "tests/test_training_data.py",
-      "rule": "function-lines",
-      "function": "snapshot",
-      "max": 94,
-      "reason": "94 lines now: covers the dataset builder; rewritten during the final cleanup; removed by U6"
     }
   ]
 }

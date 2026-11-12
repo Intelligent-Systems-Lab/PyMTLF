@@ -1,22 +1,33 @@
+import hashlib
 import tarfile
 from unittest.mock import Mock
 
+import httpx
 import pytest
 import torch
 from conftest import build_bundle
 
+from py_mtlf.clients.artifacts import ArtifactDownloader
 from py_mtlf.config import ArtifactSettings, FederatedLearningSettings
 from py_mtlf.core.fl.artifacts import FLArtifactContractError, validate_model_compatibility
 from py_mtlf.core.fl.workspace import FLWorkspace
 
 
-def workspace(tmp_path) -> FLWorkspace:
-    return FLWorkspace(
+def download(tmp_path, path):
+    """Download the bundle at path from a peer through a workspace, as a Client would."""
+    content = path.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    peer = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))
+    )
+    workspace = FLWorkspace(
         FederatedLearningSettings(workspace_root=tmp_path / "fl-workspaces"),
         ArtifactSettings(),
         "http://127.0.0.1:9094",
-        Mock(),
+        ArtifactDownloader(peer, 30),
     )
+    url = f"http://peer.example/internal/v1/fl-artifacts/process-a/node-a/1/ROUND_INPUT/{digest}"
+    return workspace.download(url, "process-a", "input")
 
 
 def test_download_validation_rejects_removed_component_digest_inventory(tmp_path):
@@ -24,7 +35,7 @@ def test_download_validation_rejects_removed_component_digest_inventory(tmp_path
     build_bundle(path, mutate_manifest={"file_digests": {"model.py": "invalid"}})
 
     with pytest.raises(RuntimeError, match="unsupported manifest field"):
-        workspace(tmp_path)._validate_archive(path)
+        download(tmp_path, path)
 
 
 def test_download_validation_rejects_unexpected_bundle_file(tmp_path):
@@ -34,7 +45,7 @@ def test_download_validation_rejects_unexpected_bundle_file(tmp_path):
     build_bundle(path, extra_entries=[(info, b"notes")])
 
     with pytest.raises(RuntimeError, match="file set"):
-        workspace(tmp_path)._validate_archive(path)
+        download(tmp_path, path)
 
 
 def test_download_validation_rejects_invalid_artifact_role_contract(tmp_path):
@@ -42,7 +53,7 @@ def test_download_validation_rejects_invalid_artifact_role_contract(tmp_path):
     build_bundle(path, mutate_manifest={"artifact_role": "ROUND_LOCAL"})
 
     with pytest.raises(RuntimeError, match="role contract"):
-        workspace(tmp_path)._validate_archive(path)
+        download(tmp_path, path)
 
 
 def test_model_compatibility_checks_typed_contract_and_parameter_shape():

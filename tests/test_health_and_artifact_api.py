@@ -1,5 +1,4 @@
 import hashlib
-from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,20 +35,23 @@ def test_app_supports_repeated_startup_and_shutdown(settings):
 
 
 def test_workspace_startup_cleanup_failure_prevents_app_startup(settings):
-    stale = settings.federated_learning.workspace_root / "stale" / "artifact"
-    stale.parent.mkdir(parents=True)
-    stale.write_bytes(b"old")
+    stale = settings.federated_learning.workspace_root / "stale"
+    (stale / "artifact").parent.mkdir(parents=True)
+    (stale / "artifact").write_bytes(b"old")
+    stale.chmod(0o500)  # its contents can no longer be removed
     app = create_app(
         settings,
         nwdaf_context_client=context_client(),
     )
-    app.state.fl_workspace._delete_direct_child = Mock(side_effect=OSError("busy"))
 
-    with (
-        pytest.raises(FLWorkspaceError, match="startup cleanup failed"),
-        TestClient(app),
-    ):
-        pass
+    try:
+        with (
+            pytest.raises(FLWorkspaceError, match="startup cleanup failed"),
+            TestClient(app),
+        ):
+            pass
+    finally:
+        stale.chmod(0o700)
 
 
 def test_readiness_detects_artifact_storage_failure(settings, monkeypatch):

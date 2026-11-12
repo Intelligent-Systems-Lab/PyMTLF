@@ -1,6 +1,4 @@
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -8,13 +6,11 @@ from fastapi.testclient import TestClient
 from nwdaf_context import context_client
 from pydantic import ValidationError
 
-from py_mtlf.api.ml_model_monitor import _dispatch_retrain_intents
 from py_mtlf.app import create_app, create_external_app
 from py_mtlf.config import (
     FLClientSettings,
     FLServerSettings,
 )
-from py_mtlf.core.accuracy_policy import PolicyDecision
 from py_mtlf.core.fl.coordinator import CoordinatorUnavailableError
 
 
@@ -169,7 +165,6 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
         )
         assert response.status_code == 404
     assert workspace.is_dir()
-    assert app.state.fl_client._closing.is_set()
 
 
 def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
@@ -196,7 +191,6 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
         )
         assert subscription_response.status_code == 403
         assert notification_response.status_code == 404
-    assert app.state.fl_client._closing.is_set()
 
 
 def test_hierarchy_training_request_api_validates_requests(settings, tmp_path):
@@ -257,22 +251,6 @@ def test_hierarchy_app_construction_rejects_invalid_topology(settings, tmp_path)
 
     with pytest.raises(ValidationError):
         create_app(with_hierarchy(settings, tmp_path / "invalid", topology_path))
-
-
-def test_non_owner_or_disabled_federated_profile_atomically_discards_intents():
-    policy = Mock()
-
-    _dispatch_retrain_intents(
-        SimpleNamespace(
-            dataset_coordinator=Mock(),
-            fl_coordinator=None,
-            federated_degradation_enabled=False,
-            accuracy_policy=policy,
-        ),
-        [PolicyDecision(evaluated=True, triggered=True)],
-    )
-
-    policy.discard_intents.assert_called_once_with()
 
 
 def _training_subscription_body():

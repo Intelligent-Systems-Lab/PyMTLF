@@ -7,14 +7,14 @@ the two that have no other test: Model Monitor routes and scope adoption.
 
 import re
 import threading
-import time
 from datetime import UTC, datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock
 
 import httpx
+from go_stand_in import GoStandIn
 from harness_log_lines import HARNESS_LOG_LINES, assert_logged
 from nwdaf_context import context_client
+from polling import wait_until
 from test_publication import ADRF_ID, DIGEST, pending_publication
 
 from py_mtlf.clients.go import GoApi
@@ -36,41 +36,6 @@ from py_mtlf.core.monitor_store import (
 )
 from py_mtlf.wire.ml_model_monitor import MLModelMonitorRegistration
 from py_mtlf.wire.private import SelectedTarget
-
-SUBSCRIPTION_PATH = "/nnwdaf-mlmodelmonitor/v1/subscriptions"
-
-
-class GoStandIn(ThreadingHTTPServer):
-    """A local server answering Go's internal Model Monitor API for one subscription."""
-
-    def __init__(self) -> None:
-        super().__init__(("127.0.0.1", 0), _GoHandler)
-        self.url = f"http://127.0.0.1:{self.server_port}"
-
-
-class _GoHandler(BaseHTTPRequestHandler):
-    def do_POST(self) -> None:  # noqa: N802
-        body = self.rfile.read(int(self.headers["Content-Length"]))
-        self.send_response(201)
-        self.send_header("Location", f"http://127.0.0.1:8080{SUBSCRIPTION_PATH}/sub-1")
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_DELETE(self) -> None:  # noqa: N802
-        self.send_response(204)
-        self.end_headers()
-
-    def log_message(self, *_args) -> None:
-        pass
-
-
-def wait_until(condition, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not condition():
-        assert time.monotonic() < deadline, "condition not reached in time"
-        time.sleep(0.01)
 
 
 def test_monitor_route_lines_carry_the_ids_the_harness_extracts(settings, caplog):

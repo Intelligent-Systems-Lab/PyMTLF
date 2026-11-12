@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import httpx
 from nwdaf_context import context_client, go_api
+from polling import wait_until
 
 from py_mtlf.clients.model_monitor import ModelMonitorClient
 from py_mtlf.core.monitor_reconciler import (
@@ -83,8 +84,15 @@ def test_subscription_create_and_delete_follow_the_go_internal_api_example(
         state_lock,
     )
 
-    reconciler._create(registration.registration_id)
-    reconciler._delete(registration.registration_id)
+    subscription_id = "0d4e8b6a-3f2c-4a1e-8b7d-6c5e4f3a2b1c"
+    reconciler.open()
+    try:
+        wait_until(lambda: reconciler.owns(registration.registration_id, subscription_id))
+        registrations.delete(registration.registration_id)
+        reconciler.refresh()
+        wait_until(lambda: len(requests) == 2 and not subscriptions.snapshot())
+    finally:
+        reconciler.shutdown()
 
     create, delete = requests
     body = json.loads(create.content)
@@ -99,8 +107,7 @@ def test_subscription_create_and_delete_follow_the_go_internal_api_example(
     )
     assert (delete.method, str(delete.url)) == (
         "DELETE",
-        "http://127.0.0.1:8290/nnwdaf-mlmodelmonitor/v1/subscriptions/"
-        "0d4e8b6a-3f2c-4a1e-8b7d-6c5e4f3a2b1c",
+        f"http://127.0.0.1:8290/nnwdaf-mlmodelmonitor/v1/subscriptions/{subscription_id}",
     )
     assert delete.headers["X-NWDAF-Target-Api-Root"] == "http://127.0.0.1:8080"
     assert subscriptions.snapshot() == ()
@@ -110,7 +117,6 @@ def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
     settings,
 ):
     state_lock = threading.RLock()
-    projection = context_client()
     registrations = MonitorRegistrationStore(state_lock)
     subscriptions = MonitorSubscriptionProjectionStore(state_lock)
     old = registrations.create(
@@ -121,13 +127,15 @@ def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
             mLEventFilter={"areaOfInterest": {"tais": [{"plmnId": {"mcc": "001"}}]}},
         )
     )
+    created = []
+    deleted = []
 
-    def request(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "DELETE":
+            deleted.append(request.url.path.rsplit("/", 1)[-1])
             return httpx.Response(status_code=204)
-        registration = old if not reconciler.owns(old.registration_id, "monitor-old") else new
-        accepted = reconciler._subscription_for(registration)
-        suffix = "old" if registration is old else "new"
+        suffix = "old" if not created else "new"
+        created.append(json.loads(request.content)["modelIds"])
         return httpx.Response(
             status_code=201,
             headers={
@@ -136,26 +144,32 @@ def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
                     f"monitor-{suffix}"
                 )
             },
-            json=accepted.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            content=request.content,
         )
 
     reconciler = MonitorSubscriptionReconciler(
         settings.model_monitor,
-        projection,
+        context_client(),
         registrations,
         subscriptions,
         resolver(),
-        ModelMonitorClient(go_api(request), 30),
+        ModelMonitorClient(go_api(handler), 30),
         state_lock,
     )
-    reconciler._create(old.registration_id)
-    new = registrations.create(old.representation.model_copy(update={"model_id": 200}))
-    reconciler._create(new.registration_id)
 
-    assert reconciler._next_action() == ("delete", old.registration_id)
-    reconciler._delete(old.registration_id)
-    assert reconciler._next_action() is None
-    assert reconciler.owns(new.registration_id, "monitor-new")
+    reconciler.open()
+    try:
+        wait_until(lambda: reconciler.owns(old.registration_id, "monitor-old"))
+        new = registrations.create(old.representation.model_copy(update={"model_id": 200}))
+        reconciler.refresh()
+        wait_until(lambda: reconciler.owns(new.registration_id, "monitor-new"))
+        wait_until(lambda: not reconciler.owns(old.registration_id, "monitor-old"))
+    finally:
+        reconciler.shutdown()
+
+    assert created == [[100], [200]]
+    assert deleted == ["monitor-old"]
+    assert reconciler.snapshot() == {new.registration_id: "monitor-new"}
 
 
 def test_watchdog_expires_monitor_without_replaying_failed_cleanup(settings):
@@ -177,34 +191,38 @@ def test_watchdog_expires_monitor_without_replaying_failed_cleanup(settings):
             "watchdog_grace_seconds": 0,
         }
     )
-    responses = []
+    deletes = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            deletes.append(request)
+            return httpx.Response(status_code=503)
+        return httpx.Response(
+            status_code=201,
+            headers={
+                "Location": "http://nwdaf-a.example/nnwdaf-mlmodelmonitor/v1/subscriptions/monitor-a"
+            },
+            content=request.content,
+        )
+
     reconciler = MonitorSubscriptionReconciler(
         monitor_settings,
         context_client(),
         registrations,
         subscriptions,
         resolver(),
-        ModelMonitorClient(go_api(lambda _request: responses[-1]), 30),
+        ModelMonitorClient(go_api(handler), 30),
         state_lock,
         MonitorSubscriptionEvents(timed_out=timed_out),
     )
-    accepted = reconciler._subscription_for(registration)
-    responses.append(
-        httpx.Response(
-            status_code=201,
-            headers={
-                "Location": "http://nwdaf-a.example/nnwdaf-mlmodelmonitor/v1/subscriptions/monitor-a"
-            },
-            json=accepted.model_dump(by_alias=True, exclude_none=True, mode="json"),
-        )
-    )
-    reconciler._create(registration.registration_id)
-    reconciler._last_reports["monitor-a"] = 0.0
 
-    assert reconciler._next_action() == ("expire", registration.registration_id)
-    responses.append(httpx.Response(status_code=503))
-    reconciler._expire(registration.registration_id)
+    reconciler.open()
+    try:
+        wait_until(lambda: timed_out.called)
+    finally:
+        reconciler.shutdown()
 
+    assert len(deletes) == 1
     assert registrations.get(registration.registration_id) is None
     assert subscriptions.find_by_id("monitor-a") is None
     assert not reconciler.owns(registration.registration_id, "monitor-a")

@@ -70,33 +70,9 @@ max-public-methods = 20
 "src/**" = ["SLF001"]  # rule applies to tests/ only
 "tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
 "src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
-# covers workspace internals; rewritten against the public interface during the final cleanup (U6)
-"tests/test_fl_workspace.py" = [
-    "SLF001",  # 3 private-member accesses; U6
-]
-# reaches into app internals; rewritten during the final cleanup (U6)
-"tests/test_health_and_artifact_api.py" = [
-    "SLF001",  # 1 private-member accesses; U6
-]
-# reaches into app internals; rewritten during the final cleanup (U6)
-"tests/test_ml_model_monitor_api.py" = [
-    "SLF001",  # 1 private-member accesses; U6
-]
-# covers a closed-loop module outside the unification; rewritten during the final cleanup (U6)
-"tests/test_monitor_reconciler.py" = [
-    "SLF001",  # 18 private-member accesses; U6
-]
 # covers a closed-loop module outside the unification; rewritten during the final cleanup (U6)
 "tests/test_publication.py" = [
     "SLF001",  # 16 private-member accesses; U6
-]
-# reaches into app wiring internals; rewritten during the final cleanup (U6)
-"tests/test_runtime_modes.py" = [
-    "SLF001",  # 7 private-member accesses; U6
-]
-# covers the dataset builder; rewritten during the final cleanup (U6)
-"tests/test_training_data.py" = [
-    "SLF001",  # 1 private-member accesses; U6
 ]
 
 [tool.uv.sources]

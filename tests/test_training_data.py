@@ -1,7 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-import numpy as np
 import pytest
 
 from py_mtlf.config import FittingSettings
@@ -15,87 +14,64 @@ from py_mtlf.core.training_data import (
 from py_mtlf.wire.adrf import TimeWindow
 
 
-def snapshot(*, second_scope_observations: int = 400) -> DatasetSnapshot:
+def usage_measurement(scale: int, throughput: int, *, volume: int | None = None) -> dict:
+    """One userDataUsageMeasurements entry: volumes are 1..6 times scale, or all equal volume."""
+    names = ("totalVolume", "ulVolume", "dlVolume", "totalNbOfPackets", "ulNbOfPackets")
+    values = [(index + 1) * scale for index in range(6)]
+    if volume is not None:
+        values = [volume] * 6
+    return {
+        "volumeMeasurement": dict(zip((*names, "dlNbOfPackets"), values, strict=True)),
+        "throughputMeasurement": {
+            "ulThroughput": f"{throughput} Mbps",
+            "dlThroughput": f"{throughput + 1} Mbps",
+            "ulPacketThroughput": f"{throughput + 2} kpps",
+            "dlPacketThroughput": f"{throughput + 3} kpps",
+        },
+    }
+
+
+def notification_items(count: int, *, ramp: bool = False) -> list[dict]:
+    """One UPF notification item per second; with ramp, the first measurement's volumes
+    equal the item's index, so total_vol, ul_vol and dl_vol of observation i are i + 2, i + 4
+    and i + 6."""
     start = datetime(2026, 7, 25, tzinfo=UTC)
-    items = []
-    for index in range(400):
-        items.append(
-            {
-                "eventType": "USER_DATA_USAGE_MEASURES",
-                "ueIpv4Addr": "10.0.0.1",
-                "timeStamp": (start + timedelta(seconds=index)).isoformat(),
-                "userDataUsageMeasurements": [
-                    {
-                        "volumeMeasurement": {
-                            "totalVolume": 1,
-                            "ulVolume": 2,
-                            "dlVolume": 3,
-                            "totalNbOfPackets": 4,
-                            "ulNbOfPackets": 5,
-                            "dlNbOfPackets": 6,
-                        },
-                        "throughputMeasurement": {
-                            "ulThroughput": "1 Mbps",
-                            "dlThroughput": "2 Mbps",
-                            "ulPacketThroughput": "3 kpps",
-                            "dlPacketThroughput": "4 kpps",
-                        },
-                    },
-                    {
-                        "volumeMeasurement": {
-                            "totalVolume": 2,
-                            "ulVolume": 4,
-                            "dlVolume": 6,
-                            "totalNbOfPackets": 8,
-                            "ulNbOfPackets": 10,
-                            "dlNbOfPackets": 12,
-                        },
-                        "throughputMeasurement": {
-                            "ulThroughput": "3 Mbps",
-                            "dlThroughput": "4 Mbps",
-                            "ulPacketThroughput": "5 kpps",
-                            "dlPacketThroughput": "6 kpps",
-                        },
-                    },
-                ],
-            }
-        )
-    records = [
-        DatasetRecord(
-            identity="record-a",
-            scope_keys=("scope-a",),
-            source="adrf",
-            measurement_time=None,
-            record={
-                "dataSub": [{"smfDataSub": {"supi": "imsi-a"}}],
-                "dataNotif": {
-                    "upfEventNotifs": [
-                        {
-                            "correlationId": "corr-a",
-                            "notificationItems": items,
-                        }
-                    ]
-                },
-            },
-        ),
-        DatasetRecord(
-            identity="record-b",
-            scope_keys=("scope-b",),
-            source="adrf",
-            measurement_time=None,
-            record={
-                "dataSub": [{"smfDataSub": {"supi": "imsi-b"}}],
-                "dataNotif": {
-                    "upfEventNotifs": [
-                        {
-                            "correlationId": "corr-b",
-                            "notificationItems": items[:second_scope_observations],
-                        }
-                    ]
-                },
-            },
-        ),
+    return [
+        {
+            "eventType": "USER_DATA_USAGE_MEASURES",
+            "ueIpv4Addr": "10.0.0.1",
+            "timeStamp": (start + timedelta(seconds=index)).isoformat(),
+            "userDataUsageMeasurements": [
+                usage_measurement(1, 1, volume=index if ramp else None),
+                usage_measurement(2, 3),
+            ],
+        }
+        for index in range(count)
     ]
+
+
+def upf_record(identity: str, scope_key: str, items: list[dict]) -> DatasetRecord:
+    return DatasetRecord(
+        identity=identity,
+        scope_keys=(scope_key,),
+        source="adrf",
+        measurement_time=None,
+        record={
+            "dataSub": [{"smfDataSub": {"supi": f"imsi-{scope_key}"}}],
+            "dataNotif": {
+                "upfEventNotifs": [
+                    {"correlationId": f"corr-{scope_key}", "notificationItems": items}
+                ]
+            },
+        },
+    )
+
+
+def snapshot(
+    *, observations: int = 400, second_scope_observations: int = 400, ramp: bool = False
+) -> DatasetSnapshot:
+    start = datetime(2026, 7, 25, tzinfo=UTC)
+    items = notification_items(observations, ramp=ramp)
     return DatasetSnapshot(
         job_id="dataset-a",
         family_key="ue-communication-default",
@@ -106,7 +82,10 @@ def snapshot(*, second_scope_observations: int = 400) -> DatasetSnapshot:
             stopTime=start + timedelta(seconds=500),
         ),
         source="adrf",
-        records=tuple(records),
+        records=(
+            upf_record("record-a", "scope-a", items),
+            upf_record("record-b", "scope-b", items[:second_scope_observations]),
+        ),
     )
 
 
@@ -162,23 +141,13 @@ def test_non_triggering_scope_can_train_without_reference_validation():
 
 
 def test_window_first_split_keeps_validation_and_training_observations_disjoint():
-    observations = tuple(
-        np.full(len(FEATURE_ORDER), index, dtype=float) for index in range(62)
+    # 62 observations give 32 windows; 30 are purged, so one validation and one training
+    # window remain, 31 observations apart.
+    dataset = TrainingDatasetBuilder(FittingSettings()).build(
+        snapshot(observations=62, ramp=True), manifest()
     )
 
-    scope = TrainingDatasetBuilder(FittingSettings())._scope_dataset(
-        "scope-a",
-        observations,
-        seq_length=30,
-        out_seq_len=1,
-        output_indices=(1, 2),
-        purge=30,
-        observation_timestamps=tuple(
-            datetime(2026, 7, 25, tzinfo=UTC) + timedelta(seconds=index)
-            for index in range(len(observations))
-        ),
-    )
-
+    scope = dataset.scopes[0]
     assert scope.validation_sample_count == 1
     assert scope.training_sample_count == 1
     assert scope.validation_inputs is not None
@@ -186,11 +155,11 @@ def test_window_first_split_keeps_validation_and_training_observations_disjoint(
     assert scope.training_inputs is not None
     assert scope.training_targets is not None
     assert scope.training_observations is not None
-    assert scope.validation_inputs[0, :, 0].tolist() == list(range(30))
-    assert scope.validation_targets[0].tolist() == [30, 30]
-    assert scope.training_inputs[0, :, 0].tolist() == list(range(31, 61))
-    assert scope.training_targets[0].tolist() == [61, 61]
-    assert scope.training_observations[0, 0] == 31
+    assert scope.validation_inputs[0, :, 0].tolist() == [index + 2 for index in range(30)]
+    assert scope.validation_targets[0].tolist() == [30 + 4, 30 + 6]
+    assert scope.training_inputs[0, :, 0].tolist() == [index + 2 for index in range(31, 61)]
+    assert scope.training_targets[0].tolist() == [61 + 4, 61 + 6]
+    assert scope.training_observations[0, 0] == 31 + 2
 
 
 def test_builder_uses_only_observations_inside_requested_interval():
