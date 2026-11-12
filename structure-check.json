@@ -24,7 +24,7 @@
       "rule": "function-lines",
       "function": "NwdafMonitorResolver.resolve",
       "max": 92,
-      "reason": "92 lines now: monitor-scope resolution becomes MonitorScopePlanner; removed by U5"
+      "reason": "92 lines now: resolves the Model Monitor service of a consumer's NWDAF, a closed-loop module outside the unification; split during the final cleanup; removed by U6"
     },
     {
       "path": "src/py_mtlf/core/publication.py",

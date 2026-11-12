@@ -62,7 +62,7 @@ _.retryable  # unused variable
 # app.py: permanent, called from run.py, outside the scanned src/
 _.create_app  # unused function
 
-# config.py: settings field validated on load, never read in src/; dropped in U5 with the key
+# config.py: settings field validated on load, never read in src/; dropped in U5b with the key
 #  reduction
 _.binding_host  # unused variable
 _.probe_attempts  # unused variable
@@ -72,11 +72,11 @@ _.level  # unused variable
 _.cutover  # unused variable
 
 # config.py: server.cleanup, a settings section validated on load and never read in src/; dropped
-#  in U5 with the key reduction
+#  in U5b with the key reduction
 _.cleanup  # unused variable
 
 # config.py: server.cleanup.max_attempts and notification.max_attempts, validated on load and
-#  never read in src/; server.cleanup is dropped in U5 with the key reduction, and no slice
+#  never read in src/; server.cleanup is dropped in U5b with the key reduction, and no slice
 #  removes notification.max_attempts yet
 _.max_attempts  # unused variable
 

@@ -70,9 +70,9 @@ max-public-methods = 20
 "src/**" = ["SLF001"]  # rule applies to tests/ only
 "tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
 "src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
-# one loader for every settings key; the key reduction of the unification design section 2.6 shrinks it (U5)
+# one loader for every settings key; the key reduction of the unification design section 2.6 shrinks it (U5b)
 "src/py_mtlf/config.py" = [
-    "C901",  # too complex (load_settings); U5
+    "C901",  # too complex (load_settings); U5b
 ]
 # trainer moves to core/fl/trainer.py unchanged in behavior; split during the final cleanup (U6)
 "src/py_mtlf/core/federated_trainer.py" = [
