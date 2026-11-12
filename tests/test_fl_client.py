@@ -1947,56 +1947,43 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
     assert notifications[0]["message"]["notifCorreId"] == "prep-client-a"
 
 
-def test_callback_outbox_gives_up_when_max_response_time_has_passed(tmp_path):
-    datasets = Mock()
-    datasets.submit_external.return_value = "dataset-job-1"
-    requests = []
-
+def test_callback_outbox_gives_up_when_the_next_resend_would_pass_max_response_time(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
         return httpx.Response(502, request=request, headers={"X-NWDAF-Response-Source": "GO"})
 
     service = FLClientEngine(
         fl_settings(tmp_path),
-        client_settings().model_copy(update={"callback_deadline_margin_seconds": 1}),
-        NotificationSettings(
-            max_attempts=1, initial_backoff_seconds=0.05, max_backoff_seconds=0.05
+        FLClientSettings(
+            workload={"profile": "image_classification"},
+            training_data={
+                "collection_trigger": "local",
+                "dataset": "mnist",
+                "shard_path": str(tmp_path / "leaf.npz"),
+            },
+            model_interoperability_ids=("pymtlf-image-classification-mnist",),
+            callback_deadline_margin_seconds=1,
         ),
-        context_client(),
-        datasets,
+        # The first resend would wait 60 s, past the 2 s maxResTime, so the outcome does not
+        # depend on how long the test takes.
+        NotificationSettings(initial_backoff_seconds=60, max_backoff_seconds=60),
+        context_client(nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+        Mock(),
         Mock(),
         training=ModelTrainingClient(go_api(handler), 30),
+        round_model_distribution=Mock(),
     )
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-    }
     try:
-        subscription = preparation_payload()
+        subscription = protocol_leaf_preparation_payload()
         subscription["mLTrainRepInfo"] = {"maxResTime": 2}
         resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(subscription))
-        live = service._resources[resource.subscription_id]
-        notification = NwdafMLModelTrainNotif.model_validate(
-            {
-                "notifCorreId": "prep-client-a",
-                "mlCorreId": subscription["mlCorreId"],
-                "mLModelInfos": [
-                    {
-                        "event": "UE_COMMUNICATION",
-                        "mLFileAddr": {"mLModelUrl": "http://server.example/base.tar.gz"},
-                    }
-                ],
-            }
-        )
-        service._enqueue_delivery(live, notification, FLClientState.PREPARED)
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + 2
         while service.get(resource.subscription_id).state is not FLClientState.FAILED:
-            assert time.monotonic() < deadline, "callback outbox did not give up at maxResTime"
+            assert time.monotonic() < deadline, "callback outbox did not give up"
             time.sleep(0.01)
-        assert len(requests) > 1
-        assert live.last_error == "callback delivery gave up: callback returned 502"
-        assert live.callback_slot_owned is False
+        assert (
+            service.get(resource.subscription_id).last_error
+            == "callback delivery gave up: callback returned 502"
+        )
     finally:
         service.close()
 
