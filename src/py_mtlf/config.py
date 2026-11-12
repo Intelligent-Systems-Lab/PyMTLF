@@ -331,6 +331,8 @@ class OrchestrationSettings(FrozenSettings):
     def validate_mode_and_participant_source(self) -> "OrchestrationSettings":
         if self.mode == "hierarchical" and self.participant_source != "static":
             raise ValueError("hierarchical orchestration requires static participants")
+        if self.mode == "flat" and self.participant_source != "monitor_scopes":
+            raise ValueError("flat orchestration requires monitor_scopes participants")
         return self
 
 
@@ -437,17 +439,12 @@ class FederatedLearningSettings(FrozenSettings):
         if not degradation_enabled and not private_api_enabled:
             raise ValueError("autonomous orchestration requires at least one training trigger")
         if orchestration.mode == "flat":
-            if orchestration.participant_source == "monitor_scopes":
-                if self.topology is not None:
-                    raise ValueError("flat monitor_scopes must not configure topology")
-                if not degradation_enabled or private_api_enabled:
-                    raise ValueError(
-                        "flat monitor_scopes requires degradation and forbids private API"
-                    )
-            elif self.topology is None:
-                raise ValueError("flat static orchestration requires topology")
-            elif not private_api_enabled:
-                raise ValueError("flat static orchestration requires private API trigger")
+            if self.topology is not None:
+                raise ValueError("flat monitor_scopes must not configure topology")
+            if not degradation_enabled or private_api_enabled:
+                raise ValueError(
+                    "flat monitor_scopes requires degradation and forbids private API"
+                )
         else:
             if self.topology is None:
                 raise ValueError("hierarchical orchestration requires topology")

@@ -55,7 +55,7 @@ The FL roles are enabled by configuration:
 | `federated_learning.server` | FL Server engine, participant coordination, aggregation, publication, provision, and monitoring. |
 | `federated_learning.client` | FL Client engine, local preparation, training, validation, and upstream notifications. |
 | Both `server` and `client` | Intermediate-capable process: Client toward its parent and Server toward its direct children. |
-| `federated_learning.orchestration` | Top-level flat or hierarchical coordinator and optional manual training trigger. |
+| `federated_learning.orchestration` | Top-level coordinator: flat, triggered by accuracy degradation over monitor scopes, or hierarchical, triggered through the private API over a static topology. |
 
 Hierarchy roles are not fixed configuration modes. The Root sends a recursive
 `flTopology` instruction through Model Training subscriptions. An Intermediate

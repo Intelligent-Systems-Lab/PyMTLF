@@ -340,13 +340,6 @@
       "reason": "98 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
     },
     {
-      "path": "tests/test_fl_flat.py",
-      "rule": "function-lines",
-      "function": "test_static_manual_runs_server_publication_and_cleanup_without_cutover",
-      "max": 141,
-      "reason": "141 lines now: covers static flat coordination, which is deleted; removed by U1"
-    },
-    {
       "path": "tests/test_fl_hierarchy_discovery.py",
       "rule": "function-lines",
       "function": "test_list_discovery_uses_bounded_query_and_filters_profiles_deterministically",

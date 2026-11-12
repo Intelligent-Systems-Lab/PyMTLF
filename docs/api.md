@@ -130,8 +130,9 @@ carries it.
 
 ### Federated training trigger
 
-These routes exist only when a flat or hierarchical top-level coordinator is
-configured and `training_trigger.private_api.enabled` is true.
+These routes exist only when a hierarchical top-level coordinator is
+configured and `training_trigger.private_api.enabled` is true. Flat
+orchestration is triggered only by accuracy degradation.
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |

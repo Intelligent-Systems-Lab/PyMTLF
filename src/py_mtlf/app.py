@@ -37,7 +37,7 @@ from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
 from py_mtlf.core.fl_root import FLRootCoordinator
 from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
 from py_mtlf.core.fl_server import FLClientResolver, FLServerEngine
-from py_mtlf.core.fl_topology import StaticFlatTopologyPlanner, StaticTopologyPlanner
+from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.core.fl_workspace import FLWorkspace
 from py_mtlf.core.model_records import (
     CompletedRevision,
@@ -298,18 +298,11 @@ def create_app(
             )
             fl_coordinator = fl_root
         else:
-            flat_planner = (
-                StaticFlatTopologyPlanner.load(topology_settings.config_file)
-                if topology_settings is not None
-                else None
-            )
             fl_coordinator = FlatFLCoordinator(
                 orchestration=orchestration_settings,
                 server=fl_server,
                 policy=accuracy_policy,
                 catalog=seed_catalog,
-                nwdaf_context=nwdaf_context,
-                planner=flat_planner,
                 terminal_status_ttl_seconds=(
                     settings.federated_learning.lifecycle.terminal_status_ttl_seconds
                 ),

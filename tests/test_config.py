@@ -436,6 +436,12 @@ def test_flat_monitor_owner_requires_explicit_orchestration_and_degradation_trig
             },
             "training_trigger": {"degradation": {"enabled": True}},
         },
+        {
+            "server": {},
+            "orchestration": {"mode": "flat", "participant_source": "static"},
+            "topology": {"strategy": "static", "config_file": "/topology/flat.yaml"},
+            "training_trigger": {"private_api": {"enabled": True}},
+        },
     ],
 )
 def test_invalid_autonomous_owner_combinations_fail_fast(payload):

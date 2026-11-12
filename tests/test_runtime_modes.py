@@ -69,23 +69,6 @@ def with_hierarchy(settings, workspace: Path, topology_path: Path, *, private_ap
     return settings.__class__.model_validate(payload)
 
 
-def with_static_flat(settings, workspace: Path, topology_path: Path):
-    payload = with_engines(settings, workspace, server=True).model_dump(mode="python")
-    payload["federated_learning"]["orchestration"] = {
-        "mode": "flat",
-        "participant_source": "static",
-    }
-    payload["federated_learning"]["topology"] = {
-        "strategy": "static",
-        "config_file": topology_path,
-    }
-    payload["federated_learning"]["training_trigger"] = {
-        "degradation": {"enabled": False},
-        "private_api": {"enabled": True},
-    }
-    return settings.__class__.model_validate(payload)
-
-
 def write_topology(path: Path) -> None:
     path.write_text(
         """
@@ -114,27 +97,6 @@ branch_groups:
       - nf_instance_id: 00000000-0000-4000-8000-000000000101
         priority: 100
         report_after: {count: 1, unit: epoch}
-""".strip()
-        + "\n",
-        encoding="utf-8",
-    )
-
-
-def write_flat_topology(path: Path) -> None:
-    path.write_text(
-        """
-version: 1
-clients:
-  - nf_instance_id: 00000000-0000-4000-8000-000000000101
-    scope:
-      tracking_areas:
-        - plmn_id: {mcc: "466", mnc: "92"}
-          tac: "001101"
-  - nf_instance_id: 00000000-0000-4000-8000-000000000102
-    scope:
-      tracking_areas:
-        - plmn_id: {mcc: "466", mnc: "92"}
-          tac: "001102"
 """.strip()
         + "\n",
         encoding="utf-8",
@@ -329,41 +291,6 @@ def test_generic_training_api_is_mounted_only_when_enabled(settings, tmp_path):
             response.headers["content-type"].startswith("application/problem+json")
             for response in override_responses
         )
-
-
-def test_static_flat_constructs_the_only_top_level_owner_and_generic_route(settings, tmp_path):
-    topology_path = tmp_path / "flat-topology.yaml"
-    write_flat_topology(topology_path)
-    app = create_app(
-        with_static_flat(settings, tmp_path / "static-flat", topology_path),
-        nwdaf_context_client=context_client(),
-    )
-
-    with TestClient(app), TestClient(create_external_app(app)) as client:
-        assert type(app.state.fl_coordinator).__name__ == "FlatFLCoordinator"
-        assert app.state.fl_root is None
-        assert app.state.fl_branch is None
-        assert "/internal/v1/federated-learning/training-requests" not in app.openapi()["paths"]
-        paths = client.app.openapi()["paths"]
-        assert "/internal/v1/federated-learning/training-requests" in paths
-        assert "/internal/v1/hierarchical-fl/training-requests" not in paths
-        assert (
-            client.post(
-                "/internal/v1/hierarchical-fl/training-requests",
-                json={},
-            ).status_code
-            == 404
-        )
-        app.state.fl_coordinator.close()
-        unavailable = client.post(
-            "/internal/v1/federated-learning/training-requests",
-            json={
-                "requestId": "00000000-0000-4000-8000-000000000701",
-                "modelFamilyId": "ue-communication-default",
-            },
-        )
-        assert unavailable.status_code == 503
-        assert unavailable.headers["content-type"].startswith("application/problem+json")
 
 
 def test_hierarchy_app_construction_rejects_invalid_topology(settings, tmp_path):

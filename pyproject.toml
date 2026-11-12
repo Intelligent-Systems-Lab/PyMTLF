@@ -184,11 +184,6 @@ max-public-methods = 20
     "PLR0915",  # too many statements (test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete); U3
     "SLF001",  # 109 private-member accesses; U3
 ]
-# covers static flat coordination, which is deleted (U1)
-"tests/test_fl_flat.py" = [
-    "PLR0915",  # too many statements (test_static_manual_runs_server_publication_and_cleanup_without_cutover); U1
-    "SLF001",  # 8 private-member accesses; U1
-]
 # covers hierarchy artifacts that move into core/fl/artifacts.py (U4)
 "tests/test_fl_hierarchy_artifacts.py" = [
     "SLF001",  # 6 private-member accesses; U4

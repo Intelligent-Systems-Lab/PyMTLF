@@ -29,8 +29,6 @@ from py_mtlf.core.fl_orchestration import (
     FlatExecutionRequest,
     FlatParticipantScope,
     MonitorParticipantSelection,
-    StaticParticipantSelection,
-    TriggerSource,
 )
 from py_mtlf.core.fl_server import (
     FLClientCandidate,
@@ -135,7 +133,6 @@ def flat_execution(
 ) -> FlatExecutionRequest:
     return FlatExecutionRequest(
         model_family_id=family_key,
-        trigger_source=TriggerSource.DEGRADATION,
         participant_selection=MonitorParticipantSelection(
             participants=tuple(
                 FlatParticipantScope.from_monitor_scope(item) for item in scopes
@@ -1160,6 +1157,7 @@ def test_flat_executor_admission_failure_is_bounded_and_discards_process(tmp_pat
         orchestrator.close()
 
 
+@pytest.mark.harness_logs("process_started", "preparation_complete", "round_aggregated")
 def test_flat_server_publishes_round_input_with_server_owned_epochs(tmp_path):
     owner_id = "11111111-1111-4111-8111-111111111111"
     second_owner_id = "22222222-2222-4222-8222-222222222222"
@@ -1394,11 +1392,9 @@ def test_final_validation_rejects_owned_candidate_url_mismatch_without_download(
 
 
 @pytest.mark.parametrize(
-    ("trigger_source", "triggering_scope_key", "candidate_error", "expected_reasons"),
+    ("triggering_scope_key", "candidate_error", "expected_reasons"),
     [
-        (TriggerSource.PRIVATE_API, None, 5, ()),
         (
-            TriggerSource.DEGRADATION,
             "scope-a",
             10,
             ("triggering_scope_not_improved", "aggregate_not_improved"),
@@ -1408,7 +1404,6 @@ def test_final_validation_rejects_owned_candidate_url_mismatch_without_download(
 @pytest.mark.harness_logs("final_validation_evaluated")
 def test_final_validation_uses_owned_candidate_and_applies_trigger_semantics(
     tmp_path,
-    trigger_source,
     triggering_scope_key,
     candidate_error,
     expected_reasons,
@@ -1475,18 +1470,13 @@ def test_final_validation_uses_owned_candidate_and_applies_trigger_semantics(
         intent=None,
         execution=FlatExecutionRequest(
             model_family_id="ue-communication-default",
-            trigger_source=trigger_source,
-            participant_selection=StaticParticipantSelection(
+            participant_selection=MonitorParticipantSelection(
                 participants=(
                     FlatParticipantScope.from_monitor_scope(participant.scope),
                 ),
-                topology_version=1,
             ),
-            required_cutover_scope_keys=(
-                (triggering_scope_key,) if triggering_scope_key is not None else ()
-            ),
+            required_cutover_scope_keys=(triggering_scope_key,),
             triggering_scope_key=triggering_scope_key,
-            request_id="00000000-0000-4000-8000-000000000701",
         ),
         participants=[participant],
         candidate_url=candidate_artifact.url,

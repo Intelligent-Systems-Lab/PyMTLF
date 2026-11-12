@@ -38,7 +38,6 @@ from py_mtlf.core.fl_orchestration import (
     FlatExecutionRequest,
     FlatParticipantScope,
     MonitorParticipantSelection,
-    TriggerSource,
 )
 from py_mtlf.core.fl_workspace import (
     FLWorkspace,
@@ -2486,7 +2485,6 @@ def _flat_execution(process: FLProcess) -> FlatExecutionRequest:
         raise RuntimeError("flat FL process requires an explicit execution request")
     return FlatExecutionRequest(
         model_family_id=process.intent.family_key,
-        trigger_source=TriggerSource.DEGRADATION,
         participant_selection=MonitorParticipantSelection(
             participants=tuple(
                 FlatParticipantScope.from_monitor_scope(scope)

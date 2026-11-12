@@ -1,21 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Protocol
 
 from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.seed_catalog import FamilyKey
-
-
-class TriggerSource(StrEnum):
-    DEGRADATION = "degradation"
-    PRIVATE_API = "private_api"
-
-
-class ParticipantSource(StrEnum):
-    MONITOR_SCOPES = "monitor_scopes"
-    STATIC = "static"
 
 
 @dataclass(frozen=True)
@@ -42,27 +31,14 @@ class FlatParticipantScope:
 @dataclass(frozen=True)
 class MonitorParticipantSelection:
     participants: tuple[FlatParticipantScope, ...]
-    source: ParticipantSource = ParticipantSource.MONITOR_SCOPES
-
-
-@dataclass(frozen=True)
-class StaticParticipantSelection:
-    participants: tuple[FlatParticipantScope, ...]
-    topology_version: int
-    source: ParticipantSource = ParticipantSource.STATIC
-
-
-FlatParticipantSelection = MonitorParticipantSelection | StaticParticipantSelection
 
 
 @dataclass(frozen=True)
 class FlatExecutionRequest:
     model_family_id: FamilyKey
-    trigger_source: TriggerSource
-    participant_selection: FlatParticipantSelection
+    participant_selection: MonitorParticipantSelection
     required_cutover_scope_keys: tuple[str, ...]
     triggering_scope_key: str | None
-    request_id: str | None = None
 
 
 class TopLevelCoordinatorError(RuntimeError):
