@@ -588,6 +588,7 @@ class AdrfSettings(FrozenSettings):
 
 
 class DatasetSettings(FrozenSettings):
+    retrieval_window_seconds: int = Field(default=1800, gt=0)
     watchdog_timeout_seconds: int = Field(default=120, gt=0)
     fetch_timeout_seconds: float = Field(default=120, gt=0, le=600)
     max_redirects: int = Field(default=3, ge=0, le=10)

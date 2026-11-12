@@ -67,6 +67,7 @@ _.create_app  # unused function
 _.binding_host  # unused variable
 _.probe_attempts  # unused variable
 _.retry_backoff_seconds  # unused variable
+_.retrieval_window_seconds  # unused variable
 _.level  # unused variable
 _.cutover  # unused variable
 
