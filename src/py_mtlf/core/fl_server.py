@@ -78,10 +78,10 @@ class FLServerEngine:
         procedure: FLProcedure,
         model: CatalogModel,
         candidate: ArtifactMetadata,
-        progress: Callable[[FLProcedureState], None],
+        progress: Callable[[FLProcedureState, int | None], None],
     ) -> Conclusion:
         """Validate the candidate on the Clients' frozen data, then reject or publish it."""
-        progress(FLProcedureState.FINAL_VALIDATION)
+        progress(FLProcedureState.FINAL_VALIDATION, None)
         verdict = self._validate(request, procedure, model.artifact, candidate)
         if (
             self._server_settings.final_validation.enforce_performance_gate
@@ -96,8 +96,10 @@ class FLServerEngine:
         elif self._publication is None:
             state, published = FLProcedureState.CANDIDATE_READY, None
         else:
-            progress(FLProcedureState.PUBLISHING)
-            state, published = self._publish(request, procedure, model, candidate, verdict)
+            progress(FLProcedureState.PUBLISHING, None)
+            state, published = self._publish(
+                request, procedure, model, candidate, verdict, progress
+            )
         logger.info(
             "Federated final validation complete process_id=%s state=%s artifact=%s",
             procedure.ml_correlation_id,
@@ -234,6 +236,7 @@ class FLServerEngine:
         model: CatalogModel,
         candidate: ArtifactMetadata,
         verdict: GateVerdict,
+        progress: Callable[[FLProcedureState, int | None], None],
     ) -> tuple[FLProcedureState, int]:
         """Publish the candidate and begin the cutover generation (B-S10)."""
         published = self._publication.publish(
@@ -252,6 +255,8 @@ class FLServerEngine:
                 gate_rejection_reasons=verdict.rejection_reasons,
             )
         )
+        # Consumers can adopt the model once they are told about it, below.
+        progress(FLProcedureState.PUBLISHING, published.model_id)
         self._policy.begin_generation(
             request.model_family_id,
             self._catalog.version_key_for_id(model.model_id),

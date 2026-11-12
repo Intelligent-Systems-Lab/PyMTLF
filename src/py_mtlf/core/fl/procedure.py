@@ -99,6 +99,7 @@ def select_round(
 
 
 _TIMEOUT = CandidateStatusCause.RESPONSE_TIMEOUT.value
+CLOSED_REASON = "FL procedure is closed"
 
 
 class FeatureNotSupportedError(RuntimeError):
@@ -239,7 +240,7 @@ class FLProcedure:
             participant.resource_location,
         )
         with self._condition:
-            cancelled = self._cancelled
+            cancelled = self._cancelled or (CLOSED_REASON if self._closed else "")
         if cancelled:
             self._delete(participant)
             participant.resource_location = ""
@@ -547,8 +548,8 @@ class FLProcedure:
         while True:
             grant: tuple[Participant, Slot, int] | None = None
             with self._condition:
-                if self._cancelled:
-                    raise RuntimeError(self._cancelled)
+                if self._cancelled or self._closed:
+                    raise RuntimeError(self._cancelled or CLOSED_REASON)
                 open_slots = [(p, s) for p, s in slots if not s.done]
                 if not open_slots:
                     return
@@ -687,7 +688,7 @@ class FLProcedure:
         if self._cancelled:
             raise RuntimeError(self._cancelled)
         if self._closed:
-            raise RuntimeError("FL procedure is closed")
+            raise RuntimeError(CLOSED_REASON)
 
     def _delete(self, participant: Participant) -> str:
         return self._env.operations.delete(self.ml_correlation_id, participant)

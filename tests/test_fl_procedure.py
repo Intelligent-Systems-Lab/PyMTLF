@@ -301,3 +301,36 @@ def test_a_cancelled_procedure_wakes_its_waiter(world):
 
     assert results == ["parent cancelled"]
     assert [client.deleted for client in world.clients.values()] == [1, 1]
+
+
+def test_closing_a_procedure_wakes_a_participant_still_preparing(world):
+    procedure = world.start()
+    procedure.add_participants(
+        [
+            ParticipantTarget(
+                CLIENT_A,
+                SelectedTarget(
+                    nfInstanceId=CLIENT_A,
+                    nfServiceInstanceId="svc",
+                    serviceName="nnwdaf-mlmodeltraining",
+                    apiRoot=ROOT[CLIENT_A],
+                ),
+            )
+        ]
+    )
+    results = []
+
+    def wait_for_preparation():
+        try:
+            procedure.collect_preparation()
+        except RuntimeError as error:
+            results.append(str(error))
+
+    waiter = threading.Thread(target=wait_for_preparation)
+    waiter.start()
+    # The Client never reports its preparation; closing the procedure ends the wait.
+    procedure.close()
+    waiter.join(10)
+
+    assert results == ["FL procedure is closed"]
+    assert world.clients[CLIENT_A].deleted == 1

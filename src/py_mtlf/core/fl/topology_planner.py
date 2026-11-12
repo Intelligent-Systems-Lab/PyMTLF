@@ -10,7 +10,6 @@ A direct Leaf that fails is dropped and never repaired.
 from __future__ import annotations
 
 import logging
-import random
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -112,13 +111,11 @@ class TopologyPlanner:
         resolver: NodeResolver,
         nwdaf_context: NwdafContextClient,
         recorder: ExperimentRecorder | None,
-        random_source: random.Random | None = None,
     ) -> None:
         self._file = topology
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._recorder = recorder
-        self._random = random_source or random.Random()
         self._condition = threading.Condition(threading.RLock())
         self._executor = ThreadPoolExecutor(
             max_workers=REPLACEMENT_WORKERS, thread_name_prefix="fl-repair"
@@ -164,7 +161,7 @@ class TopologyPlanner:
                 role=LocalExecutionRole.INTERMEDIATE,
                 defaults=LocalContractDefaults(),
             )
-            group = _Group(assignment, CandidatePool(contract, random_source=self._random))
+            group = _Group(assignment, CandidatePool(contract))
             attempt = self._next_branch(group)
             if attempt is None:
                 raise PreparationError("Branch candidate pool is exhausted")

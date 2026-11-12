@@ -291,3 +291,52 @@ def test_a_scope_whose_owner_the_nrf_does_not_list_ends_as_discovery_failed(flat
 
     assert status.failure_cause == "DISCOVERY_FAILED"
     assert flat.rig.world.clients[CLIENT_A].creates == []
+
+
+def test_a_cutover_completed_while_the_clients_are_deleted_still_completes_the_request(
+    flat, caplog
+):
+    caplog.set_level(logging.INFO)
+    flat.publication.mark_scope_adopted.return_value = True
+    adopted = []
+
+    def adopt_before_the_request_returns() -> None:
+        # The last scope adopts the published model while the coordinator is still closing
+        # the procedure, before the request has been marked as waiting for its cutover.
+        if not adopted:
+            adopted.append(flat.coordinator.cutover_adopted(FAMILY, 2, "scope-a"))
+
+    flat.rig.world.clients[CLIENT_A].on_delete = adopt_before_the_request_returns
+
+    request_id = flat.trigger()
+    flat.policy.take_intents.return_value = ()
+    wait_until(lambda: "Federated process finished" in caplog.text)
+
+    assert adopted == [True]
+    assert flat.coordinator.get(request_id).state is FLProcedureState.COMPLETE
+    flat.policy.complete_retrain.assert_called_once_with(FAMILY)
+    # Nothing is left active, so the next degradation intent is taken, not discarded.
+    flat.coordinator.accept_policy_intents()
+    flat.policy.discard_intents.assert_not_called()
+
+
+def test_a_client_failing_the_last_round_ends_the_process_before_validation(flat):
+    client = flat.rig.world.clients[CLIENT_B]
+
+    def fail_the_last_round(patch: dict) -> None:
+        client.patch_status = 503 if patch["roundInd"] == 1 else 204
+
+    client.on_patch = fail_the_last_round
+
+    status = flat.run()
+
+    assert status.state is FLProcedureState.FAILED
+    assert status.completed_rounds == 1
+    flat.publication.publish.assert_not_called()
+    for nf_id in ROOT:
+        assert [patch.get("mLAccChkFlg") for patch in flat.rig.world.patches(nf_id)] == [
+            None,
+            None,
+        ]
+    assert len(flat.rig.world.adrf_requests("POST")) == 2
+    assert [client.deleted for client in flat.rig.world.clients.values()] == [1, 1]

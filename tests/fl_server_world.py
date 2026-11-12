@@ -101,9 +101,14 @@ class FakeClient:
         self.delay_before_result = 0
         # Called with each PATCH body before the Client answers it.
         self.on_patch = None
+        # Called before the Client answers a Create or a DELETE.
+        self.on_create = None
+        self.on_delete = None
 
     def create(self, body: dict) -> dict:
         self.creates.append(body)
+        if self.on_create is not None:
+            self.on_create()
         if self.notify_during_create:
             self.notify(self.world.preparation_result(self.nf_id, body))
         if self.auto_prepare:
@@ -412,6 +417,8 @@ class World:
         if request.method == "PATCH":
             return httpx.Response(client.patch(body), request=request)
         client.deleted += 1
+        if client.on_delete is not None:
+            client.on_delete()
         return httpx.Response(204, request=request)
 
     def node_search(self, request: httpx.Request) -> dict:

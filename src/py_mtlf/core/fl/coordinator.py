@@ -165,7 +165,8 @@ class Conclusion:
 class ClosedLoopHooks:
     """B's closed loop around the rounds: the retrain policy and what follows the last round.
 
-    conclude validates the candidate and publishes it (reporting its progress states);
+    conclude validates the candidate and publishes it, reporting its progress states and the
+    id of the published model as soon as it exists (a consumer may adopt it from then on);
     mark_scope_adopted tells whether a consumer scope's adoption completed the cutover.
     """
 
@@ -176,7 +177,7 @@ class ClosedLoopHooks:
             FLProcedure,
             CatalogModel,
             ArtifactMetadata,
-            Callable[[FLProcedureState], None],
+            Callable[[FLProcedureState, int | None], None],
         ],
         Conclusion,
     ]
@@ -208,6 +209,7 @@ class _Record:
     published_model_id: int | None = None
     workspace_plan: str | None = None
     workspace_retained: bool = False
+    retrain_released: bool = False
     terminal_deadline: float | None = None
     procedure: FLProcedure | None = None
     planner: ParticipantPlanner | None = None
@@ -223,7 +225,6 @@ class FLCoordinator:
         parts: CoordinatorParts,
         closed_loop: ClosedLoopHooks | None,
         terminal_status_ttl_seconds: int,
-        clock=time.monotonic,
     ) -> None:
         if terminal_status_ttl_seconds <= 0:
             raise ValueError("terminal_status_ttl_seconds must be positive")
@@ -232,7 +233,6 @@ class FLCoordinator:
         self._parts = parts
         self._closed_loop = closed_loop
         self._terminal_status_ttl_seconds = terminal_status_ttl_seconds
-        self._clock = clock
         self._random = random.Random()
         self._loader = TrustedBundleLoader()
         self._condition = threading.Condition(threading.RLock())
@@ -555,7 +555,7 @@ class FLCoordinator:
                 procedure,
                 model,
                 artifact_metadata(last),
-                lambda state: self._set_state(record, state),
+                lambda state, published: self._progress(record, state, published),
             )
         if self._parts.recorder is not None:
             self._parts.recorder.save_final_model(
@@ -571,7 +571,13 @@ class FLCoordinator:
         with self._condition:
             record.published_model_id = conclusion.published_model_id
             record.workspace_retained = record.workspace_plan is not None
-            self._enter_state_locked(record, conclusion.state)
+            # The last consumer scope may have adopted the model while the Clients were deleted.
+            if record.state is not FLProcedureState.COMPLETE:
+                self._enter_state_locked(record, conclusion.state)
+            state = record.state
+        logger.info(
+            "Federated process finished process_id=%s state=%s", record.ml_correlation_id, state
+        )
 
     def _fail(self, record: _Record, error: Exception) -> None:
         cause = self._failure_cause(record, error)
@@ -607,9 +613,8 @@ class FLCoordinator:
             planner.close()
         if record.state is FLProcedureState.FAILED:
             self._release_workspace(record)
-        loop = self._closed_loop
-        if loop is not None and record.state is not FLProcedureState.CUTOVER_PENDING:
-            loop.policy.complete_retrain(record.request.model_family_id)
+        if record.state is not FLProcedureState.CUTOVER_PENDING:
+            self._release_retrain(record.request.model_family_id, record)
 
     def cutover_adopted(self, family_key: FamilyKey, model_id: int, scope_key: str) -> bool:
         """A consumer scope adopted the published model; the last one completes the request."""
@@ -628,17 +633,35 @@ class FLCoordinator:
             )
             if record is not None:
                 self._enter_state_locked(record, FLProcedureState.COMPLETE)
-        loop.policy.complete_retrain(family_key)
+        self._release_retrain(family_key, record)
         logger.info("Federated model cutover complete model_id=%s family=%s", model_id, family_key)
         return True
 
     # State
 
     def _set_state(self, record: _Record, state: FLProcedureState) -> None:
+        self._progress(record, state, None)
+
+    def _progress(
+        self, record: _Record, state: FLProcedureState, published_model_id: int | None
+    ) -> None:
         with self._condition:
             self._check_open()
             record.state = state
+            if published_model_id is not None:
+                record.published_model_id = published_model_id
             self._condition.notify_all()
+
+    def _release_retrain(self, family_key: FamilyKey, record: _Record | None) -> None:
+        """Give the family's retrain back to the policy, once per request."""
+        loop = self._closed_loop
+        with self._condition:
+            if record is not None:
+                if record.retrain_released:
+                    return
+                record.retrain_released = True
+        if loop is not None:
+            loop.policy.complete_retrain(family_key)
 
     def _set_round_state(
         self, record: _Record, state: FLProcedureState, round_indicator: int
@@ -658,7 +681,7 @@ class FLCoordinator:
     def _enter_state_locked(self, record: _Record, state: FLProcedureState) -> None:
         record.state = state
         if state in _TERMINAL:
-            record.terminal_deadline = self._clock() + self._terminal_status_ttl_seconds
+            record.terminal_deadline = time.monotonic() + self._terminal_status_ttl_seconds
             if self._active_request_id == record.request.request_id:
                 self._active_request_id = None
         self._condition.notify_all()
@@ -668,7 +691,7 @@ class FLCoordinator:
             raise CoordinatorUnavailableError("FL coordinator is closing")
 
     def _prune_locked(self) -> None:
-        now = self._clock()
+        now = time.monotonic()
         expired = [
             record
             for record in self._records.values()
