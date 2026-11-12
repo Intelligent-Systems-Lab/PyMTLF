@@ -133,7 +133,6 @@ class BranchPreparationDispatcher(Protocol):
         upper_input_artifact: ArtifactMetadata,
         upper_model: MLEventNotification,
         upper_client_subscription_id: str,
-        upper_resource_revision: int,
         upper_training_scope: TrainingScopeDescriptor,
         callback_margin_seconds: int,
     ) -> BranchArtifactView: ...
@@ -147,7 +146,6 @@ class FLClientResource:
     scope: TrainingScopeDescriptor
     dataset_snapshot: DatasetSnapshot | None = None
     last_error: str = ""
-    revision: int = 1
     work_slot_owned: bool = True
     prepared_training_sample_count: int = 0
     preparation_base_artifact: ArtifactMetadata | None = None
@@ -372,22 +370,23 @@ class FLClientEngine:
             if not self._outbox_capacity.acquire(blocking=False):
                 self._capacity.release()
                 raise FLClientCapacityError("FL client callback outbox is full")
-            previous = copy.deepcopy(resource)
+            # A new resource object makes background work of the old one stale.
+            updated = copy.copy(resource)
+            updated.representation = persistent.model_copy(deep=True)
+            updated.scope = scope
+            updated.state = FLClientState.PROVISIONAL
+            updated.callback_slot_owned = True
+            updated.work_slot_owned = True
+            updated.hierarchical_feature_negotiated = includes_feature(
+                persistent.supported_features or "",
+                HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
+            )
+            self._resources[subscription_id] = updated
             try:
-                resource.representation = persistent.model_copy(deep=True)
-                resource.scope = scope
-                resource.revision += 1
-                resource.state = FLClientState.PROVISIONAL
-                resource.callback_slot_owned = True
-                resource.work_slot_owned = True
-                resource.hierarchical_feature_negotiated = includes_feature(
-                    persistent.supported_features or "",
-                    HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
-                )
-                self._start_resource_operation(resource)
-                return copy.deepcopy(resource)
+                self._start_resource_operation(updated)
+                return copy.deepcopy(updated)
             except Exception:
-                self._resources[subscription_id] = previous
+                self._resources[subscription_id] = resource
                 self._capacity.release()
                 self._outbox_capacity.release()
                 raise
@@ -481,7 +480,8 @@ class FLClientEngine:
             reservation_id = resource.experiment_reservation_id
             self._deleting.add(subscription_id)
             if hierarchy_bound:
-                resource.revision += 1
+                resource = copy.copy(resource)
+                self._resources[subscription_id] = resource
                 self._cancel_delay(subscription_id)
                 release_callback_slot = resource.callback_slot_owned and not any(
                     key[0] == subscription_id for key in self._outbox_keys
@@ -638,7 +638,7 @@ class FLClientEngine:
         if value.ml_model_infos and value.round_indicator is not None:
             resource.state = FLClientState.ROUND_RUNNING
             self._schedule_delay(resource)
-            self._submit(self._run_round, resource.subscription_id, resource.revision)
+            self._submit(self._run_round, resource.subscription_id, resource)
             return
         resource.state = FLClientState.READY
         resource.callback_slot_owned = False
@@ -673,7 +673,7 @@ class FLClientEngine:
             raise RequirementsError(violations)
         resource.state = FLClientState.VALIDATION_RUNNING
         self._schedule_delay(resource)
-        self._submit(self._run_validation, resource.subscription_id, resource.revision)
+        self._submit(self._run_validation, resource.subscription_id, resource)
 
     def _start_preparation(self, resource: FLClientResource) -> None:
         value = resource.representation
@@ -700,7 +700,7 @@ class FLClientEngine:
         self._submit(
             self._run_preparation,
             resource.subscription_id,
-            resource.revision,
+            resource,
             intent,
             window,
         )
@@ -708,20 +708,20 @@ class FLClientEngine:
     def _run_preparation(
         self,
         subscription_id: str,
-        revision: int,
+        token: FLClientResource,
         intent: RetrainIntent,
         window: AdrfTimeWindow,
     ) -> None:
         try:
             with self._lock:
                 resource = self._required(subscription_id)
-                if resource.revision != revision:
-                    self._release_work_slot(subscription_id, revision)
+                if resource is not token:
+                    self._release_work_slot(subscription_id, token)
                     return
                 value = resource.representation.model_copy(deep=True)
                 candidate_contract = resource.candidate_contract
             if candidate_contract:
-                self._run_protocol_preparation(subscription_id, revision, value)
+                self._run_protocol_preparation(subscription_id, token, value)
                 return
             model_info = value.ml_model_infos[0]
             if model_info.model_file_address is None:
@@ -737,15 +737,15 @@ class FLClientEngine:
             self._validate_workload_bundle(base, event.ml_event, event.model_interoperability)
             with self._lock:
                 current = self._resources.get(subscription_id)
-                if current is None or current.revision != revision:
-                    self._release_work_slot(subscription_id, revision)
+                if current is None or current is not token:
+                    self._release_work_slot(subscription_id, token)
                     return
                 current.preparation_base_artifact = artifact
             if isinstance(self._client_settings.training_data, LocalImageTrainingDataSettings):
                 with self._lock:
                     current = self._resources.get(subscription_id)
-                    if current is None or current.revision != revision:
-                        self._release_work_slot(subscription_id, revision)
+                    if current is None or current is not token:
+                        self._release_work_slot(subscription_id, token)
                         return
                     current.state = FLClientState.PREPARATION_RESULT_PENDING
                     self._cancel_delay(subscription_id)
@@ -757,7 +757,7 @@ class FLClientEngine:
                         ],
                     )
                 self._enqueue_delivery(current, notification, FLClientState.PREPARED)
-                self._release_work_slot(subscription_id, revision)
+                self._release_work_slot(subscription_id, token)
                 return
             if self._client_settings.training_data is None:
                 raise RuntimeError("image classification local training data is not configured")
@@ -766,7 +766,7 @@ class FLClientEngine:
                 window,
                 lambda job: self._preparation_complete(
                     subscription_id,
-                    revision,
+                    token,
                     job,
                     base.manifest,
                 ),
@@ -778,8 +778,8 @@ class FLClientEngine:
             )
             with self._lock:
                 resource = self._resources.get(subscription_id)
-                if resource is None or resource.revision != revision:
-                    self._release_work_slot(subscription_id, revision)
+                if resource is None or resource is not token:
+                    self._release_work_slot(subscription_id, token)
                     return
                 resource.state = FLClientState.FAILED
                 resource.last_error = str(error)
@@ -789,12 +789,12 @@ class FLClientEngine:
                 _termination(resource),
                 FLClientState.FAILED,
             )
-            self._release_work_slot(subscription_id, revision)
+            self._release_work_slot(subscription_id, token)
 
     def _run_protocol_preparation(
         self,
         subscription_id: str,
-        revision: int,
+        token: FLClientResource,
         value: NwdafMLModelTrainSubsc,
     ) -> None:
         violations = []
@@ -893,7 +893,7 @@ class FLClientEngine:
             report = FlTopologyReport.model_validate(report_values)
         with self._lock:
             current = self._resources.get(subscription_id)
-            if current is None or current.revision != revision:
+            if current is None or current is not token:
                 return
             current.protocol_image_dataset = contract.name
             if intermediate_role:
@@ -909,12 +909,12 @@ class FLClientEngine:
                 fl_topology_report=report,
             )
         self._enqueue_delivery(current, notification, FLClientState.PREPARED)
-        self._release_work_slot(subscription_id, revision)
+        self._release_work_slot(subscription_id, token)
 
     def _preparation_complete(
         self,
         subscription_id: str,
-        revision: int,
+        token: FLClientResource,
         job: DatasetJob,
         base_manifest: dict[str, object],
     ) -> None:
@@ -930,8 +930,8 @@ class FLClientEngine:
                 preparation_error = str(error)
         with self._lock:
             resource = self._resources.get(subscription_id)
-            if resource is None or resource.revision != revision:
-                self._release_work_slot(subscription_id, revision)
+            if resource is None or resource is not token:
+                self._release_work_slot(subscription_id, token)
                 return
             self._cancel_delay(subscription_id)
             if (
@@ -972,14 +972,14 @@ class FLClientEngine:
             training_sample_count,
             resource.last_error or "none",
         )
-        self._release_work_slot(subscription_id, revision)
+        self._release_work_slot(subscription_id, token)
 
-    def _run_round(self, subscription_id: str, revision: int) -> None:
+    def _run_round(self, subscription_id: str, token: FLClientResource) -> None:
         try:
             with self._lock:
                 resource = self._required(subscription_id)
-                if resource.revision != revision:
-                    raise RuntimeError("FL round resource revision is stale")
+                if resource is not token:
+                    raise RuntimeError("FL round resource was replaced")
                 value = resource.representation.model_copy(deep=True)
                 snapshot = resource.dataset_snapshot
                 preparation_base_artifact = resource.preparation_base_artifact
@@ -1038,7 +1038,7 @@ class FLClientEngine:
                     )
                 with self._lock:
                     current = self._resources.get(subscription_id)
-                    if current is None or current.revision != revision:
+                    if current is None or current is not token:
                         return
                     current.preparation_base_artifact = artifact
                     preparation_base_artifact = artifact
@@ -1053,7 +1053,6 @@ class FLClientEngine:
                     upper_input_artifact=artifact,
                     upper_model=model_info,
                     upper_client_subscription_id=subscription_id,
-                    upper_resource_revision=revision,
                     upper_training_scope=resource.scope,
                     callback_margin_seconds=(
                         self._client_settings.callback_deadline_margin_seconds
@@ -1072,7 +1071,7 @@ class FLClientEngine:
                 )
                 with self._lock:
                     current = self._resources.get(subscription_id)
-                    if current is not resource or current.revision != revision:
+                    if current is not token:
                         return
                     current.state = FLClientState.RESULT_PENDING
                     self._cancel_delay(subscription_id)
@@ -1120,7 +1119,7 @@ class FLClientEngine:
                 raise RuntimeError("local training sample count does not match dataset evidence")
             with self._lock:
                 current = self._resources.get(subscription_id)
-                if current is not resource or current.revision != revision:
+                if current is not token:
                     return
             participant_id = self._participant_id()
             if (
@@ -1172,7 +1171,7 @@ class FLClientEngine:
             )
             with self._lock:
                 current = self._resources.get(subscription_id)
-                if current is not resource or current.revision != revision:
+                if current is not token:
                     return
                 current.state = FLClientState.RESULT_PENDING
                 self._cancel_delay(subscription_id)
@@ -1195,7 +1194,7 @@ class FLClientEngine:
             if resource is not None:
                 self._enqueue_delivery(resource, _termination(resource), FLClientState.FAILED)
         finally:
-            self._release_work_slot(subscription_id, revision)
+            self._release_work_slot(subscription_id, token)
 
     def _validate_workload_bundle(
         self,
@@ -1251,11 +1250,11 @@ class FLClientEngine:
         if actual != expected:
             raise RuntimeError("FL preparation image dataset is incompatible")
 
-    def _run_validation(self, subscription_id: str, revision: int) -> None:
+    def _run_validation(self, subscription_id: str, token: FLClientResource) -> None:
         try:
             with self._lock:
                 resource = self._required(subscription_id)
-                if resource.revision != revision or resource.preparation_base_artifact is None:
+                if resource is not token or resource.preparation_base_artifact is None:
                     raise RuntimeError("final validation has no frozen preparation inputs")
                 value = resource.representation.model_copy(deep=True)
                 snapshot = resource.dataset_snapshot
@@ -1373,7 +1372,7 @@ class FLClientEngine:
             )
             with self._lock:
                 current = self._resources.get(subscription_id)
-                if current is None or current.revision != revision:
+                if current is None or current is not token:
                     return
                 current.state = FLClientState.RESULT_PENDING
                 self._cancel_delay(subscription_id)
@@ -1398,7 +1397,7 @@ class FLClientEngine:
             if resource is not None:
                 self._enqueue_delivery(resource, _termination(resource), FLClientState.FAILED)
         finally:
-            self._release_work_slot(subscription_id, revision)
+            self._release_work_slot(subscription_id, token)
 
     def _enqueue_delivery(
         self,
@@ -1407,10 +1406,10 @@ class FLClientEngine:
         success_state: FLClientState,
     ) -> None:
         payload = notification.model_dump(by_alias=True, exclude_none=True, mode="json")
-        key = (resource.subscription_id, resource.revision)
+        key = (resource.subscription_id, id(resource))
         with self._lock:
             current = self._resources.get(resource.subscription_id)
-            if current is None or current.revision != resource.revision:
+            if current is None or current is not resource:
                 return
             if key in self._outbox_keys:
                 return
@@ -1418,7 +1417,7 @@ class FLClientEngine:
         future = self._outbox_executor.submit(
             self._deliver_until_ack,
             resource.subscription_id,
-            resource.revision,
+            resource,
             str(resource.representation.notification_uri),
             payload,
             success_state,
@@ -1430,7 +1429,7 @@ class FLClientEngine:
     def _deliver_until_ack(
         self,
         subscription_id: str,
-        revision: int,
+        token: FLClientResource,
         notification_uri: str,
         payload: dict,
         success_state: FLClientState,
@@ -1450,7 +1449,7 @@ class FLClientEngine:
         while not self._closing.is_set():
             with self._lock:
                 current = self._resources.get(subscription_id)
-                if current is None or current.revision != revision:
+                if current is None or current is not token:
                     terminal = True
                     break
             try:
@@ -1460,12 +1459,12 @@ class FLClientEngine:
                     superseded = ()
                     with self._lock:
                         current = self._resources.get(subscription_id)
-                        if current is not None and current.revision == revision:
+                        if current is not None and current is token:
                             current.state = success_state
                             if success_state is FLClientState.PREPARED:
                                 superseded = self._supersede_prepared_leaf_resource(
                                     subscription_id,
-                                    revision,
+                                    token,
                                 )
                     for old_resource in superseded:
                         self._deliver_superseded_termination(old_resource)
@@ -1476,7 +1475,7 @@ class FLClientEngine:
                     outcome = "REJECTED"
                     with self._lock:
                         current = self._resources.get(subscription_id)
-                        if current is not None and current.revision == revision:
+                        if current is not None and current is token:
                             current.state = FLClientState.FAILED
                             current.last_error = f"callback rejected permanently: {last_error}"
                     terminal = True
@@ -1485,7 +1484,7 @@ class FLClientEngine:
                 last_error = str(error)
             with self._lock:
                 current = self._resources.get(subscription_id)
-                if current is None or current.revision != revision:
+                if current is None or current is not token:
                     terminal = True
                     break
                 current.state = FLClientState.RESULT_PENDING
@@ -1501,13 +1500,13 @@ class FLClientEngine:
             attempt += 1
             if self._closing.wait(delay):
                 break
-        key = (subscription_id, revision)
+        key = (subscription_id, id(token))
         with self._lock:
             self._outbox_keys.discard(key)
             abandoned = key in self._abandoned_outbox_keys
             self._abandoned_outbox_keys.discard(key)
             current = self._resources.get(subscription_id)
-            if current is not None and current.revision == revision and terminal:
+            if current is not None and current is token and terminal:
                 current.callback_slot_owned = False
         if terminal and not abandoned:
             self._outbox_capacity.release()
@@ -1526,7 +1525,7 @@ class FLClientEngine:
     def _supersede_prepared_leaf_resource(
         self,
         subscription_id: str,
-        revision: int,
+        token: FLClientResource,
     ) -> tuple[FLClientResource, ...]:
         release_work_slots = 0
         release_callback_slots = 0
@@ -1548,7 +1547,7 @@ class FLClientEngine:
             if not superseded_ids:
                 return ()
             current = self._resources.get(subscription_id)
-            if current is None or current.revision != revision:
+            if current is None or current is not token:
                 return ()
             for old_id in superseded_ids:
                 old = self._resources.get(old_id)
@@ -1572,7 +1571,7 @@ class FLClientEngine:
                 old = self._resources.get(old_id)
                 if old is None:
                     continue
-                key = (old.subscription_id, old.revision)
+                key = (old.subscription_id, id(old))
                 if old.work_slot_owned:
                     old.work_slot_owned = False
                     self._abandoned_work_keys.add(key)
@@ -1582,7 +1581,8 @@ class FLClientEngine:
                         self._abandoned_outbox_keys.add(key)
                     old.callback_slot_owned = False
                     release_callback_slots += 1
-                old.revision += 1
+                old = copy.copy(old)
+                self._resources[old_id] = old
                 old.state = FLClientState.TERMINATING
                 old.last_error = ""
                 old.dataset_snapshot = None
@@ -1594,7 +1594,7 @@ class FLClientEngine:
                 old.intermediate_role = False
                 self._cancel_delay(old.subscription_id)
                 self._deleting.discard(old.subscription_id)
-                superseded_resources.append(copy.deepcopy(old))
+                superseded_resources.append(old)
         for _ in range(release_callback_slots):
             self._outbox_capacity.release()
         for _ in range(release_work_slots):
@@ -1617,7 +1617,7 @@ class FLClientEngine:
                 current = self._resources.get(resource.subscription_id)
                 if (
                     current is None
-                    or current.revision != resource.revision
+                    or current is not resource
                     or current.state is not FLClientState.TERMINATING
                 ):
                     return
@@ -1638,7 +1638,7 @@ class FLClientEngine:
                     "REJECTED" if response.status_code < 500 else "FAILED",
                     last_error,
                 )
-                self._discard_terminal_resource(resource.subscription_id, resource.revision)
+                self._discard_terminal_resource(resource.subscription_id, resource)
                 logger.info(
                     "Discarded superseded FL Client resource after explicit delivery "
                     "failure subscription_id=%s status=%s",
@@ -1659,7 +1659,7 @@ class FLClientEngine:
             current = self._resources.get(resource.subscription_id)
             if (
                 current is not None
-                and current.revision == resource.revision
+                and current is resource
                 and current.state is FLClientState.TERMINATING
             ):
                 current.last_error = (
@@ -1672,12 +1672,12 @@ class FLClientEngine:
         )
         self._record_sent_notification(resource, payload, started_at, "FAILED", last_error)
 
-    def _discard_terminal_resource(self, subscription_id: str, revision: int) -> None:
+    def _discard_terminal_resource(self, subscription_id: str, token: FLClientResource) -> None:
         with self._lock:
             current = self._resources.get(subscription_id)
             if (
                 current is None
-                or current.revision != revision
+                or current is not token
                 or current.state is not FLClientState.TERMINATING
             ):
                 return
@@ -1688,14 +1688,14 @@ class FLClientEngine:
         with self._lock:
             self._outbox_futures.discard(future)
 
-    def _release_work_slot(self, subscription_id: str, revision: int) -> None:
-        key = (subscription_id, revision)
+    def _release_work_slot(self, subscription_id: str, token: FLClientResource) -> None:
+        key = (subscription_id, id(token))
         with self._lock:
             if key in self._abandoned_work_keys:
                 self._abandoned_work_keys.discard(key)
                 return
             resource = self._resources.get(subscription_id)
-            if resource is None or resource.revision != revision or not resource.work_slot_owned:
+            if resource is None or resource is not token or not resource.work_slot_owned:
                 return
             resource.work_slot_owned = False
         self._capacity.release()
@@ -1732,7 +1732,7 @@ class FLClientEngine:
         timer = threading.Timer(
             delay,
             self._send_delay_if_running,
-            args=(resource.subscription_id, resource.revision, maximum),
+            args=(resource.subscription_id, resource, maximum),
         )
         timer.daemon = True
         self._delay_timers[resource.subscription_id] = timer
@@ -1746,14 +1746,14 @@ class FLClientEngine:
     def _send_delay_if_running(
         self,
         subscription_id: str,
-        revision: int,
+        token: FLClientResource,
         expected_seconds: int,
     ) -> None:
         with self._lock:
             resource = self._resources.get(subscription_id)
             if (
                 resource is None
-                or resource.revision != revision
+                or resource is not token
                 or resource.state
                 not in {
                     FLClientState.PREPARING,
@@ -1808,7 +1808,7 @@ class FLClientEngine:
                     break
         with self._lock:
             current = self._resources.get(resource.subscription_id)
-            if current is not None and current.revision == resource.revision:
+            if current is not None and current is resource:
                 current.last_error = f"delay callback delivery failed: {last_error}"
         self._record_sent_notification(
             resource,

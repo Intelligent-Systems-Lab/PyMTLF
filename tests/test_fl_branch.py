@@ -364,7 +364,6 @@ def test_protocol_branch_forwards_upper_model_reference_to_one_lower_round(tmp_p
             ),
         ),
         upper_client_subscription_id="upper-resource",
-        upper_resource_revision=2,
         upper_training_scope=training_scope_descriptor(),
         callback_margin_seconds=5,
     )

@@ -236,7 +236,6 @@ class FLBranchPreparationCoordinator:
         upper_input_artifact: ArtifactMetadata,
         upper_model: MLEventNotification,
         upper_client_subscription_id: str,
-        upper_resource_revision: int,
         upper_training_scope: TrainingScopeDescriptor,
         callback_margin_seconds: int,
     ) -> FLWorkspaceArtifact:
@@ -245,7 +244,7 @@ class FLBranchPreparationCoordinator:
         upper_round = representation.round_indicator
         if not ml_correlation_id or upper_round is None:
             raise ValueError("protocol Branch round requires procedure and round identity")
-        if not upper_client_subscription_id or upper_resource_revision <= 0:
+        if not upper_client_subscription_id:
             raise ValueError("protocol Branch round requires upper resource identity")
         report = representation.ml_training_report_info
         parent_budget = report.maximum_response_time if report is not None else None

@@ -608,7 +608,7 @@ def test_fl_client_round_uses_local_image_shard_and_publishes_real_result(tmp_pa
     service._resources[resource.subscription_id] = resource
     assert service._capacity.acquire(blocking=False)
     try:
-        service._run_round(resource.subscription_id, resource.revision)
+        service._run_round(resource.subscription_id, resource)
 
         assert len(published_results) == 1
         published = published_results[0]

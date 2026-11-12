@@ -962,7 +962,6 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
             ),
         )
         assert updated.state is FLClientState.READY
-        assert updated.revision == created.revision + 1
         assert updated.representation.fl_topology is not None
         assert updated.representation.event_request.maximum_report_count == 1
 
@@ -976,7 +975,6 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
             )
         assert captured.value.violations[0].parameter == "suppFeats"
         after_rejected_patch = service.get(created.subscription_id)
-        assert after_rejected_patch.revision == before_rejected_patch.revision
         assert after_rejected_patch.representation == before_rejected_patch.representation
 
         replacement_payload = candidate_preparation_payload()
@@ -987,7 +985,6 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
                 NwdafMLModelTrainSubsc.model_validate(replacement_payload),
             )
         after_rejected_put = service.get(created.subscription_id)
-        assert after_rejected_put.revision == before_rejected_patch.revision
         assert after_rejected_put.representation == before_rejected_patch.representation
         assert service._capacity.acquire(blocking=False)
         assert service._outbox_capacity.acquire(blocking=False)
@@ -1331,7 +1328,7 @@ def test_preparation_uses_trainable_samples_instead_of_raw_records(tmp_path, cap
     try:
         service._preparation_complete(
             resource.subscription_id,
-            resource.revision,
+            resource,
             job,
             {"analytics_event": "UE_COMMUNICATION"},
         )
@@ -1372,7 +1369,7 @@ def test_preparation_success_returns_validated_input_model_url(tmp_path, caplog)
     try:
         service._preparation_complete(
             resource.subscription_id,
-            resource.revision,
+            resource,
             job,
             {"analytics_event": "UE_COMMUNICATION"},
         )
@@ -1567,7 +1564,7 @@ def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_pat
     try:
         service._run_preparation(
             resource.subscription_id,
-            resource.revision,
+            resource,
             Mock(),
             Mock(),
         )
@@ -1736,7 +1733,7 @@ def test_final_validation_uses_configured_training_device(
     monkeypatch.setattr(LocalTrainer, "_predict", predict)
     assert service._capacity.acquire(blocking=False)
     try:
-        service._run_validation(resource.subscription_id, resource.revision)
+        service._run_validation(resource.subscription_id, resource)
 
         assert service.get(resource.subscription_id).state is FLClientState.RESULT_PENDING
         assert predict.call_count == 2
@@ -1817,7 +1814,7 @@ def test_flat_round_and_final_validation_reuse_the_prepared_snapshot(
     service._resources[resource.subscription_id] = resource
     assert service._capacity.acquire(blocking=False)
     try:
-        service._run_round(resource.subscription_id, resource.revision)
+        service._run_round(resource.subscription_id, resource)
 
         validation_payload = preparation_payload()
         validation_payload.update(
@@ -1838,7 +1835,7 @@ def test_flat_round_and_final_validation_reuse_the_prepared_snapshot(
         resource.state = FLClientState.VALIDATION_RUNNING
         resource.work_slot_owned = True
         assert service._capacity.acquire(blocking=False)
-        service._run_validation(resource.subscription_id, resource.revision)
+        service._run_validation(resource.subscription_id, resource)
 
         assert [item.args[0] for item in service._dataset_builder.build.call_args_list] == [
             snapshot,
@@ -1904,7 +1901,8 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
                 ],
             }
         )
-        service._enqueue_delivery(resource, notification, FLClientState.PREPARED)
+        live = service._resources[resource.subscription_id]
+        service._enqueue_delivery(live, notification, FLClientState.PREPARED)
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             if service.get(resource.subscription_id).state is FLClientState.PREPARED:
@@ -1970,7 +1968,7 @@ def test_duplicate_round_patch_is_idempotent_and_conflict_is_rejected(tmp_path):
     )
     service._resources[resource.subscription_id] = resource
     try:
-        same = service.patch(
+        service.patch(
             resource.subscription_id,
             NwdafMLModelTrainSubscPatch.model_validate(
                 {
@@ -1985,7 +1983,6 @@ def test_duplicate_round_patch_is_idempotent_and_conflict_is_rejected(tmp_path):
                 }
             ),
         )
-        assert same.revision == 1
 
         try:
             service.patch(
@@ -2065,7 +2062,7 @@ def test_flat_client_uses_server_epochs_without_changing_local_objective(tmp_pat
     service._resources[resource.subscription_id] = resource
     assert service._capacity.acquire(blocking=False)
     try:
-        service._run_round(resource.subscription_id, resource.revision)
+        service._run_round(resource.subscription_id, resource)
 
         service._trainer.train.assert_called_once_with(
             base,
