@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import os
 import shutil
 import tarfile
@@ -35,6 +36,8 @@ from py_mtlf.core.workloads import (
     workload_profile,
 )
 from py_mtlf.models import SHA256_PATTERN, ModelIdentity
+
+logger = logging.getLogger(__name__)
 
 
 class FLWorkspaceError(RuntimeError):
@@ -111,7 +114,6 @@ class FLWorkspace:
         self._owned_directories: dict[str, set[Path]] = {}
         self._released_plan_ids: dict[str, float] = {}
         self._pending_release: set[Path] = set()
-        self._cleanup_failures: dict[Path, float] = {}
         self._active_readers: dict[Path, int] = {}
 
     def open(self) -> None:
@@ -126,7 +128,6 @@ class FLWorkspace:
             self._owned_directories.clear()
             self._released_plan_ids.clear()
             self._pending_release.clear()
-            self._cleanup_failures.clear()
             self._active_readers.clear()
 
     def cleanup_expired(self) -> None:
@@ -139,7 +140,6 @@ class FLWorkspace:
                             shutil.rmtree(staged, ignore_errors=True)
                         else:
                             staged.unlink(missing_ok=True)
-        self._retry_cleanup_failures(cutoff=cutoff)
         with self._lock:
             self._prune_released_plans_locked()
 
@@ -577,24 +577,13 @@ class FLWorkspace:
             try:
                 self._delete_direct_child(directory)
             except (OSError, FLWorkspaceError):
+                # A local file that cannot be deleted is logged; it is not retried.
+                logger.warning("FL workspace cleanup failed path=%s", directory, exc_info=True)
                 failures.add(directory)
-                with self._lock:
-                    self._cleanup_failures[directory] = time.time()
                 continue
             with self._lock:
                 self._pending_release.discard(directory)
-                self._cleanup_failures.pop(directory, None)
         return failures
-
-    def _retry_cleanup_failures(self, *, cutoff: float | None = None) -> None:
-        threshold = time.time() if cutoff is None else cutoff
-        with self._lock:
-            ready = {
-                path
-                for path, failed_at in self._cleanup_failures.items()
-                if failed_at <= threshold and not self._has_active_reader(path)
-            }
-        self._release_directories(ready)
 
     def _has_active_reader(self, directory: Path) -> bool:
         return any(

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import secrets
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import unquote, urlsplit
@@ -114,22 +114,13 @@ class AdrfModelTransport:
         resolver: AdrfResolver,
         nwdaf_context: NwdafContextClient,
         adrf: AdrfModelClient,
-        *,
-        model_id_source: Callable[[], int] | None = None,
     ) -> None:
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._adrf = adrf
-        self._model_id_source = model_id_source or (
-            lambda: secrets.randbelow(_MAX_SIGNED_INT64 + 1)
-        )
         self._lock = threading.RLock()
         self._records: dict[tuple[str, int], RoundModelRecord] = {}
         self._allocated_model_ids: set[int] = set()
-
-    def snapshot(self) -> tuple[RoundModelRecord, ...]:
-        with self._lock:
-            return tuple(self._records[key] for key in sorted(self._records))
 
     def deliver(
         self,
@@ -317,11 +308,7 @@ class AdrfModelTransport:
 
     def _allocate_model_id_locked(self) -> int:
         for _ in range(1024):
-            model_id = self._model_id_source()
-            if not isinstance(model_id, int) or isinstance(model_id, bool):
-                raise RoundModelDistributionError("model ID source returned a non-integer")
-            if model_id < 0 or model_id > _MAX_SIGNED_INT64:
-                raise RoundModelDistributionError("model ID source returned an out-of-range value")
+            model_id = secrets.randbelow(_MAX_SIGNED_INT64 + 1)
             if model_id not in self._allocated_model_ids:
                 self._allocated_model_ids.add(model_id)
                 return model_id
