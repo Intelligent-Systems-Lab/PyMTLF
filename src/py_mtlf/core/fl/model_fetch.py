@@ -2,8 +2,8 @@
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.core.artifacts import ArtifactMetadata
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
-from py_mtlf.core.fl_workspace import FLWorkspace
 from py_mtlf.wire.ml_model import MLEventNotification
 
 

@@ -6,11 +6,8 @@ import torch
 from conftest import build_bundle
 
 from py_mtlf.config import ArtifactSettings, FederatedLearningSettings
-from py_mtlf.core.fl_workspace import (
-    FLArtifactContractError,
-    FLWorkspace,
-    validate_model_compatibility,
-)
+from py_mtlf.core.fl.artifacts import FLArtifactContractError, validate_model_compatibility
+from py_mtlf.core.fl.workspace import FLWorkspace
 
 
 def workspace(tmp_path) -> FLWorkspace:

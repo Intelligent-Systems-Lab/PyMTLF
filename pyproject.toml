@@ -79,10 +79,6 @@ max-public-methods = 20
 "src/py_mtlf/config.py" = [
     "C901",  # too complex (load_settings); U5
 ]
-# manifest validation moves into core/fl/artifacts.py when FLProcedure takes over aggregation (U4)
-"src/py_mtlf/core/artifacts.py" = [
-    "C901",  # too complex (_validate_manifest); U4
-]
 # recorder arguments are regrouped when FLCoordinator owns the A-X2 records (U5)
 "src/py_mtlf/core/experiment_recording.py" = [
     "PLR0913",  # too many parameters (record_training_operation); U5
@@ -112,7 +108,7 @@ max-public-methods = 20
     "BLE001",  # 3 broad catch outside a boundary (_attempt_protocol_preparation, _wait_for_protocol_participant_preparation, collect_hierarchy_preparation); U4
 ]
 # workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup (U6)
-"src/py_mtlf/core/fl_workspace.py" = [
+"src/py_mtlf/core/fl/workspace.py" = [
     "C901",  # too complex (_validated_manifest); U6
 ]
 # closed-loop publication module outside the unification; split during the final cleanup (U6)
@@ -217,6 +213,8 @@ layers = [
     "workloads",
     "client",
     "admission | client_notify | model_fetch",
+    "workspace",
+    "artifacts",
 ]
 ignore_imports = []
 
@@ -224,7 +222,8 @@ ignore_imports = []
 name = "No cycles among core modules"
 type = "acyclic_siblings"
 ancestors = ["py_mtlf.core"]
-ignore_imports = []
+# BranchWork still wraps the old Branch coordinator, which imports FL modules; removed with it
+ignore_imports = ["py_mtlf.core.fl.branch -> py_mtlf.core.fl_branch"]
 
 [tool.vulture]
 paths = ["src", "run.py", "vulture_allowlist.py"]

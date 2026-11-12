@@ -17,15 +17,15 @@ from py_mtlf.config import (
     FederatedLearningSettings,
 )
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.fl_artifacts import (
+from py_mtlf.core.fl.artifacts import (
     RoundInputArtifact,
     RoundLocalArtifact,
 )
-from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
-from py_mtlf.core.fl_workspace import (
+from py_mtlf.core.fl.workspace import (
     FLWorkspace,
     FLWorkspaceError,
 )
+from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
 from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 
@@ -158,12 +158,10 @@ def test_round_input_and_hierarchy_aggregate_preserve_training_contract(tmp_path
                     {
                         "participant_nf_instance_id": LEAF_A,
                         "training_sample_count": 12,
-                        "local_artifact_digest": "1" * 64,
                     },
                     {
                         "participant_nf_instance_id": LEAF_B,
                         "training_sample_count": 8,
-                        "local_artifact_digest": "2" * 64,
                     },
                 ],
                 "aggregated_training_sample_count": 20,

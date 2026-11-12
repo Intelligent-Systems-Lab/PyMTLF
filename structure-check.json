@@ -163,7 +163,7 @@
       "reason": "112 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
     },
     {
-      "path": "src/py_mtlf/core/fl_workspace.py",
+      "path": "src/py_mtlf/core/fl/workspace.py",
       "rule": "function-lines",
       "function": "FLWorkspace.publish",
       "max": 85,

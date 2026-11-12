@@ -8,12 +8,13 @@ from urllib.parse import unquote, urlsplit
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl_artifacts import (
+from py_mtlf.core.fl.artifacts import (
     RoundGlobalArtifact,
     RoundInputArtifact,
     RoundLocalResultType,
     validate_fl_artifact_manifest,
 )
+from py_mtlf.core.fl.workspace import FLWorkspaceArtifact
 from py_mtlf.core.fl_candidate_orchestration import (
     CandidatePool,
     CandidateStatusCause,
@@ -31,7 +32,6 @@ from py_mtlf.core.fl_server import (
     FLServerEngine,
     ProtocolPreparationTarget,
 )
-from py_mtlf.core.fl_workspace import FLWorkspaceArtifact
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.fl_topology import (

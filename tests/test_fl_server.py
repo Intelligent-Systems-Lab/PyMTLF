@@ -21,12 +21,7 @@ from py_mtlf.config import ExperimentRecordingSettings, FederatedLearningSetting
 from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl_artifacts import (
-    RoundLocalArtifact,
-    RoundLocalResultType,
-    ValidationSummary,
-    WapeComponents,
-)
+from py_mtlf.core.fl.artifacts import RoundLocalArtifact, RoundLocalResultType
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_orchestration import (
     FlatExecutionRequest,
@@ -45,6 +40,7 @@ from py_mtlf.core.fl_server import (
     ProtocolPreparationTarget,
     _assign,
 )
+from py_mtlf.core.validation_evidence import ValidationSummary, WapeComponents
 from py_mtlf.wire.fl_topology import FlTopologyNode
 from py_mtlf.wire.ml_model import MLEventNotification
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
@@ -3296,7 +3292,7 @@ def test_root_aggregation_weights_two_branch_results_by_effective_sample_count(
 
     branch_bundles = []
     sample_counts = (1, 3)
-    for index, (branch_id, leaf_id, training_scope, model, sample_count) in enumerate(
+    for _index, (branch_id, leaf_id, training_scope, model, sample_count) in enumerate(
         zip(
             branch_ids,
             leaf_ids,
@@ -3321,13 +3317,10 @@ def test_root_aggregation_weights_two_branch_results_by_effective_sample_count(
                 "participant_nf_instance_id": branch_id,
                 "training_scope": training_scope.model_dump(mode="json"),
                 "training_sample_count": sample_count,
-                "lower_round_ind": 9 + index,
-                "lower_global_artifact_digest": str(index + 5) * 64,
                 "subordinate_participants": [
                     {
                         "participant_nf_instance_id": leaf_id,
                         "training_sample_count": sample_count,
-                        "local_artifact_digest": str(index + 7) * 64,
                     }
                 ],
             },
@@ -3415,12 +3408,10 @@ def test_root_aggregation_weights_two_branch_results_by_effective_sample_count(
             {
                 "participant_nf_instance_id": branch_ids[0],
                 "training_sample_count": 1,
-                "local_artifact_digest": "4" * 64,
             },
             {
                 "participant_nf_instance_id": branch_ids[1],
                 "training_sample_count": 3,
-                "local_artifact_digest": "5" * 64,
             },
         ]
         assert publication["metadata"]["fl_metadata"]["aggregated_training_sample_count"] == 4
@@ -3451,8 +3442,7 @@ def test_root_aggregation_weights_two_branch_results_by_effective_sample_count(
         direct_leaf = branch_bundles[1]
         direct_leaf.manifest["result_type"] = "TRAINING"
         direct_leaf_metadata = direct_leaf.manifest["fl_metadata"]
-        for key in ("lower_round_ind", "lower_global_artifact_digest", "subordinate_participants"):
-            direct_leaf_metadata.pop(key)
+        direct_leaf_metadata.pop("subordinate_participants")
         direct_leaf_metadata["dataset_evidence"] = {
             "workload_profile": "image_classification",
             "dataset": "mnist",

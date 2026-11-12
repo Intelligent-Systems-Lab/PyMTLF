@@ -236,40 +236,48 @@ class ArtifactRepository:
         except WorkloadContractError as exc:
             raise InvalidArtifactError(str(exc)) from exc
         if profile is WorkloadProfile.UE_COMMUNICATION_FORECASTING:
-            if not isinstance(config.get("analytics_event"), str) or not config["analytics_event"]:
-                raise InvalidArtifactError("bundle analytics_event is required")
-            inference = config.get("inference")
-            if not isinstance(inference, dict) or not inference.get("feature_order"):
-                raise InvalidArtifactError("bundle inference feature_order is required")
-            if not inference.get("output_fields") or not isinstance(
-                inference.get("seq_length"), int
-            ):
-                raise InvalidArtifactError(
-                    "bundle inference output_fields and seq_length are required"
-                )
-            expected_names = {
-                config.get("MODEL_SCRIPT"),
-                config.get("MODEL_PATH"),
-                config.get("SCALER_PATH"),
-            }
-            if expected_names != {"model.py", "model.npy", "scaler.pkl"}:
-                raise InvalidArtifactError("bundle component filenames are invalid")
+            ArtifactRepository._validate_forecasting_manifest(config)
         else:
-            if config.get("analytics_event") != IMAGE_CLASSIFICATION_EVENT:
-                raise InvalidArtifactError(
-                    f"image classification bundle requires {IMAGE_CLASSIFICATION_EVENT}"
-                )
-            if config.get("MODEL_SCRIPT") != "model.py" or config.get("MODEL_PATH") != "model.npy":
-                raise InvalidArtifactError("bundle component filenames are invalid")
-            if "SCALER_PATH" in config:
-                raise InvalidArtifactError(
-                    "image classification bundle must not declare SCALER_PATH"
-                )
-            try:
-                validate_image_manifest(config)
-            except WorkloadContractError as exc:
-                raise InvalidArtifactError(str(exc)) from exc
+            ArtifactRepository._validate_image_manifest(config)
         return config
+
+    @staticmethod
+    def _validate_forecasting_manifest(config: dict[str, object]) -> None:
+        if not isinstance(config.get("analytics_event"), str) or not config["analytics_event"]:
+            raise InvalidArtifactError("bundle analytics_event is required")
+        inference = config.get("inference")
+        if not isinstance(inference, dict) or not inference.get("feature_order"):
+            raise InvalidArtifactError("bundle inference feature_order is required")
+        if not inference.get("output_fields") or not isinstance(
+            inference.get("seq_length"), int
+        ):
+            raise InvalidArtifactError(
+                "bundle inference output_fields and seq_length are required"
+            )
+        expected_names = {
+            config.get("MODEL_SCRIPT"),
+            config.get("MODEL_PATH"),
+            config.get("SCALER_PATH"),
+        }
+        if expected_names != {"model.py", "model.npy", "scaler.pkl"}:
+            raise InvalidArtifactError("bundle component filenames are invalid")
+
+    @staticmethod
+    def _validate_image_manifest(config: dict[str, object]) -> None:
+        if config.get("analytics_event") != IMAGE_CLASSIFICATION_EVENT:
+            raise InvalidArtifactError(
+                f"image classification bundle requires {IMAGE_CLASSIFICATION_EVENT}"
+            )
+        if config.get("MODEL_SCRIPT") != "model.py" or config.get("MODEL_PATH") != "model.npy":
+            raise InvalidArtifactError("bundle component filenames are invalid")
+        if "SCALER_PATH" in config:
+            raise InvalidArtifactError(
+                "image classification bundle must not declare SCALER_PATH"
+            )
+        try:
+            validate_image_manifest(config)
+        except WorkloadContractError as exc:
+            raise InvalidArtifactError(str(exc)) from exc
 
     @staticmethod
     def _fsync_directory(path: Path) -> None:

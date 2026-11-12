@@ -3,15 +3,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from py_mtlf.core.fl_artifacts import (
+from py_mtlf.core.fl.artifacts import (
     FinalModelArtifact,
     RoundInputArtifact,
     RoundLocalArtifact,
-    WapeComponents,
     validate_fl_artifact,
     validate_fl_artifact_manifest,
-    wape,
 )
+from py_mtlf.core.validation_evidence import WapeComponents, wape
 
 DIGEST_A = "a" * 64
 DIGEST_B = "b" * 64
@@ -97,18 +96,14 @@ def test_hierarchy_aggregate_requires_canonical_subordinates_and_exact_sum() -> 
         "participant_nf_instance_id": BRANCH,
         "training_scope": training_scope(),
         "training_sample_count": 200,
-        "lower_round_ind": 7,
-        "lower_global_artifact_digest": DIGEST_A,
         "subordinate_participants": [
             {
                 "participant_nf_instance_id": CLIENT_A,
                 "training_sample_count": 120,
-                "local_artifact_digest": DIGEST_A,
             },
             {
                 "participant_nf_instance_id": CLIENT_B,
                 "training_sample_count": 80,
-                "local_artifact_digest": DIGEST_B,
             },
         ],
     }
@@ -158,12 +153,10 @@ def test_round_global_requires_canonical_participants_and_exact_sample_sum() -> 
             {
                 "participant_nf_instance_id": CLIENT_A,
                 "training_sample_count": 120,
-                "local_artifact_digest": DIGEST_A,
             },
             {
                 "participant_nf_instance_id": CLIENT_B,
                 "training_sample_count": 80,
-                "local_artifact_digest": DIGEST_B,
             },
         ],
         "aggregated_training_sample_count": 200,

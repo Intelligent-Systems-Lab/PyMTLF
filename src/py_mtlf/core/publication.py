@@ -13,11 +13,8 @@ from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import PublicationSettings
 from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
-from py_mtlf.core.fl_artifacts import HierarchyValidation, ValidationSummary
-from py_mtlf.core.fl_workspace import (
-    FLWorkspace,
-    validate_model_compatibility,
-)
+from py_mtlf.core.fl.artifacts import validate_model_compatibility
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.model_records import (
     AdrfReference,
     CatalogValidationSummary,
@@ -32,6 +29,7 @@ from py_mtlf.core.model_records import (
 )
 from py_mtlf.core.seed_catalog import CatalogModel, FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
+from py_mtlf.core.validation_evidence import HierarchyValidation, ValidationSummary
 from py_mtlf.wire.adrf import (
     AllowedConsumer,
     MLModelAddress,

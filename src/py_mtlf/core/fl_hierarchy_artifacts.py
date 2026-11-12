@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.fl_artifacts import RoundGlobalArtifact
-from py_mtlf.core.fl_workspace import (
+from py_mtlf.core.fl.artifacts import (
     FLArtifactContractError,
-    FLWorkspace,
-    FLWorkspaceArtifact,
+    RoundGlobalArtifact,
+    hierarchy_aggregate_metadata,
     validate_model_compatibility,
 )
+from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 
@@ -83,24 +83,11 @@ class HierarchyArtifactService:
             base=upper_input,
             model=lower_bundle.model,
             owner_plan_id=plan_id,
-            metadata={
-                "artifact_role": "ROUND_LOCAL",
-                "result_type": "HIERARCHY_AGGREGATE",
-                "fl_metadata": {
-                    "ml_corre_id": upper_process_id,
-                    "round_ind": upper_round_indicator,
-                    "participant_nf_instance_id": branch_nf_instance_id,
-                    "training_scope": upper_training_scope.model_dump(
-                        by_alias=True,
-                        mode="json",
-                    ),
-                    "training_sample_count": lower_metadata.aggregated_training_sample_count,
-                    "lower_round_ind": lower_metadata.round_ind,
-                    "lower_global_artifact_digest": lower_global.digest,
-                    "subordinate_participants": [
-                        item.model_dump(mode="python")
-                        for item in lower_metadata.participants
-                    ],
-                },
-            },
+            metadata=hierarchy_aggregate_metadata(
+                ml_correlation_id=upper_process_id,
+                round_indicator=upper_round_indicator,
+                branch_nf_instance_id=branch_nf_instance_id,
+                training_scope=upper_training_scope,
+                lower_global=lower_metadata,
+            ),
         )

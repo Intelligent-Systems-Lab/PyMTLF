@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from nwdaf_context import context_client
 
 from py_mtlf.app import create_app, create_external_app
-from py_mtlf.core.fl_workspace import FLWorkspaceError
+from py_mtlf.core.fl.workspace import FLWorkspaceError
 
 
 def test_health_is_ready_after_startup(settings):

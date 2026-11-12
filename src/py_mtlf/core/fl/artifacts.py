@@ -8,23 +8,21 @@ from uuid import UUID
 
 from pydantic import (
     AwareDatetime,
-    BaseModel,
-    ConfigDict,
     Field,
     TypeAdapter,
     field_validator,
     model_validator,
 )
 
-from py_mtlf.core.fl_hierarchy import normalize_plan_id
+from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
-from py_mtlf.models import SHA256_PATTERN, ModelIdentity
-
-Sha256 = Annotated[str, Field(pattern=SHA256_PATTERN.pattern)]
-
-
-class ArtifactContractModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+from py_mtlf.core.validation_evidence import (
+    ArtifactContractModel,
+    HierarchyValidation,
+    ValidationSummary,
+    WapeComponents,
+)
+from py_mtlf.models import ModelIdentity
 
 
 class ArtifactRole(StrEnum):
@@ -44,11 +42,6 @@ class ClientTrainingDirective(ArtifactContractModel):
     epochs: int = Field(gt=0, strict=True)
 
 
-class WapeComponents(ArtifactContractModel):
-    absolute_error_sum: float = Field(ge=0)
-    absolute_actual_sum: float = Field(ge=0)
-
-
 class ParticipantSample(ArtifactContractModel):
     participant_nf_instance_id: str
     training_sample_count: int = Field(gt=0)
@@ -57,31 +50,6 @@ class ParticipantSample(ArtifactContractModel):
     @classmethod
     def normalize_nf_instance_id(cls, value: str) -> str:
         return str(UUID(value))
-
-
-class RoundParticipant(ParticipantSample):
-    local_artifact_digest: Sha256
-
-
-class ValidationSummary(ArtifactContractModel):
-    participant_nf_instance_id: str
-    training_scope: TrainingScopeDescriptor
-    evaluation_sample_count: int = Field(gt=0)
-    start_time: AwareDatetime
-    end_time: AwareDatetime
-    base: WapeComponents
-    candidate: WapeComponents
-
-    @field_validator("participant_nf_instance_id")
-    @classmethod
-    def normalize_nf_instance_id(cls, value: str) -> str:
-        return str(UUID(value))
-
-    @model_validator(mode="after")
-    def validate_window(self) -> ValidationSummary:
-        if self.end_time <= self.start_time:
-            raise ValueError("validation summary end_time must be after start_time")
-        return self
 
 
 class CommonFLMetadata(ArtifactContractModel):
@@ -139,9 +107,7 @@ class RoundLocalTrainingMetadata(RoundLocalCommonMetadata):
 
 class RoundLocalHierarchyAggregateMetadata(RoundLocalCommonMetadata):
     training_sample_count: int = Field(gt=0)
-    lower_round_ind: int = Field(ge=0)
-    lower_global_artifact_digest: Sha256
-    subordinate_participants: tuple[RoundParticipant, ...] = Field(min_length=1)
+    subordinate_participants: tuple[ParticipantSample, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
     def validate_subordinates(self) -> RoundLocalHierarchyAggregateMetadata:
@@ -193,7 +159,7 @@ class RoundLocalAccuracyCheckMetadata(RoundLocalCommonMetadata):
 
 class RoundGlobalMetadata(CommonFLMetadata):
     round_ind: int = Field(ge=0)
-    participants: tuple[RoundParticipant, ...] = Field(min_length=1)
+    participants: tuple[ParticipantSample, ...] = Field(min_length=1)
     aggregated_training_sample_count: int = Field(gt=0)
 
     @model_validator(mode="after")
@@ -206,60 +172,6 @@ class RoundGlobalMetadata(CommonFLMetadata):
         sample_count = sum(item.training_sample_count for item in self.participants)
         if self.aggregated_training_sample_count != sample_count:
             raise ValueError("aggregated sample count must equal participant sample counts")
-        return self
-
-
-class HierarchyBranchValidation(ArtifactContractModel):
-    branch_nf_instance_id: str
-    subordinate_validation_summaries: tuple[ValidationSummary, ...] = Field(min_length=1)
-
-    @field_validator("branch_nf_instance_id")
-    @classmethod
-    def normalize_nf_instance_id(cls, value: str) -> str:
-        return str(UUID(value))
-
-    @model_validator(mode="after")
-    def validate_subordinates(self) -> HierarchyBranchValidation:
-        identifiers = [
-            item.participant_nf_instance_id
-            for item in self.subordinate_validation_summaries
-        ]
-        if identifiers != sorted(identifiers):
-            raise ValueError(
-                "subordinate validation summaries must use canonical NF instance ID ordering"
-            )
-        if len(set(identifiers)) != len(identifiers):
-            raise ValueError("subordinate validation summaries must be unique")
-        if self.branch_nf_instance_id in identifiers:
-            raise ValueError("Branch cannot also be a subordinate validation participant")
-        return self
-
-
-class HierarchyValidation(ArtifactContractModel):
-    plan_id: str
-    branches: tuple[HierarchyBranchValidation, ...] = Field(min_length=1)
-
-    @field_validator("plan_id")
-    @classmethod
-    def validate_plan_id(cls, value: str) -> str:
-        return normalize_plan_id(value)
-
-    @model_validator(mode="after")
-    def validate_topology(self) -> HierarchyValidation:
-        branch_ids = [item.branch_nf_instance_id for item in self.branches]
-        if branch_ids != sorted(branch_ids):
-            raise ValueError("hierarchy validation branches must use canonical ordering")
-        if len(set(branch_ids)) != len(branch_ids):
-            raise ValueError("hierarchy validation branches must be unique")
-        leaf_ids = [
-            summary.participant_nf_instance_id
-            for branch in self.branches
-            for summary in branch.subordinate_validation_summaries
-        ]
-        if len(set(leaf_ids)) != len(leaf_ids):
-            raise ValueError("hierarchy validation Leaves must be globally unique")
-        if set(branch_ids).intersection(leaf_ids):
-            raise ValueError("hierarchy validation Branches and Leaves must be disjoint")
         return self
 
 
@@ -447,8 +359,52 @@ def validate_fl_artifact_manifest(manifest: Mapping[str, object]) -> FLArtifactC
     return validate_fl_artifact(fl_artifact_projection(manifest))
 
 
-def wape(components: WapeComponents) -> float | None:
-    if components.absolute_actual_sum == 0:
-        return None
-    return components.absolute_error_sum / components.absolute_actual_sum
+class FLArtifactContractError(RuntimeError):
+    pass
 
+
+def validate_model_compatibility(base: LoadedBundle, candidate: LoadedBundle) -> None:
+    contract_fields = (
+        "workload_profile",
+        "analytics_event",
+        "model_interoperability",
+        "runtime_compatibility",
+        "model",
+        "inference",
+    )
+    if any(base.manifest.get(field) != candidate.manifest.get(field) for field in contract_fields):
+        raise FLArtifactContractError("FL artifact model contract is incompatible")
+    base_state = base.model.state_dict()
+    candidate_state = candidate.model.state_dict()
+    if set(base_state) != set(candidate_state):
+        raise FLArtifactContractError("FL artifact parameter keys are incompatible")
+    for name, value in base_state.items():
+        other = candidate_state[name]
+        if value.shape != other.shape or value.dtype != other.dtype:
+            raise FLArtifactContractError("FL artifact parameter shape or dtype is incompatible")
+
+
+def hierarchy_aggregate_metadata(
+    *,
+    ml_correlation_id: str,
+    round_indicator: int,
+    branch_nf_instance_id: str,
+    training_scope: TrainingScopeDescriptor,
+    lower_global: RoundGlobalMetadata,
+) -> dict[str, object]:
+    """The ROUND_LOCAL metadata a Branch publishes for its lower round."""
+
+    return {
+        "artifact_role": "ROUND_LOCAL",
+        "result_type": "HIERARCHY_AGGREGATE",
+        "fl_metadata": {
+            "ml_corre_id": ml_correlation_id,
+            "round_ind": round_indicator,
+            "participant_nf_instance_id": branch_nf_instance_id,
+            "training_scope": training_scope.model_dump(by_alias=True, mode="json"),
+            "training_sample_count": lower_global.aggregated_training_sample_count,
+            "subordinate_participants": [
+                item.model_dump(mode="python") for item in lower_global.participants
+            ],
+        },
+    }

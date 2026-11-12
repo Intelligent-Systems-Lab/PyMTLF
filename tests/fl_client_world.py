@@ -43,13 +43,13 @@ from py_mtlf.core.fl.client_notify import ParentNotifier
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
 from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
 from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
 from py_mtlf.core.fl_server import FLClientResolver, FLServerEngine
-from py_mtlf.core.fl_workspace import FLWorkspace
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.wire.internal_api import (
@@ -205,7 +205,6 @@ class Server:
                         {
                             "participant_nf_instance_id": NODE_ID,
                             "training_sample_count": 1,
-                            "local_artifact_digest": "4" * 64,
                         }
                     ],
                     "aggregated_training_sample_count": 1,

@@ -20,16 +20,16 @@ from py_mtlf.core.accuracy_policy import AccuracyPolicy, RetrainIntent, ScopeRef
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.federated_trainer import FederatedTrainer
-from py_mtlf.core.fl_artifacts import (
+from py_mtlf.core.fl.artifacts import (
     RoundInputArtifact,
     RoundLocalAccuracyCheckMetadata,
     RoundLocalArtifact,
     RoundLocalHierarchyAggregateMetadata,
     RoundLocalResultType,
-    ValidationSummary,
     validate_fl_artifact,
-    wape,
+    validate_model_compatibility,
 )
+from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.fl_experiment import (
     ExperimentLifecycle,
     ExperimentRegistryError,
@@ -41,17 +41,13 @@ from py_mtlf.core.fl_orchestration import (
     FlatParticipantScope,
     MonitorParticipantSelection,
 )
-from py_mtlf.core.fl_workspace import (
-    FLWorkspace,
-    FLWorkspaceArtifact,
-    validate_model_compatibility,
-)
 from py_mtlf.core.model_records import ParticipantSampleCount
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
 from py_mtlf.core.publication import PublicationCoordinator, ValidatedCandidate
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
+from py_mtlf.core.validation_evidence import ValidationSummary, wape
 from py_mtlf.wire.features import (
     HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
     feature_mask,
@@ -2172,7 +2168,6 @@ class FLServerEngine:
                 {
                     "participant_nf_instance_id": metadata.participant_nf_instance_id,
                     "training_sample_count": metadata.training_sample_count,
-                    "local_artifact_digest": artifact.key,
                 }
             )
         aggregate = FederatedTrainer.aggregate(base, tuple(local_bundles))

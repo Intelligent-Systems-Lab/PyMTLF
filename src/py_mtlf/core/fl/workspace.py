@@ -20,8 +20,9 @@ import torch
 from py_mtlf.clients.artifacts import ArtifactDownloader
 from py_mtlf.config import ArtifactSettings, FederatedLearningSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.fl_artifacts import (
+from py_mtlf.core.fl.artifacts import (
     FLArtifactContract,
+    FLArtifactContractError,
     validate_fl_artifact_manifest,
 )
 from py_mtlf.core.fl_hierarchy import normalize_plan_id
@@ -41,10 +42,6 @@ class FLWorkspaceError(RuntimeError):
 
 
 class FLArtifactIntegrityError(FLWorkspaceError):
-    pass
-
-
-class FLArtifactContractError(FLWorkspaceError):
     pass
 
 
@@ -633,27 +630,6 @@ class FLWorkspace:
             or repository_root.is_relative_to(root)
         ):
             raise FLWorkspaceError("FL workspace root is unsafe")
-
-
-def validate_model_compatibility(base: LoadedBundle, candidate: LoadedBundle) -> None:
-    contract_fields = (
-        "workload_profile",
-        "analytics_event",
-        "model_interoperability",
-        "runtime_compatibility",
-        "model",
-        "inference",
-    )
-    if any(base.manifest.get(field) != candidate.manifest.get(field) for field in contract_fields):
-        raise FLArtifactContractError("FL artifact model contract is incompatible")
-    base_state = base.model.state_dict()
-    candidate_state = candidate.model.state_dict()
-    if set(base_state) != set(candidate_state):
-        raise FLArtifactContractError("FL artifact parameter keys are incompatible")
-    for name, value in base_state.items():
-        other = candidate_state[name]
-        if value.shape != other.shape or value.dtype != other.dtype:
-            raise FLArtifactContractError("FL artifact parameter shape or dtype is incompatible")
 
 
 def _write_bundle(path: Path, files: dict[str, bytes]) -> None:

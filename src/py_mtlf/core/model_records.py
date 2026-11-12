@@ -11,7 +11,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from py_mtlf.core.fl_artifacts import HierarchyValidation, ValidationSummary
+from py_mtlf.core.validation_evidence import HierarchyValidation, ValidationSummary
 from py_mtlf.models import SHA256_PATTERN
 
 

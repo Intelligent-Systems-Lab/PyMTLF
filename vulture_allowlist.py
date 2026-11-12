@@ -79,7 +79,7 @@ _.max_attempts  # unused variable
 # config.py: permanent, called from run.py and tools/, outside the scanned src/
 _.load_settings  # unused function
 
-# core/bundle_builder.py, core/fl_workspace.py, core/seed_import.py: permanent, assigned on
+# core/bundle_builder.py, core/fl/workspace.py, core/seed_import.py: permanent, assigned on
 #  tarfile.TarInfo, read by tarfile
 _.mtime  # unused attribute
 
@@ -90,16 +90,10 @@ _.gid  # unused attribute
 _.uname  # unused attribute
 _.gname  # unused attribute
 
-# core/fl_artifacts.py: permanent, artifact manifest fields validated with extra="forbid";
+# core/fl/artifacts.py: permanent, artifact manifest fields validated with extra="forbid";
 #  peers write them and the deployment harnesses read them
 _.artifact_role  # unused variable
 _.model_identity  # unused variable
-
-# core/fl_artifacts.py: artifact manifest fields only PyMTLF writes and nothing reads; removed by
-#  U4
-_.local_artifact_digest  # unused variable
-_.lower_round_ind  # unused variable
-_.lower_global_artifact_digest  # unused variable
 
 # core/fl_experiment.py: called only from tests (O-03); removed by U5
 _.is_retired  # unused method

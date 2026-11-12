@@ -17,13 +17,13 @@ from py_mtlf.config import (
 from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
 from py_mtlf.core.federated_trainer import FederatedTrainer
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_server import (
     FLClientCandidate,
     FLParticipant,
     FLProcess,
     FLServerEngine,
 )
-from py_mtlf.core.fl_workspace import FLWorkspace
 from py_mtlf.core.image_classification import (
     ImageClassificationDataset,
     ImageClassificationEvaluator,

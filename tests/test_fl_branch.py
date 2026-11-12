@@ -11,7 +11,7 @@ from py_mtlf.clients.nwdaf_context import (
 from py_mtlf.config import ExperimentRecordingSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl_artifacts import RoundGlobalArtifact
+from py_mtlf.core.fl.artifacts import RoundGlobalArtifact
 from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
 from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyNodeRole,
@@ -406,7 +406,6 @@ def _lower_global(tmp_path, round_indicator: int, *, process_id="lower-process")
                     {
                         "participant_nf_instance_id": LEAF_A,
                         "training_sample_count": 1,
-                        "local_artifact_digest": "8" * 64,
                     }
                 ],
                 "aggregated_training_sample_count": 1,

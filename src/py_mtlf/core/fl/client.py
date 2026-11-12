@@ -26,15 +26,19 @@ from py_mtlf.core.fl.admission import (
     reject_retained_instruction,
     reject_topology_update,
 )
+from py_mtlf.core.fl.artifacts import (
+    RoundInputArtifact,
+    validate_fl_artifact_manifest,
+    validate_model_compatibility,
+)
 from py_mtlf.core.fl.client_notify import Delivery, Outcome, ParentNotifier, deadline_after
 from py_mtlf.core.fl.model_fetch import ModelFetcher
-from py_mtlf.core.fl_artifacts import RoundInputArtifact, validate_fl_artifact_manifest
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_experiment import (
     ExperimentLifecycle,
     ExperimentRegistryError,
     FLExperimentRegistry,
 )
-from py_mtlf.core.fl_workspace import FLWorkspace, validate_model_compatibility
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.features import (

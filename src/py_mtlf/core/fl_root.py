@@ -16,7 +16,8 @@ from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import FLServerSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl_artifacts import RoundLocalResultType
+from py_mtlf.core.fl.artifacts import RoundLocalResultType
+from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.fl_candidate_orchestration import (
     CandidatePool,
     CandidateStatusCause,
@@ -52,7 +53,6 @@ from py_mtlf.core.fl_server import (
     ProtocolPreparationTarget,
 )
 from py_mtlf.core.fl_topology import TopologyBranchGroupAssignment, TopologyPlanner
-from py_mtlf.core.fl_workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.fl_topology import (
