@@ -63,6 +63,25 @@ class NwdafMonitorResolver:
         instances = result.get("nfInstances")
         if not isinstance(validity, int) or validity < 0 or not isinstance(instances, list):
             raise ValueError("NRF discovery returned a malformed SearchResult")
+        candidates = self._monitor_candidates(instances, nf_instance_id)
+        candidates.sort()
+        selected = None
+        if candidates:
+            selected = SelectedTarget(
+                nfInstanceId=candidates[0][0],
+                nfServiceInstanceId=candidates[0][1],
+                serviceName="nnwdaf-mlmodelmonitor",
+                apiRoot=candidates[0][2],
+            )
+        with self._lock:
+            self._cached[nf_instance_id] = selected
+            self._expires_at[nf_instance_id] = now + validity if validity > 0 else now
+        return selected
+
+    def _monitor_candidates(
+        self, instances: list, nf_instance_id: str
+    ) -> list[tuple[str, str, str]]:
+        """(instance id, service instance id, api root) of each registered Model Monitor service."""
         candidates: list[tuple[str, str, str]] = []
         for profile in instances:
             if not isinstance(profile, dict):
@@ -98,19 +117,7 @@ class NwdafMonitorResolver:
                             self._normalize_api_root(str(api_root)),
                         )
                     )
-        candidates.sort()
-        selected = None
-        if candidates:
-            selected = SelectedTarget(
-                nfInstanceId=candidates[0][0],
-                nfServiceInstanceId=candidates[0][1],
-                serviceName="nnwdaf-mlmodelmonitor",
-                apiRoot=candidates[0][2],
-            )
-        with self._lock:
-            self._cached[nf_instance_id] = selected
-            self._expires_at[nf_instance_id] = now + validity if validity > 0 else now
-        return selected
+        return candidates
 
     @staticmethod
     def _supports_analytics(profile: dict) -> bool:

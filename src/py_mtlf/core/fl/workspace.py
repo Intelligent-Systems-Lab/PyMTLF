@@ -377,33 +377,10 @@ class FLWorkspace:
         owner_plan_id: str | None = None,
     ) -> FLWorkspaceArtifact:
         self.cleanup_expired()
-        weights = np.empty(len(model.state_dict()), dtype=object)
-        weights[:] = [value.detach().cpu().numpy() for value in model.state_dict().values()]
-        weights_stream = io.BytesIO()
-        np.save(weights_stream, weights, allow_pickle=True)
-        components = {
-            "model.py": base.model_source,
-            "model.npy": weights_stream.getvalue(),
-        }
-        expected_files = required_bundle_files(base.manifest)
-        if "scaler.pkl" in expected_files:
-            if not base.scaler_source:
-                raise RuntimeError("FL base bundle has no preserved scaler source")
-            components["scaler.pkl"] = base.scaler_source
-        manifest = dict(base.manifest)
-        for key in (
-            "artifact_role",
-            "fl_metadata",
-            "model_identity",
-            "result_type",
-        ):
-            manifest.pop(key, None)
-        manifest.update(metadata)
+        components = _model_components(base, model)
+        manifest = _round_manifest(base, metadata)
         contract = validate_fl_artifact_manifest(manifest)
-        files = {
-            "config.json": json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(),
-            **components,
-        }
+        files = {"config.json": _manifest_bytes(manifest), **components}
 
         directory = (
             self._root
@@ -621,6 +598,36 @@ class FLWorkspace:
             raise FLWorkspaceError("FL workspace root is unsafe")
 
 
+def _model_components(base: LoadedBundle, model: torch.nn.Module) -> dict[str, bytes]:
+    """The model source and the weights of model, plus the scaler the base bundle carries."""
+    weights = np.empty(len(model.state_dict()), dtype=object)
+    weights[:] = [value.detach().cpu().numpy() for value in model.state_dict().values()]
+    weights_stream = io.BytesIO()
+    np.save(weights_stream, weights, allow_pickle=True)
+    components = {
+        "model.py": base.model_source,
+        "model.npy": weights_stream.getvalue(),
+    }
+    if "scaler.pkl" in required_bundle_files(base.manifest):
+        if not base.scaler_source:
+            raise RuntimeError("FL base bundle has no preserved scaler source")
+        components["scaler.pkl"] = base.scaler_source
+    return components
+
+
+def _round_manifest(base: LoadedBundle, metadata: dict[str, object]) -> dict[str, object]:
+    """The base manifest with the FL role, metadata and identity replaced by metadata."""
+    manifest = dict(base.manifest)
+    for key in ("artifact_role", "fl_metadata", "model_identity", "result_type"):
+        manifest.pop(key, None)
+    manifest.update(metadata)
+    return manifest
+
+
+def _manifest_bytes(manifest: dict[str, object]) -> bytes:
+    return json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+
+
 def _write_bundle(path: Path, files: dict[str, bytes]) -> None:
     with (
         path.open("wb") as raw,
@@ -711,6 +718,15 @@ def _validated_manifest(manifest_bytes: bytes | None) -> dict[str, object]:
         profile = workload_profile(manifest)
     except ValueError as error:
         raise FLArtifactContractError(str(error)) from error
+    _check_common_manifest_fields(manifest)
+    if profile is WorkloadProfile.UE_COMMUNICATION_FORECASTING:
+        _check_traffic_manifest(manifest)
+    else:
+        _check_image_manifest(manifest)
+    return manifest
+
+
+def _check_common_manifest_fields(manifest: dict[str, object]) -> None:
     if (
         not isinstance(manifest.get("model_interoperability"), str)
         or not manifest["model_interoperability"].strip()
@@ -722,29 +738,32 @@ def _validated_manifest(manifest_bytes: bytes | None) -> dict[str, object]:
         raise FLArtifactContractError("FL artifact model contract is required")
     if not isinstance(manifest.get("inference"), dict):
         raise FLArtifactContractError("FL artifact inference contract is required")
-    if profile is WorkloadProfile.UE_COMMUNICATION_FORECASTING:
-        if not isinstance(manifest.get("analytics_event"), str) or not manifest["analytics_event"]:
-            raise FLArtifactContractError("FL artifact analytics_event is required")
-        expected_names = {
-            manifest.get("MODEL_SCRIPT"),
-            manifest.get("MODEL_PATH"),
-            manifest.get("SCALER_PATH"),
-        }
-        if expected_names != {"model.py", "model.npy", "scaler.pkl"}:
-            raise FLArtifactContractError("FL artifact component filenames are invalid")
-    else:
-        if manifest.get("analytics_event") != IMAGE_CLASSIFICATION_EVENT:
-            raise FLArtifactContractError(
-                f"image classification artifact requires {IMAGE_CLASSIFICATION_EVENT}"
-            )
-        if (
-            manifest.get("MODEL_SCRIPT") != "model.py"
-            or manifest.get("MODEL_PATH") != "model.npy"
-            or "SCALER_PATH" in manifest
-        ):
-            raise FLArtifactContractError("FL artifact component filenames are invalid")
-        try:
-            validate_image_manifest(manifest)
-        except ValueError as error:
-            raise FLArtifactContractError(str(error)) from error
-    return manifest
+
+
+def _check_traffic_manifest(manifest: dict[str, object]) -> None:
+    if not isinstance(manifest.get("analytics_event"), str) or not manifest["analytics_event"]:
+        raise FLArtifactContractError("FL artifact analytics_event is required")
+    expected_names = {
+        manifest.get("MODEL_SCRIPT"),
+        manifest.get("MODEL_PATH"),
+        manifest.get("SCALER_PATH"),
+    }
+    if expected_names != {"model.py", "model.npy", "scaler.pkl"}:
+        raise FLArtifactContractError("FL artifact component filenames are invalid")
+
+
+def _check_image_manifest(manifest: dict[str, object]) -> None:
+    if manifest.get("analytics_event") != IMAGE_CLASSIFICATION_EVENT:
+        raise FLArtifactContractError(
+            f"image classification artifact requires {IMAGE_CLASSIFICATION_EVENT}"
+        )
+    if (
+        manifest.get("MODEL_SCRIPT") != "model.py"
+        or manifest.get("MODEL_PATH") != "model.npy"
+        or "SCALER_PATH" in manifest
+    ):
+        raise FLArtifactContractError("FL artifact component filenames are invalid")
+    try:
+        validate_image_manifest(manifest)
+    except ValueError as error:
+        raise FLArtifactContractError(str(error)) from error

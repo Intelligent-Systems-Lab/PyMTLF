@@ -6,34 +6,6 @@
   },
   "exceptions": [
     {
-      "path": "src/py_mtlf/core/fl/workspace.py",
-      "rule": "function-lines",
-      "function": "FLWorkspace.publish",
-      "max": 85,
-      "reason": "85 lines now: workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup; removed by U6"
-    },
-    {
-      "path": "src/py_mtlf/core/nwdaf_discovery.py",
-      "rule": "function-lines",
-      "function": "NwdafMonitorResolver.resolve",
-      "max": 92,
-      "reason": "92 lines now: resolves the Model Monitor service of a consumer's NWDAF, a closed-loop module outside the unification; split during the final cleanup; removed by U6"
-    },
-    {
-      "path": "src/py_mtlf/core/fl/publication.py",
-      "rule": "function-lines",
-      "function": "PublicationCoordinator._store_in_adrf",
-      "max": 125,
-      "reason": "125 lines now: closed-loop publication module outside the unification; split during the final cleanup; removed by U6"
-    },
-    {
-      "path": "src/py_mtlf/core/training_data.py",
-      "rule": "function-lines",
-      "function": "TrainingDatasetBuilder._observations",
-      "max": 92,
-      "reason": "92 lines now: dataset builder is outside the unification; split during the final cleanup; removed by U6"
-    },
-    {
       "path": "tests/test_publication.py",
       "rule": "function-lines",
       "function": "test_store_in_adrf_uses_go_proxy_and_persists_exact_reference",

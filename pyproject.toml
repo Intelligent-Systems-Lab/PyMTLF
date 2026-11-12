@@ -70,19 +70,6 @@ max-public-methods = 20
 "src/**" = ["SLF001"]  # rule applies to tests/ only
 "tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
 "src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
-# workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup (U6)
-"src/py_mtlf/core/fl/workspace.py" = [
-    "C901",  # too complex (_validated_manifest); U6
-]
-# closed-loop publication module outside the unification; split during the final cleanup (U6)
-"src/py_mtlf/core/fl/publication.py" = [
-    "C901",  # too complex (_store_in_adrf); U6
-    "PLR0915",  # too many statements (_store_in_adrf); U6
-]
-# dataset builder is outside the unification; split during the final cleanup (U6)
-"src/py_mtlf/core/training_data.py" = [
-    "C901",  # too complex (_observations); U6
-]
 # covers workspace internals; rewritten against the public interface during the final cleanup (U6)
 "tests/test_fl_workspace.py" = [
     "SLF001",  # 3 private-member accesses; U6

@@ -1,13 +1,14 @@
 import logging
 import math
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import numpy as np
 
 from py_mtlf.config import FittingSettings
-from py_mtlf.core.dataset import DatasetSnapshot
+from py_mtlf.core.dataset import DatasetRecord, DatasetSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,56 @@ class _Bucket:
     sums: dict[str, float]
     rate_sums: dict[str, float]
     rate_counts: dict[str, int]
+
+
+@dataclass
+class _Skipped:
+    """How many items of a snapshot's records were left out, by reason."""
+
+    malformed_items: int = 0
+    invalid_timestamps: int = 0
+    outside_window: int = 0
+    invalid_measurements: int = 0
+
+    @property
+    def total(self) -> int:
+        return (
+            self.malformed_items
+            + self.invalid_timestamps
+            + self.outside_window
+            + self.invalid_measurements
+        )
+
+
+def _new_bucket() -> _Bucket:
+    return _Bucket(
+        sums={field: 0.0 for field, _source in _VOLUME_FIELDS},
+        rate_sums={field: 0.0 for field, _source, _kind in _RATE_FIELDS},
+        rate_counts={field: 0 for field, _source, _kind in _RATE_FIELDS},
+    )
+
+
+def _notification_items(record: object) -> Iterator[object]:
+    """The notificationItems of every UPF event notification in one stored record."""
+    data_notif = record.get("dataNotif") if isinstance(record, dict) else None
+    notifications = data_notif.get("upfEventNotifs", []) if isinstance(data_notif, dict) else []
+    for notification in notifications:
+        if isinstance(notification, dict):
+            yield from notification.get("notificationItems", [])
+
+
+def _bucket_rows(buckets: dict[datetime, _Bucket]) -> tuple[tuple[datetime, np.ndarray], ...]:
+    """One feature row per timestamp, in time order; rows that are not finite and >= 0 drop."""
+    rows = []
+    for timestamp, bucket in sorted(buckets.items()):
+        values = dict(bucket.sums)
+        for field in bucket.rate_sums:
+            count = bucket.rate_counts[field]
+            values[field] = bucket.rate_sums[field] / count if count else 0.0
+        row = np.asarray([values[field] for field in FEATURE_ORDER], dtype=np.float64)
+        if np.isfinite(row).all() and (row >= 0).all():
+            rows.append((timestamp, row))
+    return tuple(rows)
 
 
 class TrainingDatasetBuilder:
@@ -281,93 +332,64 @@ class TrainingDatasetBuilder:
         snapshot: DatasetSnapshot,
     ) -> dict[str, tuple[tuple[datetime, np.ndarray], ...]]:
         scope_buckets: dict[str, dict[datetime, _Bucket]] = defaultdict(dict)
-        malformed_items = 0
-        invalid_timestamps = 0
-        outside_window = 0
-        invalid_measurements = 0
+        skipped = _Skipped()
         for dataset_record in snapshot.records:
-            record = dataset_record.record
-            data_notif = record.get("dataNotif") if isinstance(record, dict) else None
-            notifications = (
-                data_notif.get("upfEventNotifs", []) if isinstance(data_notif, dict) else []
-            )
-            for notification in notifications:
-                items = (
-                    notification.get("notificationItems", [])
-                    if isinstance(notification, dict)
-                    else []
-                )
-                for item in items:
-                    if not isinstance(item, dict):
-                        malformed_items += 1
-                        continue
-                    timestamp = self._timestamp(
-                        item.get("startTime") or item.get("timeStamp"),
-                        dataset_record.measurement_time,
-                    )
-                    if timestamp is None:
-                        invalid_timestamps += 1
-                        continue
-                    if not (
-                        snapshot.time_window.start_time
-                        <= timestamp
-                        <= snapshot.time_window.stop_time
-                    ):
-                        outside_window += 1
-                        continue
-                    measurements = item.get("userDataUsageMeasurements", [])
-                    if not isinstance(measurements, list):
-                        malformed_items += 1
-                        continue
-                    for measurement in measurements:
-                        values, rates = self._measurement(measurement)
-                        if values is None:
-                            invalid_measurements += 1
-                            continue
-                        for scope_key in dataset_record.scope_keys:
-                            bucket = scope_buckets[scope_key].setdefault(
-                                timestamp,
-                                _Bucket(
-                                    sums={field: 0.0 for field, _source in _VOLUME_FIELDS},
-                                    rate_sums={
-                                        field: 0.0 for field, _source, _kind in _RATE_FIELDS
-                                    },
-                                    rate_counts={
-                                        field: 0 for field, _source, _kind in _RATE_FIELDS
-                                    },
-                                ),
-                            )
-                            for field, value in values.items():
-                                bucket.sums[field] += value
-                            for field, value in rates.items():
-                                if value is not None:
-                                    bucket.rate_sums[field] += value
-                                    bucket.rate_counts[field] += 1
-        malformed = malformed_items + invalid_timestamps + outside_window + invalid_measurements
-        if malformed:
+            for item in _notification_items(dataset_record.record):
+                self._add_item(item, dataset_record, snapshot, scope_buckets, skipped)
+        if skipped.total:
             logger.warning(
                 "Training record conversion skipped observations count=%s "
                 "malformed_items=%s invalid_timestamps=%s outside_window=%s "
                 "invalid_measurements=%s",
-                malformed,
-                malformed_items,
-                invalid_timestamps,
-                outside_window,
-                invalid_measurements,
+                skipped.total,
+                skipped.malformed_items,
+                skipped.invalid_timestamps,
+                skipped.outside_window,
+                skipped.invalid_measurements,
             )
-        output: dict[str, tuple[tuple[datetime, np.ndarray], ...]] = {}
-        for scope_key, buckets in scope_buckets.items():
-            rows = []
-            for timestamp, bucket in sorted(buckets.items()):
-                values = dict(bucket.sums)
-                for field in bucket.rate_sums:
-                    count = bucket.rate_counts[field]
-                    values[field] = bucket.rate_sums[field] / count if count else 0.0
-                row = np.asarray([values[field] for field in FEATURE_ORDER], dtype=np.float64)
-                if np.isfinite(row).all() and (row >= 0).all():
-                    rows.append((timestamp, row))
-            output[scope_key] = tuple(rows)
-        return output
+        return {
+            scope_key: _bucket_rows(buckets) for scope_key, buckets in scope_buckets.items()
+        }
+
+    def _add_item(
+        self,
+        item: object,
+        dataset_record: DatasetRecord,
+        snapshot: DatasetSnapshot,
+        scope_buckets: dict[str, dict[datetime, _Bucket]],
+        skipped: _Skipped,
+    ) -> None:
+        """Add one UPF notification item to the buckets of the scopes its record serves."""
+        if not isinstance(item, dict):
+            skipped.malformed_items += 1
+            return
+        timestamp = self._timestamp(
+            item.get("startTime") or item.get("timeStamp"),
+            dataset_record.measurement_time,
+        )
+        if timestamp is None:
+            skipped.invalid_timestamps += 1
+            return
+        if not (snapshot.time_window.start_time <= timestamp <= snapshot.time_window.stop_time):
+            skipped.outside_window += 1
+            return
+        measurements = item.get("userDataUsageMeasurements", [])
+        if not isinstance(measurements, list):
+            skipped.malformed_items += 1
+            return
+        for measurement in measurements:
+            values, rates = self._measurement(measurement)
+            if values is None:
+                skipped.invalid_measurements += 1
+                continue
+            for scope_key in dataset_record.scope_keys:
+                bucket = scope_buckets[scope_key].setdefault(timestamp, _new_bucket())
+                for field, value in values.items():
+                    bucket.sums[field] += value
+                for field, value in rates.items():
+                    if value is not None:
+                        bucket.rate_sums[field] += value
+                        bucket.rate_counts[field] += 1
 
     @staticmethod
     def _measurement(
