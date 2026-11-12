@@ -26,6 +26,12 @@ def candidate_payload() -> dict:
         "suppFeats": "4",
         "mlCorreId": "training-1",
         "mLPreFlag": True,
+        "mLModelInfos": [
+            {
+                "event": "UE_COMMUNICATION",
+                "mLFileAddr": {"mLModelUrl": "http://root.example/internal/v1/artifacts/base"},
+            }
+        ],
         "mLModelTrainInfos": [
             {
                 "dataAvReq": {"inpEvents": [{"upfEvent": "USER_DATA_USAGE_TRENDS"}]},

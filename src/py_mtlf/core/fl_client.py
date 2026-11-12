@@ -246,6 +246,7 @@ class FLClientEngine:
         validate_fl_subscription(value)
         candidate_contract = has_candidate_subscription_fields(value)
         if candidate_contract:
+            _require_base_model_reference(value)
             self._reject_retained_instruction(value)
             _reject_multi_round_branch(value)
             context = self._nwdaf_context.get()
@@ -903,7 +904,7 @@ class FLClientEngine:
             notification = NwdafMLModelTrainNotif(
                 notifCorreId=value.notification_correlation_id,
                 mlCorreId=value.ml_correlation_id,
-                mLModelInfos=(value.ml_model_infos or [])[:1] or None,
+                mLModelInfos=value.ml_model_infos[:1],
                 fl_topology_report=report,
             )
         self._enqueue_delivery(current, notification, FLClientState.PREPARED)
@@ -1954,6 +1955,14 @@ class FLClientEngine:
     ) -> bool:
         return left.model_dump(by_alias=True, exclude_none=True, mode="json") == right.model_dump(
             by_alias=True, exclude_none=True, mode="json"
+        )
+
+
+def _require_base_model_reference(value: NwdafMLModelTrainSubsc) -> None:
+    """D19: hierarchical preparation carries the base model reference that the node echoes back."""
+    if not value.ml_model_infos:
+        raise RequirementsError(
+            [InvalidParameter("mLModelInfos", "is required for hierarchical preparation")]
         )
 
 

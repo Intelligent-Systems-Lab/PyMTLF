@@ -661,20 +661,13 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
         service.close()
 
 
-def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_path):
-    delivered = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        delivered.append(json.loads(request.content))
-        return httpx.Response(204, request=request)
-
+def test_protocol_preparation_without_base_model_reference_is_rejected(tmp_path):
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
-    training = ModelTrainingClient(go_api(handler), 30)
     settings = FLClientSettings(
         workload={"profile": "image_classification"},
         training_data={
@@ -691,25 +684,17 @@ def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_
         context,
         Mock(),
         Mock(),
-        training=training,
+        training=unreachable_training(),
         branch_coordinator=Mock(),
         round_model_distribution=Mock(),
     )
     payload = protocol_leaf_preparation_payload()
     payload.pop("mLModelInfos")
     try:
-        resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            resource = service.get(resource.subscription_id)
-            if resource.state is FLClientState.PREPARED:
-                break
-            time.sleep(0.01)
+        with pytest.raises(RequirementsError) as captured:
+            service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
 
-        assert resource.state is FLClientState.PREPARED
-        assert resource.representation.supported_features == "4"
-        assert len(delivered) == 1
-        assert "mLModelInfos" not in delivered[0]
+        assert [item.parameter for item in captured.value.violations] == ["mLModelInfos"]
     finally:
         service.close()
 
