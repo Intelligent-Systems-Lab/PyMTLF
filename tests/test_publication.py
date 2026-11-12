@@ -13,14 +13,14 @@ from nwdaf_context import context_client, go_api
 from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.config import PublicationSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
+from py_mtlf.core.fl.publication import (
+    PublicationCoordinator,
+)
 from py_mtlf.core.model_records import (
     CatalogValidationSummary,
     ParticipantSampleCount,
     PendingPublication,
     PublicationState,
-)
-from py_mtlf.core.publication import (
-    PublicationCoordinator,
 )
 from py_mtlf.core.validation_evidence import (
     HierarchyBranchValidation,

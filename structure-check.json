@@ -27,7 +27,7 @@
       "reason": "92 lines now: resolves the Model Monitor service of a consumer's NWDAF, a closed-loop module outside the unification; split during the final cleanup; removed by U6"
     },
     {
-      "path": "src/py_mtlf/core/publication.py",
+      "path": "src/py_mtlf/core/fl/publication.py",
       "rule": "function-lines",
       "function": "PublicationCoordinator._store_in_adrf",
       "max": 125,

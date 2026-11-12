@@ -19,6 +19,7 @@ from test_publication import ADRF_ID, DIGEST, pending_publication
 
 from py_mtlf.clients.go import GoApi
 from py_mtlf.clients.model_monitor import ModelMonitorClient
+from py_mtlf.core.fl.publication import PublicationCoordinator
 from py_mtlf.core.model_records import (
     AdrfReference,
     CompletedRevision,
@@ -33,7 +34,6 @@ from py_mtlf.core.monitor_store import (
     MonitorRegistrationStore,
     MonitorSubscriptionProjectionStore,
 )
-from py_mtlf.core.publication import PublicationCoordinator
 from py_mtlf.wire.ml_model_monitor import MLModelMonitorRegistration
 from py_mtlf.wire.private import SelectedTarget
 
@@ -127,7 +127,7 @@ def test_monitor_route_lines_carry_the_ids_the_harness_extracts(settings, caplog
 
 
 def test_scope_adoption_logs_the_model_and_whether_cutover_completed(tmp_path, caplog):
-    caplog.set_level("INFO", logger="py_mtlf.core.publication")
+    caplog.set_level("INFO", logger="py_mtlf.core.fl.publication")
     publication = pending_publication().model_copy(
         update={
             "state": PublicationState.CUTOVER_PENDING,

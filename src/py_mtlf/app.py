@@ -54,16 +54,17 @@ from py_mtlf.core.fl.coordinator import (
     TrainingRequest,
 )
 from py_mtlf.core.fl.discovery import NodeResolver
+from py_mtlf.core.fl.final_validation import FinalValidation
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.monitor_planner import MonitorScopePlanner
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.publication import PublicationCoordinator
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
 from py_mtlf.core.fl.topology import StaticTopology
 from py_mtlf.core.fl.topology_planner import TopologyPlanner
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_server import ClosedLoop, FLServerEngine
 from py_mtlf.core.model_records import (
     CompletedRevision,
     DurableModelState,
@@ -82,7 +83,6 @@ from py_mtlf.core.monitor_store import (
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
 from py_mtlf.core.provision_store import ProvisionResourceStore
-from py_mtlf.core.publication import PublicationCoordinator
 from py_mtlf.core.seed_catalog import SeedCatalog
 from py_mtlf.models import PrivateError
 from py_mtlf.wire.internal_api import ADRF_RETRIEVAL_CALLBACK_PATH
@@ -469,15 +469,13 @@ def _coordinator(
                 recorder=services.recorder,
             )
     else:
-        tail = FLServerEngine(
+        tail = FinalValidation(
             server_settings,
-            ClosedLoop(
-                services.accuracy_policy,
-                services.catalog,
-                services.publication,
-                services.provision_notifications,
-            ),
             services.workspace,
+            services.accuracy_policy,
+            services.catalog,
+            services.publication,
+            services.provision_notifications,
         )
         closed_loop = ClosedLoopHooks(
             services.accuracy_policy, tail.conclude, tail.mark_scope_adopted

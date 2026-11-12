@@ -19,9 +19,9 @@ from harness_log_lines import assert_logged
 
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
 from py_mtlf.core.fl.coordinator import ClosedLoopHooks
+from py_mtlf.core.fl.final_validation import FinalValidation
 from py_mtlf.core.fl.monitor_planner import MonitorScopePlanner
 from py_mtlf.core.fl.participant import FLProcedureState
-from py_mtlf.core.fl_server import ClosedLoop, FLServerEngine
 
 TAI = {"tais": [{"plmnId": {"mcc": "466", "mnc": "92"}, "tac": "000001"}]}
 
@@ -57,6 +57,7 @@ class Flat:
     def __init__(self, tmp_path, *, round_count: int = 2, final_validation=None) -> None:
         self.policy = Mock()
         self.publication = Mock()
+        self.provision_notifications = Mock()
         self.publication.publish.return_value = SimpleNamespace(model_id=2, version_key=(FAMILY, 2))
         self.rig = Rig(
             tmp_path,
@@ -71,10 +72,13 @@ class Flat:
         )
 
     def closed_loop(self, rig: Rig) -> ClosedLoopHooks:
-        engine = FLServerEngine(
+        engine = FinalValidation(
             rig.world.settings,
-            ClosedLoop(self.policy, rig.catalog, self.publication),
             rig.world.server_workspace,
+            self.policy,
+            rig.catalog,
+            self.publication,
+            self.provision_notifications,
         )
         return ClosedLoopHooks(self.policy, engine.conclude, engine.mark_scope_adopted)
 

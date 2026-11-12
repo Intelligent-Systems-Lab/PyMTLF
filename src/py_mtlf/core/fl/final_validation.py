@@ -1,7 +1,8 @@
 """B's closed loop after the rounds: final validation, publication and the cutover.
 
-FLCoordinator runs the rounds; this module owns what B does with the candidate they produced.
-The split of final validation into its own module is left to the final cleanup.
+FLCoordinator runs the rounds; this module owns what B does with the candidate they produced:
+the validation round on the Clients' frozen data (mLAccChkFlg), the WAPE comparison and the
+performance gate, then the call to publication that starts the cutover.
 """
 
 import logging
@@ -22,10 +23,10 @@ from py_mtlf.core.fl.artifacts import (
 from py_mtlf.core.fl.coordinator import Conclusion, TrainingRequest
 from py_mtlf.core.fl.participant import FLProcedureState
 from py_mtlf.core.fl.procedure import FLProcedure
+from py_mtlf.core.fl.publication import PublicationCoordinator, ValidatedCandidate
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.model_records import ParticipantSampleCount
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
-from py_mtlf.core.publication import PublicationCoordinator, ValidatedCandidate
 from py_mtlf.core.seed_catalog import CatalogModel, FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
@@ -33,17 +34,6 @@ from py_mtlf.core.validation_evidence import ValidationSummary, wape
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class ClosedLoop:
-    """What B's closed loop contributes around the rounds: the trigger, the base model and
-    the publication of the result."""
-
-    policy: AccuracyPolicy
-    catalog: ModelCatalog
-    publication: PublicationCoordinator | None = None
-    provision_notifications: ProvisionNotificationDispatcher | None = None
 
 
 @dataclass(frozen=True)
@@ -55,21 +45,25 @@ class GateVerdict:
     rejection_reasons: tuple[str, ...]
 
 
-class FLServerEngine:
+class FinalValidation:
     def __init__(
-        self, server_settings: FLServerSettings, loop: ClosedLoop, workspace: FLWorkspace
+        self,
+        server_settings: FLServerSettings,
+        workspace: FLWorkspace,
+        policy: AccuracyPolicy,
+        catalog: ModelCatalog,
+        publication: PublicationCoordinator,
+        provision_notifications: ProvisionNotificationDispatcher,
     ) -> None:
         self._server_settings = server_settings
-        self._policy = loop.policy
-        self._catalog = loop.catalog
         self._workspace = workspace
-        self._publication = loop.publication
-        self._provision_notifications = loop.provision_notifications
+        self._policy = policy
+        self._catalog = catalog
+        self._publication = publication
+        self._provision_notifications = provision_notifications
         self._loader = TrustedBundleLoader()
 
     def mark_scope_adopted(self, family_key: FamilyKey, model_id: int, scope_key: str) -> bool:
-        if self._publication is None:
-            return False
         return self._publication.mark_scope_adopted(family_key, model_id, scope_key)
 
     def conclude(
@@ -93,8 +87,6 @@ class FLServerEngine:
                 procedure.ml_correlation_id,
                 verdict.rejection_reasons,
             )
-        elif self._publication is None:
-            state, published = FLProcedureState.CANDIDATE_READY, None
         else:
             progress(FLProcedureState.PUBLISHING, None)
             state, published = self._publish(
@@ -263,8 +255,7 @@ class FLServerEngine:
             published.version_key,
             request.required_cutover_scope_keys,
         )
-        if self._provision_notifications is not None:
-            self._provision_notifications.reconcile_family(request.model_family_id)
+        self._provision_notifications.reconcile_family(request.model_family_id)
         state = (
             FLProcedureState.CUTOVER_PENDING
             if request.required_cutover_scope_keys

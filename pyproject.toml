@@ -79,7 +79,7 @@ max-public-methods = 20
     "C901",  # too complex (_validated_manifest); U6
 ]
 # closed-loop publication module outside the unification; split during the final cleanup (U6)
-"src/py_mtlf/core/publication.py" = [
+"src/py_mtlf/core/fl/publication.py" = [
     "C901",  # too complex (_store_in_adrf); U6
     "PLR0915",  # too many statements (_store_in_adrf); U6
 ]
@@ -153,13 +153,14 @@ type = "layers"
 containers = ["py_mtlf.core.fl"]
 exhaustive = true
 layers = [
+    "final_validation",
     "coordinator | topology_planner | monitor_planner | branch | local_training",
     "workloads",
     "client",
     "admission | client_notify | model_fetch | procedure_table",
     "procedure",
     "training_ops",
-    "participant | round_model_adrf | candidates",
+    "participant | round_model_adrf | candidates | publication",
     "workspace | discovery | topology",
     "artifacts",
 ]
