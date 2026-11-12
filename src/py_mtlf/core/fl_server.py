@@ -368,7 +368,7 @@ class FLServerEngine:
         self._correlations: dict[str, str] = {}
         self._generation = 0
         self._executor = ThreadPoolExecutor(
-            max_workers=server_settings.max_active_processes,
+            max_workers=1,
             thread_name_prefix="fl-server",
         )
         self._futures: set[Future] = set()
@@ -445,29 +445,11 @@ class FLServerEngine:
             stale_generation = process.generation != self._generation
             if not stale_generation:
                 self._processes[process.process_id] = process
-                active = sum(
-                    item.state
-                    not in {
-                        FLServerState.CANDIDATE_READY,
-                        FLServerState.VALIDATION_REJECTED,
-                        FLServerState.CUTOVER_PENDING,
-                        FLServerState.COMPLETE,
-                        FLServerState.FAILED,
-                    }
-                    for item in self._processes.values()
-                )
         if stale_generation:
             process.state = FLServerState.FAILED
             process.failure = "containing NWDAF process generation changed"
             self._finish_experiment(process)
             raise FLServerAdmissionClosedError(process.failure)
-        if active > self._server_settings.max_active_processes:
-            process.state = FLServerState.FAILED
-            process.failure = "FL Server process capacity is exhausted"
-            self._finish_experiment(process)
-            with self._lock:
-                self._processes.pop(process.process_id, None)
-            raise FLServerProcessConflictError(process.failure)
         try:
             future = self._executor.submit(self._run, process)
         except Exception as error:
