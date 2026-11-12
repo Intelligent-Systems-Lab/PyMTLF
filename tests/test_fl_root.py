@@ -1,3 +1,9 @@
+"""FLRootCoordinator with its FLProcedure played by ProcedureStub over a scripted mock.
+
+U5 replaces the Root with FLCoordinator and rewrites these tests against a real FLProcedure
+with httpx.MockTransport fakes, as test_fl_procedure.py does.
+"""
+
 import json
 import threading
 from dataclasses import dataclass

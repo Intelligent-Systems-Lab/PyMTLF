@@ -69,8 +69,8 @@ def discover(scope: FlatParticipantScope, _interoperability: str):
 
 
 class Flat:
-    def __init__(self, tmp_path, *, round_count: int) -> None:
-        self.world = World(tmp_path, round_count=round_count)
+    def __init__(self, tmp_path, *, round_count: int, final_validation: dict | None = None) -> None:
+        self.world = World(tmp_path, round_count=round_count, final_validation=final_validation)
         for client in self.world.clients.values():
             client.auto_prepare = True
         self.policy = Mock()
@@ -182,3 +182,65 @@ def test_a_client_failing_a_round_fails_the_process_and_deletes_every_subscripti
     assert [client.deleted for client in flat.world.clients.values()] == [1, 1]
     flat.policy.complete_retrain.assert_called_once_with(FAMILY)
     assert_logged(caplog.text, "process_started", "preparation_complete", "process_failed")
+
+
+# (base, candidate) absolute error sums over 10 actual units, per Client; WAPE = error / 10.
+@pytest.mark.parametrize(
+    ("errors", "enforce", "state", "reasons"),
+    [
+        pytest.param(
+            {CLIENT_A: (2.0, 5.0), CLIENT_B: (5.0, 2.0)},
+            True,
+            FLServerState.VALIDATION_REJECTED,
+            ("triggering_scope_not_improved", "aggregate_not_improved"),
+            id="trigger scope not improved, gate enforced",
+        ),
+        pytest.param(
+            {CLIENT_A: (9.0, 1.0), CLIENT_B: (2.0, 4.0)},
+            True,
+            FLServerState.VALIDATION_REJECTED,
+            ("scope_regression_exceeded:scope-b",),
+            id="another scope regressed beyond the limit, gate enforced",
+        ),
+        pytest.param(
+            {CLIENT_A: (9.0, 1.0), CLIENT_B: (2.0, 2.1)},
+            True,
+            FLServerState.CUTOVER_PENDING,
+            (),
+            id="regression of 0.01 stays within the 0.02 limit",
+        ),
+        pytest.param(
+            {CLIENT_A: (2.0, 5.0), CLIENT_B: (5.0, 2.0)},
+            False,
+            FLServerState.CUTOVER_PENDING,
+            ("triggering_scope_not_improved", "aggregate_not_improved"),
+            id="gate only observed, candidate published with its rejection reasons",
+        ),
+    ],
+)
+def test_final_validation_gate_decides_between_rejection_and_publication(
+    tmp_path, errors, enforce, state, reasons
+):
+    flat = Flat(
+        tmp_path,
+        round_count=1,
+        final_validation={"enforce_performance_gate": enforce, "max_scope_wape_regression": 0.02},
+    )
+    try:
+        flat.world.validation_errors.update(errors)
+
+        process = flat.run()
+
+        assert process.state is state
+        assert process.gate_rejection_reasons == reasons
+        assert process.gate_would_accept is (not reasons)
+        if state is FLServerState.VALIDATION_REJECTED:
+            flat.publication.publish.assert_not_called()
+        else:
+            (candidate,) = [call.args[0] for call in flat.publication.publish.call_args_list]
+            assert candidate.gate_would_accept is (not reasons)
+            assert candidate.gate_rejection_reasons == reasons
+        # Either way the Clients' subscriptions end with the process.
+        assert [client.deleted for client in flat.world.clients.values()] == [1, 1]
+    finally:
+        flat.close()

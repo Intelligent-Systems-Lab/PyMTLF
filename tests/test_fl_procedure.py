@@ -129,9 +129,18 @@ class FakeClient:
 
 
 class World:
-    def __init__(self, tmp_path: Path, *, adrf: bool = True, round_count: int = 1) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        adrf: bool = True,
+        round_count: int = 1,
+        final_validation: dict | None = None,
+    ) -> None:
         self.tmp_path = tmp_path
         self.adrf = adrf
+        # (base, candidate) absolute error sums a Client reports in its final validation.
+        self.validation_errors: dict[str, tuple[float, float]] = {}
         self.requests: list[httpx.Request] = []
         self.bodies: list[dict] = []
         self.files: dict[str, bytes] = {}
@@ -157,7 +166,9 @@ class World:
         self.server_workspace = _workspace(tmp_path / "server", self.files, "http://server.example")
         context = context_client(nf_instance_id=SERVER_ID)
         self.settings = FLServerSettings(
-            round_count=round_count, delay_policy={"max_extensions": 1, "max_extension_seconds": 5}
+            round_count=round_count,
+            final_validation=final_validation or {},
+            delay_policy={"max_extensions": 1, "max_extension_seconds": 5},
         )
         self.table = FLProcedureTable(
             server_settings=self.settings,
@@ -304,6 +315,7 @@ class World:
     def validation_result(self, client: FakeClient, patch: dict) -> dict:
         """The Client's ACCURACY_CHECK result: the candidate is better than the base."""
         correlation_id = client.creates[0]["mlCorreId"]
+        base_error, candidate_error = self.validation_errors.get(client.nf_id, (5.0, 2.0))
         scope = TrainingScopeDescriptor.from_training_request(
             NwdafMLModelTrainSubsc.model_validate(client.creates[0]), 0
         )
@@ -327,8 +339,11 @@ class World:
                         "evaluation_sample_count": 10,
                         "start_time": "2026-11-13T00:00:00Z",
                         "end_time": "2026-11-13T00:10:00Z",
-                        "base": {"absolute_error_sum": 5.0, "absolute_actual_sum": 10.0},
-                        "candidate": {"absolute_error_sum": 2.0, "absolute_actual_sum": 10.0},
+                        "base": {"absolute_error_sum": base_error, "absolute_actual_sum": 10.0},
+                        "candidate": {
+                            "absolute_error_sum": candidate_error,
+                            "absolute_actual_sum": 10.0,
+                        },
                     },
                 },
             },

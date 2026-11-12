@@ -15,7 +15,7 @@
       "path": "tests/test_fl_root.py",
       "rule": "file-lines",
       "max": 1983,
-      "reason": "1983 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "1983 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "src/py_mtlf/app.py",
@@ -106,49 +106,49 @@
       "rule": "function-lines",
       "function": "root_coordinator",
       "max": 132,
-      "reason": "132 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "132 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "test_protocol_root_initial_preparation_failure_uses_next_branch_candidate",
       "max": 126,
-      "reason": "126 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "126 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "test_protocol_root_replaces_failed_branch_without_retained_result",
       "max": 167,
-      "reason": "167 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "167 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_aggregate",
       "max": 170,
-      "reason": "170 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "170 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "test_protocol_root_continues_while_replacement_prepares_and_adopts_next_cohort",
       "max": 234,
-      "reason": "234 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "234 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges",
       "max": 184,
-      "reason": "184 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "184 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "test_protocol_root_candidate_exhaustion_follows_remaining_readiness",
       "max": 104,
-      "reason": "104 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
+      "reason": "104 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
     },
     {
       "path": "tests/test_fl_topology.py",
