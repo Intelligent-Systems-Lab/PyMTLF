@@ -1,9 +1,11 @@
 import io
 import json
+import logging
 import tarfile
 from pathlib import Path
 
 import pytest
+from harness_log_lines import assert_logged
 
 from py_mtlf.config import (
     FederatedLearningSettings,
@@ -98,3 +100,19 @@ def bundle_path(tmp_path: Path) -> Path:
     path = tmp_path / "bundle.tar.gz"
     build_bundle(path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def harness_log_lines(request):
+    """Assert the harness log lines named by @pytest.mark.harness_logs(...) after the test."""
+    marker = request.node.get_closest_marker("harness_logs")
+    if marker is None:
+        yield
+        return
+    caplog = request.getfixturevalue("caplog")
+    caplog.set_level(logging.INFO)
+    yield
+    assert_logged(
+        "\n".join(record.getMessage() for record in caplog.get_records("call")),
+        *marker.args,
+    )

@@ -916,6 +916,7 @@ def test_assignment_rejects_duplicate_exact_training_service_candidates():
         _assign((scope("scope-a", "000001", target_id),), (first, second))
 
 
+@pytest.mark.harness_logs("process_failed")
 def test_flat_discovery_validates_every_participant_before_preparation_dispatch(tmp_path):
     first_id = "11111111-1111-4111-8111-111111111111"
     second_id = "22222222-2222-4222-8222-222222222222"
@@ -1404,6 +1405,7 @@ def test_final_validation_rejects_owned_candidate_url_mismatch_without_download(
         ),
     ],
 )
+@pytest.mark.harness_logs("final_validation_evaluated")
 def test_final_validation_uses_owned_candidate_and_applies_trigger_semantics(
     tmp_path,
     trigger_source,
@@ -1548,6 +1550,7 @@ def test_final_validation_uses_owned_candidate_and_applies_trigger_semantics(
         orchestrator.close()
 
 
+@pytest.mark.harness_logs("cutover_complete")
 def test_cutover_pending_process_releases_slot_only_after_scope_adoption(tmp_path):
     registry = FLExperimentRegistry()
     policy = Mock()

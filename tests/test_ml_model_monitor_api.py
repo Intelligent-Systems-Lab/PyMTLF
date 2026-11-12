@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 from nwdaf_context import context_client, recovering_context_client
 
@@ -129,6 +130,7 @@ def test_orphan_monitor_notification_does_not_update_accuracy_policy(settings):
     assert app.state.accuracy_policy.snapshot() == before
 
 
+@pytest.mark.harness_logs("accuracy_report_processed")
 def test_notification_correlates_subscription_and_updates_policy(settings):
     app = create_app(settings)
     app.state.accuracy_policy = AccuracyPolicy(settings.accuracy_policy, CatalogStub())

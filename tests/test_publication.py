@@ -274,6 +274,7 @@ def test_store_in_flight_probes_existing_record_without_reposting():
     client.close()
 
 
+@pytest.mark.harness_logs("model_published")
 def test_restart_reannounces_cutover_pending_publication():
     cutover = pending_publication().model_copy(
         update={

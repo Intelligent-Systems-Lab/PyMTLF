@@ -384,6 +384,7 @@ def test_terminal_status_is_bounded_and_expires(tmp_path):
     assert coordinator.get(REQUEST_ID) is None
 
 
+@pytest.mark.harness_logs("process_started", "preparation_complete", "round_aggregated")
 def test_static_manual_runs_server_publication_and_cleanup_without_cutover(tmp_path):
     base_path = tmp_path / "base.tar.gz"
     base_path.write_bytes(b"base")

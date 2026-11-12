@@ -1618,6 +1618,7 @@ def workspace_with_base_archive(tmp_path) -> Mock:
     ],
     ids=("enough-samples", "below-minNumSamples", "no-adrf-in-nrf"),
 )
+@pytest.mark.harness_logs("client_preparation_terminal")
 def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
     tmp_path,
     minimum_samples,
@@ -1825,6 +1826,7 @@ def test_accuracy_check_patch_enters_validation_without_training(tmp_path):
         service.close()
 
 
+@pytest.mark.harness_logs("client_final_validation_ready")
 def test_final_validation_uses_configured_training_device(
     tmp_path,
     monkeypatch,
@@ -1904,6 +1906,7 @@ def test_final_validation_uses_configured_training_device(
         service.close()
 
 
+@pytest.mark.harness_logs("client_local_result_ready")
 def test_flat_round_and_final_validation_reuse_the_prepared_snapshot(
     tmp_path,
     monkeypatch,
