@@ -6,7 +6,7 @@ import torch
 from sklearn.preprocessing import StandardScaler
 
 from py_mtlf.config import FittingSettings
-from py_mtlf.core.federated_trainer import FederatedTrainer
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.training_data import FEATURE_ORDER, ScopeTrainingData, TrainingDataset
 

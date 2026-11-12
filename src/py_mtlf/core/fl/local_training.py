@@ -5,13 +5,13 @@ from typing import Protocol
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.artifacts import (
     RoundGlobalArtifact,
     validate_fl_artifact_manifest,
     validate_model_compatibility,
 )
 from py_mtlf.core.fl.client import ClientJob, RoundInput
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.fl.workloads import Evaluation, TrainingData
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader

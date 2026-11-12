@@ -36,7 +36,6 @@ from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
 from py_mtlf.core.dataset import DatasetCoordinator
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.client import FLClientEngine, FLClientResource, FLClientState, LocalWork
 from py_mtlf.core.fl.client_notify import ParentNotifier
@@ -45,6 +44,7 @@ from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.seed_import import build_seed_bundle

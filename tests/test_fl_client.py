@@ -33,8 +33,8 @@ from fl_client_world import (
 from harness_log_lines import assert_logged
 
 from py_mtlf.config import NotificationSettings
-from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.client import FLClientCapacityError, FLClientState
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc, NwdafMLModelTrainSubscPatch
 from py_mtlf.wire.training_errors import InvalidMessageError, RequirementsError

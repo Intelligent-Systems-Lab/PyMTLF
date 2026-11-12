@@ -14,7 +14,6 @@ from py_mtlf.config import (
     FittingSettings,
 )
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
-from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.artifacts import (
     LocalResultExpectation,
     RoundLocalResultType,
@@ -22,6 +21,7 @@ from py_mtlf.core.fl.artifacts import (
     check_round_input,
     weighted_aggregate,
 )
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.image_classification import (
     ImageClassificationDataset,

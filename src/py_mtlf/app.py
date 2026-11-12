@@ -42,7 +42,6 @@ from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactRepository
 from py_mtlf.core.dataset import DatasetCoordinator
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.client import FLClientEngine
 from py_mtlf.core.fl.client_notify import ParentNotifier
@@ -63,6 +62,7 @@ from py_mtlf.core.fl.publication import PublicationCoordinator
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
 from py_mtlf.core.fl.topology import StaticTopology
 from py_mtlf.core.fl.topology_planner import TopologyPlanner
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.model_records import (

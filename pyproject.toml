@@ -70,10 +70,6 @@ max-public-methods = 20
 "src/**" = ["SLF001"]  # rule applies to tests/ only
 "tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
 "src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
-# trainer moves to core/fl/trainer.py unchanged in behavior; split during the final cleanup (U6)
-"src/py_mtlf/core/federated_trainer.py" = [
-    "PLR0915",  # too many statements (train); U6
-]
 # workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup (U6)
 "src/py_mtlf/core/fl/workspace.py" = [
     "C901",  # too complex (_validated_manifest); U6
@@ -163,6 +159,7 @@ layers = [
     "participant | round_model_adrf | candidates | publication",
     "workspace | discovery | topology",
     "artifacts",
+    "trainer",
 ]
 ignore_imports = []
 

@@ -8,7 +8,7 @@ from sklearn.preprocessing import StandardScaler
 
 from py_mtlf.config import FittingSettings
 from py_mtlf.core import trainer as trainer_module
-from py_mtlf.core.federated_trainer import FederatedTrainer
+from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.trainer import LoadedBundle, resolve_device, wape_sums
 from py_mtlf.core.training_data import FEATURE_ORDER, ScopeTrainingData, TrainingDataset
 
