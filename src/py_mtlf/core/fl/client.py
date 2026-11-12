@@ -134,9 +134,8 @@ class FLClientResource:
     state: FLClientState
     scope: TrainingScopeDescriptor
     reservation_id: str
-    work: LocalWork | None  # None when flTopology came without negotiated feature 3
+    work: LocalWork
     inputs: PreparedInputs = field(default_factory=PreparedInputs)
-    last_error: str = ""
     work_slot: bool = False
     callback_slot: bool = False
 
@@ -200,10 +199,19 @@ class FLClientEngine:
             return self._view(self._required(subscription_id))
 
     def create(self, subscription_id: str, value: NwdafMLModelTrainSubsc) -> FLClientResource:
+        if value.fl_topology is not None and not includes_feature(
+            value.supported_features or "", HIERARCHICAL_FL_ORCHESTRATION_FEATURE
+        ):
+            # TS 29.500 6.6.2: the fields of a feature that was not negotiated take no effect, so
+            # the request is a flat FL Client request.
+            value = value.model_copy(update={"fl_topology": None}, deep=True)
         validate_fl_subscription(value)
         work = self._admit(value)
-        hierarchical = work is not None and value.fl_topology is not None
-        accepted = feature_mask(HIERARCHICAL_FL_ORCHESTRATION_FEATURE) if hierarchical else ""
+        accepted = (
+            feature_mask(HIERARCHICAL_FL_ORCHESTRATION_FEATURE)
+            if value.fl_topology is not None
+            else ""
+        )
         # TS 29.520 5.5.6 (suppFeats): the 201 response always carries the negotiated suppFeats.
         value = value.model_copy(
             update={
@@ -212,6 +220,7 @@ class FLClientEngine:
             deep=True,
         )
         persistent, _operation = split_candidate_operations(value)
+        self._reject_bound_branch_takeover(persistent.ml_correlation_id or "")
         try:
             reservation = self._experiments.reserve_client(
                 subscription_id, persistent.ml_correlation_id or ""
@@ -288,8 +297,7 @@ class FLClientEngine:
             return
         ml_correlation_id = resource.representation.ml_correlation_id or ""
         try:
-            if resource.work is not None:
-                resource.work.cancel(ml_correlation_id)
+            resource.work.cancel(ml_correlation_id)
             self._workspace.release_plan(ml_correlation_id)
         except (RuntimeError, ValueError):
             # Section 3.5: a failed cleanup is logged, not retried.
@@ -298,11 +306,8 @@ class FLClientEngine:
             )
         self._leave_experiment(resource)
 
-    def _admit(self, value: NwdafMLModelTrainSubsc) -> LocalWork | None:
-        """Return the LocalWork for an accepted Create, or None when feature 3 is not negotiated.
-
-        A request without flTopology that the local work cannot serve is rejected with 403.
-        """
+    def _admit(self, value: NwdafMLModelTrainSubsc) -> LocalWork:
+        """Return the LocalWork for an accepted Create; a request it cannot serve gets 403."""
         node = value.fl_topology
         if node is not None:
             reject_retained_instruction(value)
@@ -313,18 +318,31 @@ class FLClientEngine:
         violations = preparation_violations(value, self._settings.callback_deadline_margin_seconds)
         if violations:
             raise RequirementsError(violations)
-        offered = includes_feature(
-            value.supported_features or "", HIERARCHICAL_FL_ORCHESTRATION_FEATURE
-        )
-        work = self._branch if node is not None and offered and node.children else self._local
-        if node is None:
-            violations = work.violations(value)
-            if violations:
-                raise RequirementsError(violations)
-            return work
-        if not offered or work is None or work.violations(value):
-            return None
+        work = self._branch if node is not None and node.children else self._local
+        if work is None:
+            raise RequirementsError(
+                [InvalidParameter("flTopology.children", "this FL Client does not act as a Branch")]
+            )
+        violations = work.violations(value)
+        if violations:
+            raise RequirementsError(violations)
         return work
+
+    def _reject_bound_branch_takeover(self, ml_correlation_id: str) -> None:
+        """Refuse a Create for a procedure a Branch resource has bound, before any change.
+
+        A bound Branch leaves its experiment only through cleanup (_leave_experiment), which
+        a new parent's Create cannot start; section 3.6 rebinds Leaves, never a Branch.
+        """
+        experiment = self._experiments.active()
+        if (
+            experiment is not None
+            and experiment.plan_id is not None
+            and experiment.upper_client_ml_correlation_id == ml_correlation_id
+        ):
+            raise RequirementsError(
+                [InvalidParameter("mlCorreId", "is bound to a Branch resource of this FL Client")]
+            )
 
     def _insert(self, resource: FLClientResource) -> list[FLClientResource]:
         """Store a new resource and start its preparation; return the resources it replaces.
@@ -339,16 +357,12 @@ class FLClientEngine:
                 for item in self._resources.values()
             ):
                 raise ValueError("notifCorreId must be unique")
-            replaced = (
-                [
-                    item
-                    for item in self._resources.values()
-                    if item.state is not FLClientState.SUPERSEDED
-                    and item.representation.ml_correlation_id == value.ml_correlation_id
-                ]
-                if resource.work is not None
-                else []
-            )
+            replaced = [
+                item
+                for item in self._resources.values()
+                if item.state is not FLClientState.SUPERSEDED
+                and item.representation.ml_correlation_id == value.ml_correlation_id
+            ]
             self._acquire_slots(resource, replaced)
             self._resources[resource.subscription_id] = resource
             try:
@@ -377,9 +391,6 @@ class FLClientEngine:
             previous = (resource.representation, resource.scope, resource.state)
             resource.representation = persistent.model_copy(deep=True)
             resource.scope = scope
-            if resource.work is None:
-                resource.state = FLClientState.READY
-                return self._view(resource)
             self._acquire_slots(resource, [])
             try:
                 self._start(resource)
@@ -393,10 +404,6 @@ class FLClientEngine:
         """Start the operation the representation asks for; the caller holds the lock."""
         value = resource.representation
         target: Callable[[FLClientResource, int | None], None]
-        if resource.work is None:
-            resource.state = FLClientState.READY
-            self._release_slots(resource)
-            return
         if value.ml_preparation_flag:
             resource.state, target = FLClientState.PREPARING, self._run_preparation
         elif value.ml_accuracy_check_flag is not None or value.skip_fl_indicator is not None:
@@ -417,7 +424,6 @@ class FLClientEngine:
     def _run_preparation(self, resource: FLClientResource, round_indicator: int | None) -> None:
         job = self._job(resource)
         try:
-            assert resource.work is not None
             report = resource.work.prepare(job)
             # D19: the notification echoes mLModelInfos[0]; a hierarchical node adds its report.
             notification = NwdafMLModelTrainNotif(
@@ -437,7 +443,6 @@ class FLClientEngine:
     def _run_round(self, resource: FLClientResource, round_indicator: int | None) -> None:
         job = self._job(resource)
         try:
-            assert resource.work is not None
             round_input = self._round_input(job)
             if job.inputs.base is None:
                 # Image and Branch work do not download the base at preparation (D21); the
@@ -455,7 +460,6 @@ class FLClientEngine:
     def _run_validation(self, resource: FLClientResource, round_indicator: int | None) -> None:
         job = self._job(resource)
         try:
-            assert resource.work is not None
             artifact = self._models.fetch(
                 job.value.ml_model_infos[0],
                 job.value.ml_correlation_id or "",
@@ -483,6 +487,13 @@ class FLClientEngine:
             raise RuntimeError("FL round input is not a ROUND_INPUT artifact")
         if contract.fl_metadata.ml_corre_id != job.value.ml_correlation_id:
             raise RuntimeError("FL round input belongs to another procedure")
+        if (
+            job.value.fl_topology is None
+            and contract.fl_metadata.round_ind != job.value.round_indicator
+        ):
+            # B: a flat round input is the Server's own round. A Leaf or Branch receives the
+            # Root's reference forwarded unchanged, whose round may differ (A-S5).
+            raise RuntimeError("FL round input identity does not match the command")
         return RoundInput(bundle=bundle, artifact=artifact, contract=contract, model=model)
 
     def _job(self, resource: FLClientResource) -> ClientJob:
@@ -528,7 +539,6 @@ class FLClientEngine:
             if not current:
                 return
             resource.state = FLClientState.FAILED
-            resource.last_error = str(error)
             self._cancel_delay(resource.subscription_id)
         self._deliver(resource, _termination(resource.representation), FLClientState.FAILED)
 
@@ -543,11 +553,9 @@ class FLClientEngine:
         def finished(outcome: Outcome) -> None:
             with self._lock:
                 if self._is_live(resource) and outcome.status != "ABANDONED":
-                    if outcome.status == "SUCCESS":
-                        resource.state = success_state
-                    else:
-                        resource.state = FLClientState.FAILED
-                        resource.last_error = f"callback delivery failed: {outcome.detail}"
+                    resource.state = (
+                        success_state if outcome.status == "SUCCESS" else FLClientState.FAILED
+                    )
                 self._release_callback_slot(resource)
 
         self._notifier.deliver(
@@ -591,10 +599,6 @@ class FLClientEngine:
                     outcome.status_code,
                 )
             elif outcome.status == "FAILED":
-                with self._lock:
-                    old.last_error = (
-                        f"superseded termination delivery remains pending: {outcome.detail}"
-                    )
                 logger.warning(
                     "Superseded FL Client termination delivery remains pending "
                     "subscription_id=%s error=%s",
@@ -693,11 +697,7 @@ class FLClientEngine:
             delivery = self._delivery(
                 resource, notification, self._settings.callback_deadline_margin_seconds
             )
-        outcome = self._notifier.notify(delivery, wanted=lambda: True)
-        if outcome.status not in {"SUCCESS", "ABANDONED"}:
-            with self._lock:
-                if self._resources.get(resource.subscription_id) is resource:
-                    resource.last_error = f"delay callback delivery failed: {outcome.detail}"
+        self._notifier.notify(delivery, wanted=lambda: True)
 
     def _acquire_slots(self, resource: FLClientResource, donors: list[FLClientResource]) -> None:
         """Give the resource a work and a callback slot, taken over from a donor that holds one

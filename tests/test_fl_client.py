@@ -29,6 +29,7 @@ from fl_client_world import (
 from harness_log_lines import assert_logged
 
 from py_mtlf.config import NotificationSettings
+from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.client import FLClientCapacityError, FLClientState
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc, NwdafMLModelTrainSubscPatch
@@ -150,6 +151,18 @@ def adrf_go(*, adrf: bool = True) -> FakeGo:
     )
 
 
+class RecordingTrainer(FederatedTrainer):
+    """The real trainer, keeping the local objective each round asked for."""
+
+    def __init__(self, settings) -> None:
+        super().__init__(settings)
+        self.objectives: list[tuple[int, float | None]] = []
+
+    def train(self, base, dataset, *, epochs, proximal_mu=None):
+        self.objectives.append((epochs, proximal_mu))
+        return super().train(base, dataset, epochs=epochs, proximal_mu=proximal_mu)
+
+
 @pytest.fixture
 def world(tmp_path):
     go, artifacts = Go(), Artifacts()
@@ -184,7 +197,7 @@ def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
         # TS 29.520: the 201 representation carries suppFeats even when nothing was negotiated.
         assert created.representation.supported_features == "0"
         notification = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
-        resource = wait_state(engine, "sub-a", expected_state)
+        wait_state(engine, "sub-a", expected_state)
     finally:
         engine.close()
         datasets.shutdown()
@@ -206,16 +219,17 @@ def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
         assert "state=PREPARED records=2 " in caplog.text
     else:
         assert notification["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
-        assert expected_error in resource.last_error
     assert expected_error in caplog.text
     assert_logged(caplog.text, "client_preparation_terminal")
 
 
-def prepared_traffic_client(tmp_path, world):
+def prepared_traffic_client(tmp_path, world, trainer=None):
     go, artifacts, server = world
     base_url, base = server.base("initial", None, TRAFFIC_INTEROPERABILITY)
     datasets = new_coordinator(adrf_go())
-    engine = client_engine(tmp_path, go, artifacts, traffic_settings(), datasets=datasets)
+    engine = client_engine(
+        tmp_path, go, artifacts, traffic_settings(), datasets=datasets, trainer=trainer
+    )
     engine.create("sub-a", traffic_preparation(base_url))
     wait_state(engine, "sub-a", FLClientState.PREPARED)
     return engine, datasets, base
@@ -226,14 +240,16 @@ def prepared_traffic_client(tmp_path, world):
 def test_flat_round_and_final_validation_use_the_prepared_data(tmp_path, world, caplog, transport):
     caplog.set_level("INFO")
     go, _artifacts, server = world
-    engine, datasets, base = prepared_traffic_client(tmp_path, world)
+    trainer = RecordingTrainer(traffic_settings().training)
+    engine, datasets, base = prepared_traffic_client(tmp_path, world, trainer)
 
     def delivered(url: str) -> dict:
         model = file_model("UE_COMMUNICATION", url)
         return server.through_adrf(url, "UE_COMMUNICATION") if transport == "mLModelAdrf" else model
 
     try:
-        engine.patch("sub-a", round_patch(delivered(server.round_input(PROCESS, base, 0)), 0))
+        round_input = server.round_input(PROCESS, base, 0, epochs=3)
+        engine.patch("sub-a", round_patch(delivered(round_input), 0))
         result = go.wait_for(lambda item: item.get("roundInd") == 0)
         wait_state(engine, "sub-a", FLClientState.READY)
         candidate = delivered(server.round_global(PROCESS, base, 0))
@@ -245,6 +261,8 @@ def test_flat_round_and_final_validation_use_the_prepared_data(tmp_path, world, 
     finally:
         engine.close()
         datasets.shutdown()
+    # B-S8: the epochs of the round input, plain FedAvg; validation trains nothing.
+    assert trainer.objectives == [(3, None)]
     local = published_manifest(tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
     assert local["result_type"] == "TRAINING"
     assert local["fl_metadata"]["round_ind"] == 0
@@ -258,6 +276,29 @@ def test_flat_round_and_final_validation_use_the_prepared_data(tmp_path, world, 
     assert check["fl_metadata"]["evaluation"]["evaluation_stage"] == "FINAL_VALIDATION"
     assert check["fl_metadata"]["evaluation"]["start_time"] == "2026-07-01T00:00:00+00:00"
     assert_logged(caplog.text, "client_local_result_ready", "client_final_validation_ready")
+
+
+def test_flat_round_input_of_another_round_is_terminated_with_the_command_round(tmp_path, world):
+    go, _artifacts, server = world
+    trainer = RecordingTrainer(traffic_settings().training)
+    engine, datasets, base = prepared_traffic_client(tmp_path, world, trainer)
+    stale = file_model("UE_COMMUNICATION", server.round_input(PROCESS, base, 1))
+    try:
+        engine.patch("sub-a", round_patch(stale, 2))
+        termination = go.wait_for(lambda item: "termTrainReq" in item)
+        wait_state(engine, "sub-a", FLClientState.FAILED)
+    finally:
+        engine.close()
+        datasets.shutdown()
+    # B: a flat round input is the Server's model of that round; another round's is not
+    # trained on, and the termination names the round that failed.
+    assert trainer.objectives == []
+    assert termination == {
+        "notifCorreId": "prep-a",
+        "mlCorreId": PROCESS,
+        "roundInd": 2,
+        "termTrainReq": "NOT_AVAILABLE_ML_TRAIN",
+    }
 
 
 def test_leaf_preparation_echoes_base_reference_without_reading_model_or_data(tmp_path, world):
@@ -290,11 +331,17 @@ def test_leaf_round_trains_the_local_shard_on_an_adrf_delivered_model(tmp_path, 
     # A's harness evaluates every Leaf's local model on held-out data (LEAF_LOCAL).
     held_out = mnist_shard(tmp_path / "held-out.npz", 3)
     records = recorder(tmp_path, validation={"dataset": "mnist", "path": held_out, "batch_size": 2})
+    settings = image_settings(tmp_path)
+    trainer = RecordingTrainer(settings.training)
     engine = client_engine(
-        tmp_path, go, artifacts, image_settings(tmp_path), experiment_recorder=records
+        tmp_path, go, artifacts, settings, trainer=trainer, experiment_recorder=records
     )
+    topology = {**LEAF_TOPOLOGY, "reportAfter": {"count": 2, "unit": "epoch"}}
     try:
-        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        engine.create(
+            "sub-a",
+            NwdafMLModelTrainSubsc.model_validate(leaf_preparation(flTopology=topology)),
+        )
         wait_state(engine, "sub-a", FLClientState.PREPARED)
         model = server.through_adrf(server.round_input(PROCESS, base, 3), IMAGE_EVENT)
         # A Branch forwards the Root's round model, so the Leaf's roundInd may differ (A-S5).
@@ -304,6 +351,9 @@ def test_leaf_round_trains_the_local_shard_on_an_adrf_delivered_model(tmp_path, 
         engine.close()
         records.close()
     assert "termTrainReq" not in result
+    # A-T3: reportAfter epochs and the FedProx proximalMu of flTopology, not the round input's
+    # epochs.
+    assert trainer.objectives == [(2, 0.01)]
     local = published_manifest(tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
     assert local["fl_metadata"]["training_sample_count"] == 4
     assert local["fl_metadata"]["dataset_evidence"] == {
@@ -376,12 +426,16 @@ def test_preparation_requirements_are_the_same_for_flat_and_hierarchical(
             ),
             ["mLEventSubscs[0].modelInterInfo", "mLEventSubscs[0].modelInterInfo"],
         ),
+        (
+            leaf_preparation(
+                mLEventSubscs=[{"mLEvent": IMAGE_EVENT, "mLEventFilter": {}, "modelInterInfo": "x"}]
+            ),
+            ["mLEventSubscs[0]"],
+        ),
     ],
-    ids=("traffic-event", "other-dataset"),
+    ids=("traffic-event", "other-dataset", "leaf-other-contract"),
 )
-def test_flat_create_the_local_workload_cannot_serve_is_forbidden(
-    tmp_path, world, payload, parameters
-):
+def test_create_the_local_workload_cannot_serve_is_forbidden(tmp_path, world, payload, parameters):
     go, artifacts, _server = world
     engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
     try:
@@ -390,38 +444,6 @@ def test_flat_create_the_local_workload_cannot_serve_is_forbidden(
     finally:
         engine.close()
     assert [item.parameter for item in captured.value.violations] == parameters
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        {"suppFeats": ""},
-        {"mLEventSubscs": [{"mLEvent": IMAGE_EVENT, "mLEventFilter": {}, "modelInterInfo": "x"}]},
-    ],
-    ids=("feature-not-offered", "unsupported-image-contract"),
-)
-def test_topology_without_negotiated_feature_creates_a_resource_without_work(
-    tmp_path, world, values
-):
-    go, artifacts, _server = world
-    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
-    try:
-        created = engine.create(
-            "sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation(**values))
-        )
-        # D21: the parent fails a participant that did not negotiate feature 3.
-        assert int(created.representation.supported_features or "0", 16) == 0
-        assert created.state is FLClientState.READY
-        with pytest.raises(RequirementsError) as captured:
-            engine.patch(
-                "sub-a",
-                NwdafMLModelTrainSubscPatch.model_validate({"retainedResultReq": False}),
-            )
-        engine.delete("sub-a")
-    finally:
-        engine.close()
-    assert [item.parameter for item in captured.value.violations] == ["suppFeats"]
-    assert go.notifications == []
 
 
 def test_hierarchical_create_rejects_unsupported_instructions(tmp_path, world):
@@ -496,7 +518,7 @@ def test_leaf_rebind_replaces_the_old_resource_when_the_new_create_is_accepted(
         engine.create("new", rebound())
         wait_state(engine, "new", FLClientState.PREPARED)
         if old_kept:
-            old = wait_state(engine, "old", FLClientState.SUPERSEDED)
+            wait_state(engine, "old", FLClientState.SUPERSEDED)
             with pytest.raises(RuntimeError):
                 engine.patch("old", round_patch(file_model(IMAGE_EVENT, "http://x.example"), 0))
             engine.delete("old")
@@ -515,7 +537,7 @@ def test_leaf_rebind_replaces_the_old_resource_when_the_new_create_is_accepted(
     if old_parent_answer == 502:
         assert "Discarded superseded FL Client resource after explicit delivery" in caplog.text
     if old_parent_answer == 0:
-        assert "unreachable" in old.last_error
+        assert "Superseded FL Client termination delivery remains pending" in caplog.text
 
 
 @pytest.mark.parametrize("retire", ["delete", "rebind"])
@@ -625,10 +647,9 @@ def test_result_notification_gives_up_when_a_resend_would_pass_max_res_time(tmp_
     payload = leaf_preparation(mLTrainRepInfo={"maxResTime": 2})
     try:
         engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
-        failed = wait_state(engine, "sub-a", FLClientState.FAILED)
+        wait_state(engine, "sub-a", FLClientState.FAILED)
     finally:
         engine.close()
-    assert failed.last_error == "callback delivery failed: callback returned 502"
     assert len(go.notifications) == 1
 
 
@@ -749,9 +770,8 @@ def test_branch_work_runs_only_with_feature_3_and_children(
         topology["children"] = [{"nfInstanceId": CHILD, "priority": 1}]
     payload = leaf_preparation(suppFeats=supported_features, flTopology=topology)
     try:
-        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
-        if supported_features:
-            notification = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
+        created = engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
+        notification = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
         engine.delete("sub-a")
     finally:
         engine.close()
@@ -761,3 +781,8 @@ def test_branch_work_runs_only_with_feature_3_and_children(
         assert notification["flTopologyReport"]["children"][0]["nfInstanceId"] == CHILD
     elif supported_features:
         assert "children" not in notification["flTopologyReport"]
+    else:
+        # TS 29.500 6.6.2: without feature 3 flTopology takes no effect; a flat Client.
+        assert int(created.representation.supported_features or "0", 16) == 0
+        assert created.representation.fl_topology is None
+        assert "flTopologyReport" not in notification

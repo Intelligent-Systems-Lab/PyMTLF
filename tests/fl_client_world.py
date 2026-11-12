@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -155,13 +156,15 @@ class Server:
         self._artifacts.files[metadata.url] = metadata.path.read_bytes()
         return metadata.url, TrustedBundleLoader().load(metadata)
 
-    def round_input(self, process: str, base: LoadedBundle, round_ind: int) -> str:
+    def round_input(
+        self, process: str, base: LoadedBundle, round_ind: int, *, epochs: int = 1
+    ) -> str:
         published = self.workspace.publish_round_input(
             process_id=process,
             server_nf_instance_id=SERVER_ID,
             round_indicator=round_ind,
             base=base,
-            epochs=1,
+            epochs=epochs,
         )
         self._artifacts.files[published.url] = published.path.read_bytes()
         return published.url
@@ -252,18 +255,7 @@ def recorder(tmp_path: Path, **values) -> ExperimentRecorder:
     return value
 
 
-def client_engine(
-    tmp_path: Path,
-    go: Go,
-    artifacts: Artifacts,
-    settings: FLClientSettings,
-    *,
-    datasets: DatasetCoordinator | None = None,
-    branch: LocalWork | None = None,
-    experiment_recorder: ExperimentRecorder | None = None,
-    notification: NotificationSettings | None = None,
-) -> FLClientEngine:
-    context = context_client(nf_instance_id=NODE_ID)
+def client_workspace(tmp_path: Path, artifacts: Artifacts) -> FLWorkspace:
     workspace = FLWorkspace(
         FederatedLearningSettings(workspace_root=tmp_path / "client-workspace"),
         ArtifactSettings(),
@@ -271,6 +263,30 @@ def client_engine(
         ArtifactDownloader(httpx.Client(transport=httpx.MockTransport(artifacts.handle)), 30),
     )
     workspace.open()
+    return workspace
+
+
+@dataclass(frozen=True)
+class Wiring:
+    """What a test replaces in client_engine; the defaults are app.py's choices."""
+
+    node_id: str = NODE_ID
+    datasets: DatasetCoordinator | None = None
+    branch: LocalWork | None = None
+    experiments: FLExperimentRegistry | None = None
+    workspace: FLWorkspace | None = None
+    trainer: FederatedTrainer | None = None
+    experiment_recorder: ExperimentRecorder | None = None
+    notification: NotificationSettings | None = None
+
+
+def client_engine(
+    tmp_path: Path, go: Go, artifacts: Artifacts, settings: FLClientSettings, **options
+) -> FLClientEngine:
+    """An engine with a traffic workload when options name datasets, else an image one."""
+    wiring = Wiring(**options)
+    context = context_client(nf_instance_id=wiring.node_id)
+    workspace = wiring.workspace or client_workspace(tmp_path, artifacts)
     local_go = go_api(go.handle)
     round_models = RoundModelDistribution(
         AdrfResolver(AdrfSettings(), NrfClient(local_go, 30)),
@@ -279,28 +295,30 @@ def client_engine(
     )
     models = ModelFetcher(workspace, round_models, context)
     workload = (
-        ImageWorkload(settings) if datasets is None else TrafficWorkload(settings, datasets, models)
+        ImageWorkload(settings)
+        if wiring.datasets is None
+        else TrafficWorkload(settings, wiring.datasets, models)
+    )
+    notification = wiring.notification or NotificationSettings(
+        initial_backoff_seconds=0, max_backoff_seconds=0
     )
     return FLClientEngine(
         settings,
         context,
         models,
         ParentNotifier(
-            ModelTrainingClient(local_go, 30),
-            notification or NotificationSettings(initial_backoff_seconds=0, max_backoff_seconds=0),
-            experiment_recorder,
-            2,
+            ModelTrainingClient(local_go, 30), notification, wiring.experiment_recorder, 2
         ),
-        FLExperimentRegistry(),
+        wiring.experiments or FLExperimentRegistry(),
         workspace,
         LocalTraining(
             workload,
-            FederatedTrainer(settings.training),
+            wiring.trainer or FederatedTrainer(settings.training),
             workspace,
             context,
-            experiment_recorder,
+            wiring.experiment_recorder,
         ),
-        branch,
+        wiring.branch,
     )
 
 
