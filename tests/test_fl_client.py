@@ -35,7 +35,6 @@ from harness_log_lines import assert_logged
 from py_mtlf.config import NotificationSettings
 from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.client import FLClientCapacityError, FLClientState
-from py_mtlf.core.fl_experiment import ExperimentRole
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc, NwdafMLModelTrainSubscPatch
 from py_mtlf.wire.training_errors import InvalidMessageError, RequirementsError
@@ -816,13 +815,12 @@ def test_branch_runs_one_lower_round_per_upper_round_and_releases_it_on_delete(t
     _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
     leaf = Leaf(tmp_path, artifacts)
     go = BranchGo(leaf)
-    engine, experiments, lower_server = branch_engine(tmp_path, go, leaf, artifacts)
+    engine, lower_server = branch_engine(tmp_path, go, leaf, artifacts)
     payload = leaf_preparation(flTopology=BRANCH_TOPOLOGY)
     try:
         created = engine.create("upper", NwdafMLModelTrainSubsc.model_validate(payload))
         preparation = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
         wait_state(engine, "upper", FLClientState.PREPARED)
-        bound = experiments.active()
         # A bound Branch is not taken over by another parent's Create; nothing changes.
         with pytest.raises(RequirementsError) as takeover:
             engine.create("other", rebound(flTopology=BRANCH_TOPOLOGY))
@@ -836,7 +834,6 @@ def test_branch_runs_one_lower_round_per_upper_round_and_releases_it_on_delete(t
             tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"]
         )
         engine.delete("upper")
-        released = experiments.active()
         with pytest.raises(KeyError):
             leaf.engine.get("leaf-1")
         # The procedure is released: another one is admitted.
@@ -850,7 +847,6 @@ def test_branch_runs_one_lower_round_per_upper_round_and_releases_it_on_delete(t
     assert preparation["mLModelInfos"] == [file_model(IMAGE_EVENT, "http://server.example/base")]
     (child,) = preparation["flTopologyReport"]["children"]
     assert (child["nfInstanceId"], child["status"]) == (LEAF_ID, "ACTIVE")
-    assert (bound.plan_id, bound.assigned_role) == (PROCESS, ExperimentRole.BRANCH)
     assert [item.parameter for item in takeover.value.violations] == ["mlCorreId"]
     lower = [item for item in leaf.go.notifications if "roundInd" in item]
     assert [(item["roundInd"], "termTrainReq" in item) for item in lower] == [(0, False)]
@@ -860,7 +856,5 @@ def test_branch_runs_one_lower_round_per_upper_round_and_releases_it_on_delete(t
         item["participant_nf_instance_id"]
         for item in aggregate["fl_metadata"]["subordinate_participants"]
     ] == [LEAF_ID]
-    # Section 3.4: DELETE cancels the lower process, which deletes the Leaf resource, and
-    # ends the experiment the Branch bound.
+    # Section 3.4: DELETE cancels the lower process, which deletes the Leaf resource.
     assert leaf.requests == ["POST", "PATCH", "DELETE"]
-    assert released is None

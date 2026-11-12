@@ -18,6 +18,8 @@ from py_mtlf.wire.fl_topology import (
     FlPolicy,
     FlReportAfter,
     FlStrategy,
+    FlTopologyNode,
+    FlTopologyReport,
 )
 
 
@@ -342,3 +344,83 @@ class StaticTopology:
             branch_groups=branch_groups,
         )
 
+
+def _wire[T](model_type: type[T], value) -> T:
+    return model_type.model_validate(value.model_dump(by_alias=True, mode="json"))
+
+
+def leaf_node(group: TopologyBranchGroupAssignment, leaf: StaticTopologyLeaf) -> FlTopologyNode:
+    """The flTopology of a Leaf edge: its priority, the group's strategy and its epochs."""
+    return FlTopologyNode(
+        nfInstanceId=leaf.nf_instance_id,
+        enabled=leaf.enabled,
+        priority=leaf.priority,
+        strategy=_wire(FlStrategy, group.strategy),
+        reportAfter=_wire(FlReportAfter, leaf.report_after) if leaf.report_after else None,
+    )
+
+
+def branch_node(
+    group: TopologyBranchGroupAssignment, branch: StaticTopologyBranch
+) -> FlTopologyNode:
+    """The flTopology subtree of a Branch edge: the group's policy and Leaves below it."""
+    return FlTopologyNode(
+        nfInstanceId=branch.nf_instance_id,
+        enabled=branch.enabled,
+        priority=branch.priority,
+        policy=_wire(FlPolicy, group.policy),
+        strategy=_wire(FlStrategy, group.strategy),
+        reportAfter=_wire(FlReportAfter, branch.report_after) if branch.report_after else None,
+        children=[leaf_node(group, leaf) for leaf in group.leaves],
+    )
+
+
+def root_node(
+    topology: TopologyAssignment, group: TopologyBranchGroupAssignment
+) -> FlTopologyNode:
+    """The Root with one group's Branch candidates as children."""
+    return FlTopologyNode(
+        nfInstanceId=topology.root_nf_instance_id,
+        policy=_wire(FlPolicy, topology.policy),
+        strategy=_wire(FlStrategy, topology.strategy),
+        reportAfter=FlReportAfter(count=1, unit="round"),
+        children=[branch_node(group, branch) for branch in group.branches],
+    )
+
+
+def active_children(report: FlTopologyReport | None) -> tuple[str, ...]:
+    """The NF instance IDs of the ACTIVE children in a topology report."""
+    if report is None:
+        return ()
+    return tuple(
+        sorted(child.nf_instance_id for child in report.children or () if child.status == "ACTIVE")
+    )
+
+
+def realized_child(report: FlTopologyReport) -> dict[str, object]:
+    """A report as the realized topology records it: the ACTIVE nodes below it."""
+
+    def confirmed(nodes) -> list[dict[str, object]]:
+        return [
+            {"nfInstanceId": node.nf_instance_id, "children": confirmed(node.children or ())}
+            for node in nodes
+            if node.status == "ACTIVE"
+        ]
+
+    return {"nfInstanceId": report.nf_instance_id, "children": confirmed(report.children or ())}
+
+
+def branch_report_violation(
+    group: TopologyBranchGroupAssignment, branch_nf_instance_id: str, report: FlTopologyReport
+) -> str:
+    """Why a Branch's preparation report does not fit its group; empty when it does."""
+    if report.nf_instance_id != branch_nf_instance_id:
+        return "Branch topology report identity does not match"
+    children = active_children(report)
+    configured = {leaf.nf_instance_id for leaf in group.leaves if leaf.enabled}
+    if not set(children).issubset(configured):
+        return "Branch topology report contains an unassigned active child"
+    policy = group.policy
+    if len(children) < policy.minimum_available_nodes or len(children) < policy.minimum_train_nodes:
+        return "Branch topology report does not satisfy its configured policy"
+    return ""

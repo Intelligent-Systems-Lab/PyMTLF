@@ -47,7 +47,6 @@ from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.wire.internal_api import (
@@ -289,7 +288,6 @@ class Wiring:
     node_id: str = NODE_ID
     datasets: DatasetCoordinator | None = None
     branch: LocalWork | None = None
-    experiments: FLExperimentRegistry | None = None
     workspace: FLWorkspace | None = None
     trainer: FederatedTrainer | None = None
     experiment_recorder: ExperimentRecorder | None = None
@@ -325,7 +323,6 @@ def client_engine(
         ParentNotifier(
             ModelTrainingClient(local_go, 30), notification, wiring.experiment_recorder, 2
         ),
-        wiring.experiments or FLExperimentRegistry(),
         workspace,
         LocalTraining(
             workload,
@@ -428,20 +425,18 @@ class BranchGo(Go):
 
 def branch_engine(
     tmp_path: Path, go: BranchGo, leaf: Leaf, artifacts: Artifacts
-) -> tuple[FLClientEngine, FLExperimentRegistry, FLProcedureTable]:
+) -> tuple[FLClientEngine, FLProcedureTable]:
     """A Branch wired as app.py wires it: BranchWork over the lower FL Server process."""
     settings = image_settings(tmp_path)
     context = context_client(nf_instance_id=NODE_ID)
     local_go = go_api(go.handle)
     workspace = client_workspace(tmp_path, artifacts)
-    experiments = FLExperimentRegistry()
     server_settings = FLServerSettings()
     server = FLProcedureTable(
         server_settings=server_settings,
         nwdaf_context=context,
         workspace=workspace,
         training=ModelTrainingClient(local_go, 30),
-        experiments=experiments,
         recorder=None,
     )
     leaf.server = server
@@ -450,7 +445,6 @@ def branch_engine(
         nwdaf_context=context,
         workspace=workspace,
         procedures=server,
-        experiments=experiments,
         server_settings=server_settings,
         callback_margin_seconds=settings.callback_deadline_margin_seconds,
     )
@@ -460,10 +454,9 @@ def branch_engine(
         artifacts,
         settings,
         branch=work,
-        experiments=experiments,
         workspace=workspace,
     )
-    return engine, experiments, server
+    return engine, server
 
 
 def _leaf_search_result() -> dict:

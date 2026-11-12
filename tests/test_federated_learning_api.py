@@ -5,10 +5,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from py_mtlf.api import federated_learning
-from py_mtlf.core.fl_orchestration import (
-    TopLevelCoordinatorUnavailableError,
-    TopLevelModelFamilyNotFoundError,
-    TopLevelRequestConflictError,
+from py_mtlf.core.fl.coordinator import (
+    CoordinatorUnavailableError,
+    ModelFamilyNotFoundError,
+    RequestConflictError,
 )
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000701"
@@ -121,9 +121,9 @@ def test_hierarchical_training_status_exposes_the_record_correlation_id():
 
 def test_private_training_request_maps_conflict_missing_family_and_unavailable():
     exceptions = (
-        (TopLevelRequestConflictError("active"), 409),
-        (TopLevelModelFamilyNotFoundError("missing"), 404),
-        (TopLevelCoordinatorUnavailableError("closing"), 503),
+        (RequestConflictError("active"), 409),
+        (ModelFamilyNotFoundError("missing"), 404),
+        (CoordinatorUnavailableError("closing"), 503),
     )
     for error, expected_status in exceptions:
         coordinator = Mock()

@@ -2,11 +2,11 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
 from py_mtlf.api.problems import problem_response
-from py_mtlf.core.fl_orchestration import (
-    TopLevelCoordinatorUnavailableError,
-    TopLevelModelFamilyNotFoundError,
-    TopLevelRequestConflictError,
-    TopLevelRequestSnapshot,
+from py_mtlf.core.fl.coordinator import (
+    CoordinatorUnavailableError,
+    FLRequestSnapshot,
+    ModelFamilyNotFoundError,
+    RequestConflictError,
 )
 from py_mtlf.wire.federated_learning import (
     FederatedTrainingRequest,
@@ -29,21 +29,21 @@ def create_federated_training_request(
             request_id=payload.request_id,
             model_family_id=payload.model_family_id,
         )
-    except TopLevelRequestConflictError as error:
+    except RequestConflictError as error:
         return problem_response(
             status.HTTP_409_CONFLICT,
             "Conflict",
             str(error),
             cause="CONFLICTING_REQUEST",
         )
-    except TopLevelModelFamilyNotFoundError as error:
+    except ModelFamilyNotFoundError as error:
         return problem_response(
             status.HTTP_404_NOT_FOUND,
             "Not Found",
             str(error),
             cause="RESOURCE_NOT_FOUND",
         )
-    except TopLevelCoordinatorUnavailableError as error:
+    except CoordinatorUnavailableError as error:
         return problem_response(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Service Unavailable",
@@ -73,7 +73,7 @@ def get_federated_training_request(request_id: str, request: Request) -> Respons
 
 
 def _status_response(
-    snapshot: TopLevelRequestSnapshot,
+    snapshot: FLRequestSnapshot,
     status_code: int,
     *,
     location: str = "",

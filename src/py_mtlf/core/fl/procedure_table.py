@@ -13,7 +13,6 @@ from py_mtlf.core.fl.procedure import FLProcedure, ProcedureEnv
 from py_mtlf.core.fl.round_model_adrf import ModelTransport
 from py_mtlf.core.fl.training_ops import TrainingOperations
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.wire.internal_api import TRAINING_CALLBACK_PATH
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 
@@ -26,11 +25,9 @@ class FLProcedureTable:
         nwdaf_context: NwdafContextClient,
         workspace: FLWorkspace,
         training: ModelTrainingClient,
-        experiments: FLExperimentRegistry,
         recorder: ExperimentRecorder | None,
     ) -> None:
         self._nwdaf_context = nwdaf_context
-        self._experiments = experiments
         self._lock = threading.RLock()
         self._procedures: dict[str, FLProcedure] = {}
         self._routes: dict[str, FLProcedure] = {}
@@ -46,14 +43,8 @@ class FLProcedureTable:
             discard=self._discard,
         )
 
-    def start(
-        self,
-        spec: ProcedureSpec,
-        *,
-        transport: ModelTransport | None,
-        reservation_id: str = "",
-    ) -> FLProcedure:
-        """A procedure for spec; with a reservation it is attached to the running experiment."""
+    def start(self, spec: ProcedureSpec, *, transport: ModelTransport | None) -> FLProcedure:
+        """A procedure for spec, listed until it closes."""
         if not spec.ml_correlation_id.strip():
             raise ValueError("FL procedure requires mlCorreId")
         with self._lock:
@@ -61,17 +52,8 @@ class FLProcedureTable:
                 raise RuntimeError("FL Server is closing")
             if spec.ml_correlation_id in self._procedures:
                 raise RuntimeError("FL procedure already exists")
-            procedure = FLProcedure(self._env, spec, transport, reservation_id)
+            procedure = FLProcedure(self._env, spec, transport)
             self._procedures[spec.ml_correlation_id] = procedure
-        if reservation_id:
-            try:
-                self._experiments.attach_server(
-                    reservation_id, spec.ml_correlation_id, spec.ml_correlation_id
-                )
-            except Exception:
-                with self._lock:
-                    del self._procedures[spec.ml_correlation_id]
-                raise
         return procedure
 
     def get(self, ml_correlation_id: str) -> FLProcedure:
@@ -126,7 +108,3 @@ class FLProcedureTable:
                 del self._routes[route]
             if self._procedures.get(procedure.ml_correlation_id) is procedure:
                 del self._procedures[procedure.ml_correlation_id]
-        if procedure.reservation_id and self._experiments.for_server_process(
-            procedure.ml_correlation_id
-        ):
-            self._experiments.detach_server(procedure.reservation_id, procedure.ml_correlation_id)

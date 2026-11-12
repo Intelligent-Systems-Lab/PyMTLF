@@ -1,7 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from uuid import uuid4
 
 import numpy as np
 import pytest
@@ -16,7 +15,7 @@ from py_mtlf.config import (
     FLServerSettings,
 )
 from py_mtlf.core.accuracy_policy import PolicyDecision
-from py_mtlf.core.fl_experiment import ExperimentRole
+from py_mtlf.core.fl.coordinator import CoordinatorUnavailableError
 
 
 def with_engines(
@@ -135,7 +134,7 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
 
     with TestClient(app):
         assert app.state.experiment_recorder is not None
-        assert app.state.fl_root._experiment_recorder is app.state.experiment_recorder
+        assert app.state.fl_coordinator is not None
         assert (tmp_path / "experiment-records").is_dir()
 
 
@@ -146,11 +145,9 @@ def test_fl_server_owns_model_services(settings, tmp_path):
     )
     with TestClient(app) as client:
         assert client.get("/health/ready").json()["runtimeMode"] == "federated"
-        assert app.state.fl_server is not None
+        assert app.state.fl_procedures is not None
         assert app.state.fl_client is None
-        assert app.state.fl_branch is None
         assert app.state.fl_coordinator is not None
-        assert app.state.fl_root is None
         paths = app.openapi()["paths"]
         assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
         assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
@@ -159,7 +156,10 @@ def test_fl_server_owns_model_services(settings, tmp_path):
             json=_training_subscription_body(),
         )
         assert response.status_code == 404
-    assert app.state.fl_server._closing.is_set()
+    with pytest.raises(CoordinatorUnavailableError):
+        app.state.fl_coordinator.submit_manual(
+            request_id="00000000-0000-4000-8000-000000000701", model_family_id="family"
+        )
 
 
 def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_path):
@@ -170,9 +170,8 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
     )
     with TestClient(app) as client:
         assert client.get("/health/ready").json()["runtimeMode"] == "federated"
-        assert app.state.fl_server is None
+        assert app.state.fl_procedures is None
         assert app.state.fl_client is not None
-        assert app.state.fl_branch is None
         assert app.state.fl_coordinator is None
         paths = app.openapi()["paths"]
         assert "/internal/v1/artifacts/{artifact_key}" not in paths
@@ -198,11 +197,9 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
     )
     with TestClient(app) as client:
         assert client.get("/health/ready").json()["runtimeMode"] == "federated"
-        assert app.state.fl_server is not None
+        assert app.state.fl_procedures is not None
         assert app.state.fl_client is not None
-        assert app.state.fl_branch is not None
         assert app.state.fl_coordinator is None
-        assert app.state.fl_server._experiments is app.state.fl_experiments
         paths = app.openapi()["paths"]
         assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
         assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
@@ -218,9 +215,7 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
         )
         assert subscription_response.status_code == 403
         assert notification_response.status_code == 404
-    assert app.state.fl_server._closing.is_set()
     assert app.state.fl_client._closing.is_set()
-    assert app.state.fl_branch._closing is True
 
 
 def test_hierarchy_training_request_api_validates_requests(settings, tmp_path):
@@ -281,70 +276,6 @@ def test_hierarchy_app_construction_rejects_invalid_topology(settings, tmp_path)
 
     with pytest.raises(ValidationError):
         create_app(with_hierarchy(settings, tmp_path / "invalid", topology_path))
-
-
-def test_combined_profile_exposes_upper_client_lower_server_pairing_seam(settings, tmp_path):
-    app = create_app(
-        with_engines(settings, tmp_path / "combined", server=True, client=True),
-        nwdaf_context_client=context_client(),
-    )
-    with TestClient(app):
-        reservation = app.state.fl_experiments.reserve_client(
-            "upper-subscription", "upper-correlation"
-        )
-        plan_id = str(uuid4())
-        app.state.fl_experiments.bind_plan(
-            reservation.reservation_id,
-            plan_id,
-            ExperimentRole.BRANCH,
-        )
-        attached = app.state.fl_experiments.attach_server(
-            reservation.reservation_id,
-            plan_id,
-            "lower-process",
-        )
-
-        assert attached.upper_client_subscription_ids == frozenset({"upper-subscription"})
-        assert attached.server_process_id == "lower-process"
-
-
-def test_new_app_construction_uses_a_fresh_experiment_registry(settings, tmp_path):
-    first = create_app(
-        with_engines(settings, tmp_path / "first", client=True),
-        nwdaf_context_client=context_client(),
-    )
-    with TestClient(first):
-        first.state.fl_experiments.reserve_client("subscription-a", "correlation-a")
-    second = create_app(
-        with_engines(settings, tmp_path / "second", client=True),
-        nwdaf_context_client=context_client(),
-    )
-    with TestClient(second):
-        assert second.state.fl_experiments is not first.state.fl_experiments
-        assert second.state.fl_experiments.active() is None
-
-
-def test_registry_fences_admission_before_server_close(settings, tmp_path):
-    app = create_app(with_engines(settings, tmp_path / "server", server=True))
-    shutdown_order = []
-    shutdown_registry = app.state.fl_experiments.shutdown
-    close_server = app.state.fl_server.close
-
-    def record_registry_shutdown():
-        shutdown_order.append("registry")
-        shutdown_registry()
-
-    def record_server_close():
-        shutdown_order.append("server")
-        close_server()
-
-    app.state.fl_experiments.shutdown = record_registry_shutdown
-    app.state.fl_server.close = record_server_close
-
-    with TestClient(app):
-        pass
-
-    assert shutdown_order == ["registry", "server"]
 
 
 def test_non_owner_or_disabled_federated_profile_atomically_discards_intents():

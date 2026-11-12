@@ -99,24 +99,6 @@ _.gname  # unused attribute
 _.artifact_role  # unused variable
 _.model_identity  # unused variable
 
-# core/fl_experiment.py: called only from tests (O-03); removed by U5
-_.is_retired  # unused method
-_.retired_plan_ids  # unused method
-
-# core/fl_orchestration.py: no callers; removed by U5
-_.TopLevelCoordinator  # unused class
-
-# core/fl_root.py: field written but never read in src/; removed by U5
-_.prepared_leaf_nf_instance_ids  # unused variable
-_.candidate_nf_instance_ids  # unused variable
-
-# core/fl_root.py: called only from tests (O-03); removed by U5
-_.requests  # unused method
-_.wait_for_state  # unused method
-
-# core/fl_root.py: no callers; removed by U5
-_._active_branch_groups  # unused method
-
 # core/image_classification.py: permanent, called and read from tools/evaluate_image_model.py,
 #  outside the scanned src/
 _.test_sample_count  # unused variable

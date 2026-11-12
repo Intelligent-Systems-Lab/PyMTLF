@@ -34,11 +34,6 @@ from py_mtlf.core.fl.artifacts import (
 from py_mtlf.core.fl.client_notify import Delivery, Outcome, ParentNotifier, deadline_after
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_experiment import (
-    ExperimentLifecycle,
-    ExperimentRegistryError,
-    FLExperimentRegistry,
-)
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.features import (
@@ -104,7 +99,6 @@ class ClientJob:
     value: NwdafMLModelTrainSubsc
     scope: TrainingScopeDescriptor
     inputs: PreparedInputs
-    reservation_id: str
 
 
 @dataclass(frozen=True)
@@ -137,7 +131,6 @@ class FLClientResource:
     representation: NwdafMLModelTrainSubsc
     state: FLClientState
     scope: TrainingScopeDescriptor
-    reservation_id: str
     work: LocalWork
     inputs: PreparedInputs = field(default_factory=PreparedInputs)
     work_slot: bool = False
@@ -164,7 +157,6 @@ class FLClientEngine:
         nwdaf_context: NwdafContextClient,
         models: ModelFetcher,
         notifier: ParentNotifier,
-        experiments: FLExperimentRegistry,
         workspace: FLWorkspace,
         local_training: LocalWork,
         branch_work: LocalWork | None,
@@ -173,7 +165,6 @@ class FLClientEngine:
         self._nwdaf_context = nwdaf_context
         self._models = models
         self._notifier = notifier
-        self._experiments = experiments
         self._workspace = workspace
         self._local = local_training
         self._branch = branch_work
@@ -224,26 +215,17 @@ class FLClientEngine:
             deep=True,
         )
         persistent, _operation = split_candidate_operations(value)
-        self._reject_bound_branch_takeover(persistent.ml_correlation_id or "")
-        try:
-            reservation = self._experiments.reserve_client(
-                subscription_id, persistent.ml_correlation_id or ""
-            )
-        except ExperimentRegistryError as error:
-            raise FLClientCapacityError(str(error)) from error
         resource = FLClientResource(
             subscription_id=subscription_id,
             representation=persistent,
             state=FLClientState.PREPARING,
             scope=TrainingScopeDescriptor.from_training_request(persistent, 0),
-            reservation_id=reservation.reservation_id,
             work=work,
         )
         try:
             superseded = self._insert(resource)
         except Exception:
             self._release_slots(resource)
-            self._experiments.rollback_client(reservation.reservation_id, subscription_id)
             raise
         for old in superseded:
             self._terminate_superseded(old)
@@ -308,7 +290,6 @@ class FLClientEngine:
             logger.exception(
                 "FL Client cleanup failed subscription_id=%s", resource.subscription_id
             )
-        self._leave_experiment(resource)
 
     def _admit(self, value: NwdafMLModelTrainSubsc) -> LocalWork:
         """Return the LocalWork for an accepted Create; a request it cannot serve gets 403."""
@@ -332,30 +313,33 @@ class FLClientEngine:
             raise RequirementsError(violations)
         return work
 
-    def _reject_bound_branch_takeover(self, ml_correlation_id: str) -> None:
-        """Refuse a Create for a procedure a Branch resource has bound, before any change.
-
-        A bound Branch leaves its experiment only through cleanup (_leave_experiment), which
-        a new parent's Create cannot start; section 3.6 rebinds Leaves, never a Branch.
-        """
-        experiment = self._experiments.active()
-        if (
-            experiment is not None
-            and experiment.plan_id is not None
-            and experiment.upper_client_ml_correlation_id == ml_correlation_id
-        ):
-            raise RequirementsError(
-                [InvalidParameter("mlCorreId", "is bound to a Branch resource of this FL Client")]
-            )
-
     def _insert(self, resource: FLClientResource) -> list[FLClientResource]:
         """Store a new resource and start its preparation; return the resources it replaces.
 
-        A-S9, D21: a Create for the same mlCorreId from another parent replaces the old
-        resource as soon as it is accepted, and takes over the old resource's slots.
+        One node takes part in one mlCorreId at a time (D18-7). A-S9, D21: a Create for the
+        same mlCorreId from another parent replaces the old resource as soon as it is
+        accepted, and takes over the old resource's slots; a Branch resource is never taken
+        over, section 3.6 rebinds Leaves only.
         """
         with self._lock:
             value = resource.representation
+            live = [
+                item
+                for item in self._resources.values()
+                if item.state is not FLClientState.SUPERSEDED
+            ]
+            if any(
+                item.representation.ml_correlation_id != value.ml_correlation_id for item in live
+            ):
+                raise FLClientCapacityError("another FL procedure is active on this node")
+            if self._branch is not None and any(item.work is self._branch for item in live):
+                raise RequirementsError(
+                    [
+                        InvalidParameter(
+                            "mlCorreId", "is bound to a Branch resource of this FL Client"
+                        )
+                    ]
+                )
             if any(
                 item.representation.notification_correlation_id == value.notification_correlation_id
                 for item in self._resources.values()
@@ -507,7 +491,6 @@ class FLClientEngine:
                 value=resource.representation.model_copy(deep=True),
                 scope=resource.scope,
                 inputs=resource.inputs,
-                reservation_id=resource.reservation_id,
             )
 
     def _current(self, resource: FLClientResource, round_indicator: int | None) -> bool:
@@ -581,7 +564,6 @@ class FLClientEngine:
             self._retire(old)
             old.state = FLClientState.SUPERSEDED
             old.inputs = PreparedInputs()
-            self._experiments.remove_client(old.reservation_id, old.subscription_id)
 
     def _terminate_superseded(self, old: FLClientResource) -> None:
         """Tell the old parent once; a failed delivery does not affect the new parent (A-S9)."""
@@ -616,27 +598,6 @@ class FLClientEngine:
             finished=finished,
             resend=False,
         )
-
-    def _leave_experiment(self, resource: FLClientResource) -> None:
-        experiment = self._experiments.for_client_subscription(resource.subscription_id)
-        if experiment is None:
-            return
-        reservation_id = experiment.reservation_id
-        if experiment.plan_id is None:
-            self._experiments.remove_client(reservation_id, resource.subscription_id)
-            return
-        # A Branch bound the experiment to its lower FL Server process.
-        if experiment.lifecycle in {ExperimentLifecycle.PROVISIONAL, ExperimentLifecycle.ACTIVE}:
-            experiment = self._experiments.mark_terminal(reservation_id, "CANCELLED")
-        if experiment.lifecycle is ExperimentLifecycle.TERMINAL:
-            self._experiments.begin_cleanup(reservation_id)
-        remaining = self._experiments.remove_client(reservation_id, resource.subscription_id)
-        if (
-            remaining is not None
-            and not remaining.upper_client_subscription_ids
-            and remaining.server_process_id is None
-        ):
-            self._experiments.release(reservation_id)
 
     def _delivery(
         self,

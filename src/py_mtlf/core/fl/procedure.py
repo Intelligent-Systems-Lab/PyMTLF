@@ -125,14 +125,12 @@ class FLProcedure:
         env: ProcedureEnv,
         spec: ProcedureSpec,
         transport: ModelTransport | None,
-        reservation_id: str,
     ) -> None:
         self._env = env
         self._settings = env.settings
         self.spec = spec
         self.ml_correlation_id = spec.ml_correlation_id
         self._transport = transport
-        self.reservation_id = reservation_id
         self._condition = threading.Condition(threading.RLock())
         self._participants: dict[str, Participant] = {}
         self._loader = TrustedBundleLoader()

@@ -32,7 +32,6 @@ from py_mtlf.core.fl.participant import (
 from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
-from py_mtlf.core.fl_experiment import ExperimentRole, FLExperimentRegistry
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.workloads import (
     IMAGE_CLASSIFICATION_EVENT,
@@ -68,7 +67,6 @@ class BranchWork:
         nwdaf_context: NwdafContextClient,
         workspace: FLWorkspace,
         procedures: FLProcedureTable,
-        experiments: FLExperimentRegistry,
         server_settings: FLServerSettings,
         callback_margin_seconds: int,
         experiment_recorder: ExperimentRecorder | None = None,
@@ -77,7 +75,6 @@ class BranchWork:
         self._nwdaf_context = nwdaf_context
         self._workspace = workspace
         self._procedures = procedures
-        self._experiments = experiments
         self._server_settings = server_settings
         self._callback_margin_seconds = callback_margin_seconds
         self._experiment_recorder = experiment_recorder
@@ -103,21 +100,8 @@ class BranchWork:
         return []
 
     def prepare(self, job: ClientJob) -> FlTopologyReport | None:
-        """Bind the experiment to this Branch, then prepare every child (lower Create)."""
-        ml_correlation_id = job.value.ml_correlation_id or ""
-        experiment = self._experiments.for_client_subscription(job.subscription_id)
-        if experiment is None:
-            raise RuntimeError("Branch resource has no experiment reservation")
-        if experiment.plan_id is None:
-            self._experiments.bind_plan(
-                job.reservation_id, ml_correlation_id, ExperimentRole.BRANCH
-            )
-        elif (
-            experiment.plan_id != ml_correlation_id
-            or experiment.assigned_role is not ExperimentRole.BRANCH
-        ):
-            raise RuntimeError("protocol hierarchy binding changed")
-        return self._prepare_children(job.value, job.reservation_id)
+        """Prepare every child (lower Create) and report them."""
+        return self._prepare_children(job.value)
 
     def check_base(self, bundle: LoadedBundle, event: MLEventSubscription) -> None:
         if bundle.manifest.get("model_interoperability") != event.model_interoperability:
@@ -152,9 +136,7 @@ class BranchWork:
         for lower in lowers:
             lower.procedure.cancel("Branch preparation coordinator is closing")
 
-    def _prepare_children(
-        self, representation: NwdafMLModelTrainSubsc, reservation_id: str
-    ) -> FlTopologyReport:
+    def _prepare_children(self, representation: NwdafMLModelTrainSubsc) -> FlTopologyReport:
         node = representation.fl_topology
         ml_correlation_id = representation.ml_correlation_id or ""
         if node is None or not ml_correlation_id.strip():
@@ -192,7 +174,6 @@ class BranchWork:
                 owner_plan_id=ml_correlation_id,
             ),
             transport=None,
-            reservation_id=reservation_id,
         )
         try:
             self._establish(procedure, pool, contract, ml_correlation_id)

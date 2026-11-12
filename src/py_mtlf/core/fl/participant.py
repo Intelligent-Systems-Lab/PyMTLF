@@ -29,13 +29,30 @@ from py_mtlf.wire.reporting import ReportingInformation
 
 
 class FLProcedureState(StrEnum):
+    """The state of an FL procedure, and of the top-level request that runs it (A-X1)."""
+
+    ACCEPTED = "ACCEPTED"
     PREPARING = "PREPARING"
     READY = "READY"
     ROUND_DISPATCH = "ROUND_DISPATCH"
     ROUND_WAITING = "ROUND_WAITING"
     AGGREGATING = "AGGREGATING"
+    FINAL_VALIDATION = "FINAL_VALIDATION"
+    VALIDATION_REJECTED = "VALIDATION_REJECTED"
+    CANDIDATE_READY = "CANDIDATE_READY"
+    PUBLISHING = "PUBLISHING"
+    CUTOVER_PENDING = "CUTOVER_PENDING"
+    COMPLETE = "COMPLETE"
     CLOSED = "CLOSED"
     FAILED = "FAILED"
+
+
+class PreparationError(RuntimeError):
+    """The participants a planner chose did not prepare; timed_out marks a missed deadline."""
+
+    def __init__(self, detail: str, *, timed_out: bool = False) -> None:
+        super().__init__(detail)
+        self.timed_out = timed_out
 
 
 @dataclass(frozen=True)
@@ -65,6 +82,14 @@ class ProcedureSpec:
     data_event: DCCFEvent
     # Plan that owns the workspace directories of this procedure; None keeps them until startup.
     owner_plan_id: str | None = None
+
+
+@dataclass(frozen=True)
+class StartPlan:
+    """What a planner starts a procedure with: its spec and the first participants."""
+
+    spec: ProcedureSpec
+    targets: tuple[ParticipantTarget, ...]
 
 
 @dataclass

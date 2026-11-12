@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, status
@@ -30,7 +31,12 @@ from py_mtlf.clients.model_training import ModelTrainingClient
 from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.clients.udm import UdmGroupClient
-from py_mtlf.config import FLClientSettings, ImageClassificationWorkloadSettings, Settings
+from py_mtlf.config import (
+    FLClientSettings,
+    FLServerSettings,
+    ImageClassificationWorkloadSettings,
+    Settings,
+)
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
 from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactRepository
@@ -40,18 +46,24 @@ from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.client import FLClientEngine
 from py_mtlf.core.fl.client_notify import ParentNotifier
+from py_mtlf.core.fl.coordinator import (
+    ClosedLoopHooks,
+    CoordinatorParts,
+    FLCoordinator,
+    ParticipantPlanner,
+    TrainingRequest,
+)
 from py_mtlf.core.fl.discovery import NodeResolver
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
+from py_mtlf.core.fl.monitor_planner import MonitorScopePlanner
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
 from py_mtlf.core.fl.topology import StaticTopology
+from py_mtlf.core.fl.topology_planner import TopologyPlanner
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_experiment import FLExperimentRegistry
-from py_mtlf.core.fl_flat import FlatFLCoordinator
-from py_mtlf.core.fl_root import FLRootCoordinator
-from py_mtlf.core.fl_server import ClosedLoop, FLClientResolver, FLServerEngine
+from py_mtlf.core.fl_server import ClosedLoop, FLServerEngine
 from py_mtlf.core.model_records import (
     CompletedRevision,
     DurableModelState,
@@ -89,325 +101,418 @@ class RuntimeState:
         return self.artifact_status == "ready" and self.accepting_requests
 
 
+class Closable(Protocol):
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class _Services:
+    """The objects every role of the app shares, before the FL and monitor wiring."""
+
+    state_lock: threading.RLock
+    artifacts: ArtifactRepository
+    catalog: SeedCatalog
+    model_state: DurableModelStateRepository
+    accuracy_policy: AccuracyPolicy
+    provision_store: ProvisionResourceStore
+    provision_notifications: ProvisionNotificationDispatcher
+    go: GoApi
+    http: Closable
+    nwdaf_context: NwdafContextClient
+    recorder: ExperimentRecorder | None
+    adrf_models: AdrfModelTransport
+    transports: RoundModelTransports
+    workspace: FLWorkspace
+    publication: PublicationCoordinator
+    datasets: DatasetCoordinator
+
+
+@dataclass(frozen=True)
+class _FederatedLearning:
+    procedures: FLProcedureTable | None
+    branch: BranchWork | None
+    client: FLClientEngine | None
+    coordinator: FLCoordinator | None
+
+
+@dataclass(frozen=True)
+class _Monitoring:
+    registrations: MonitorRegistrationStore
+    subscriptions: MonitorSubscriptionProjectionStore
+    resolver: NwdafMonitorResolver
+    reconciler: MonitorSubscriptionReconciler
+
+
+def _services(
+    settings: Settings,
+    artifact_repository: ArtifactRepository | None,
+    nwdaf_context_client: NwdafContextClient | None,
+) -> _Services:
+    artifacts = artifact_repository or ArtifactRepository(
+        settings.storage.artifact_root,
+        settings.artifact,
+        settings.external_server.base_url,
+    )
+    state_lock = threading.RLock()
+    catalog = SeedCatalog(settings.model_provision, artifacts, state_lock)
+    model_state = DurableModelStateRepository(settings.model_state.directory, state_lock)
+    provision_store = ProvisionResourceStore(catalog, state_lock)
+    http = http_client(settings.containing_nwdaf.request_timeout_seconds)
+    go = GoApi(http, settings.containing_nwdaf.internal_api_root)
+    nwdaf_context = nwdaf_context_client or NwdafContextClient(
+        go, settings.containing_nwdaf.request_timeout_seconds
+    )
+    recording = settings.federated_learning.experiment_recording
+    adrf_resolver = AdrfResolver(
+        settings.adrf, NrfClient(go, settings.adrf.discovery_timeout_seconds)
+    )
+    adrf_models = AdrfModelTransport(
+        adrf_resolver, nwdaf_context, AdrfModelClient(go, settings.adrf.request_timeout_seconds)
+    )
+    workspace = FLWorkspace(
+        settings.federated_learning,
+        settings.artifact,
+        settings.external_server.base_url,
+        ArtifactDownloader(http, settings.federated_learning.artifact_download.timeout_seconds),
+    )
+    dataset_timeout = settings.dataset.fetch_timeout_seconds
+    return _Services(
+        state_lock=state_lock,
+        artifacts=artifacts,
+        catalog=catalog,
+        model_state=model_state,
+        accuracy_policy=AccuracyPolicy(settings.accuracy_policy, catalog),
+        provision_store=provision_store,
+        provision_notifications=ProvisionNotificationDispatcher(
+            settings.notification,
+            provision_store,
+            catalog,
+            ModelProvisionClient(go, settings.notification.request_timeout_seconds),
+        ),
+        go=go,
+        http=http,
+        nwdaf_context=nwdaf_context,
+        recorder=(
+            ExperimentRecorder(
+                recording, nf_instance_id_provider=lambda: nwdaf_context.get().nf_instance_id
+            )
+            if recording is not None
+            else None
+        ),
+        adrf_models=adrf_models,
+        transports=RoundModelTransports(adrf_resolver, adrf_models),
+        workspace=workspace,
+        publication=PublicationCoordinator(
+            settings.publication,
+            model_state,
+            catalog,
+            artifacts,
+            workspace,
+            adrf_resolver,
+            nwdaf_context,
+            AdrfModelClient(go, settings.publication.request_timeout_seconds),
+        ),
+        datasets=DatasetCoordinator(
+            settings.dataset,
+            adrf_resolver,
+            UdmGroupClient(go, NrfClient(go, dataset_timeout), dataset_timeout),
+            AdrfRetrievalClient(go, dataset_timeout),
+            AdrfRecordFetcher(http, dataset_timeout, settings.dataset.max_redirects),
+            settings.external_server.base_url + ADRF_RETRIEVAL_CALLBACK_PATH,
+        ),
+    )
+
+
 def create_app(
     settings: Settings,
     *,
     artifact_repository: ArtifactRepository | None = None,
     nwdaf_context_client: NwdafContextClient | None = None,
 ) -> FastAPI:
-    artifact_repository = artifact_repository or ArtifactRepository(
-        settings.storage.artifact_root,
-        settings.artifact,
-        settings.external_server.base_url,
-    )
-    state_lock = threading.RLock()
-    seed_catalog = SeedCatalog(
-        settings.model_provision,
-        artifact_repository,
-        state_lock,
-    )
-    model_state = DurableModelStateRepository(settings.model_state.directory, state_lock)
-    accuracy_policy = AccuracyPolicy(
-        settings.accuracy_policy,
-        seed_catalog,
-    )
-    provision_store = ProvisionResourceStore(seed_catalog, state_lock)
+    services = _services(settings, artifact_repository, nwdaf_context_client)
+    fl = _federated_learning(settings, services)
+    monitoring = _monitoring(settings, services, fl)
     runtime = RuntimeState(mode=settings.runtime.mode)
-    http = http_client(settings.containing_nwdaf.request_timeout_seconds)
-    go = GoApi(http, settings.containing_nwdaf.internal_api_root)
-    nwdaf_context = nwdaf_context_client or NwdafContextClient(
-        go, settings.containing_nwdaf.request_timeout_seconds
+    app = FastAPI(
+        title="PyMTLF",
+        version="0.1.0",
+        lifespan=_lifespan(settings, services, fl, monitoring, runtime),
     )
-    provision_notifications = ProvisionNotificationDispatcher(
-        settings.notification,
-        provision_store,
-        seed_catalog,
-        ModelProvisionClient(go, settings.notification.request_timeout_seconds),
-    )
-    experiment_recording_settings = settings.federated_learning.experiment_recording
-    experiment_recorder = (
-        ExperimentRecorder(
-            experiment_recording_settings,
-            nf_instance_id_provider=lambda: nwdaf_context.get().nf_instance_id,
-        )
-        if experiment_recording_settings is not None
-        else None
-    )
-    monitor_registrations = MonitorRegistrationStore(state_lock)
-    monitor_subscriptions = MonitorSubscriptionProjectionStore(state_lock)
-    adrf_resolver = AdrfResolver(
-        settings.adrf, NrfClient(go, settings.adrf.discovery_timeout_seconds)
-    )
-    adrf_models = AdrfModelTransport(
-        adrf_resolver,
-        nwdaf_context,
-        AdrfModelClient(go, settings.adrf.request_timeout_seconds),
-    )
-    round_transports = RoundModelTransports(adrf_resolver, adrf_models)
-    fl_workspace = FLWorkspace(
-        settings.federated_learning,
-        settings.artifact,
-        settings.external_server.base_url,
-        ArtifactDownloader(http, settings.federated_learning.artifact_download.timeout_seconds),
-    )
-    fl_nrf = NrfClient(go, settings.federated_learning.request_timeout_seconds)
-    fl_training = ModelTrainingClient(go, settings.federated_learning.request_timeout_seconds)
-    fl_client_settings = settings.federated_learning.client
-    fl_server_settings = settings.federated_learning.server
-    fl_experiments = FLExperimentRegistry(
-        tombstone_ttl_seconds=(
-            settings.federated_learning.lifecycle.tombstone_ttl_seconds
-        ),
-    )
+    for name, value in _app_state(settings, services, fl, monitoring, runtime).items():
+        setattr(app.state, name, value)
+    app.include_router(health.router)
+    if settings.federated_learning.server is not None:
+        app.include_router(ml_model_provision.router)
+        app.include_router(ml_model_monitor.router)
+        app.include_router(ml_model_monitor.callback_router)
+        app.include_router(ml_model_training.callback_router)
+    if fl.client is not None:
+        app.include_router(ml_model_training.router)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    return app
 
-    publication = PublicationCoordinator(
-        settings.publication,
-        model_state,
-        seed_catalog,
-        artifact_repository,
-        fl_workspace,
-        adrf_resolver,
-        nwdaf_context,
-        AdrfModelClient(go, settings.publication.request_timeout_seconds),
-    )
-    fl_server_holder: dict[str, FLServerEngine] = {}
 
-    def monitor_subscription_created(registration) -> None:
-        family_key = seed_catalog.family_for_version(
-            seed_catalog.version_key_for_id(registration.model_id)
-        )
-        server = fl_server_holder.get("server")
-        if family_key is not None and server is not None:
-            server.mark_scope_adopted(
+def _monitoring(settings: Settings, services: _Services, fl: _FederatedLearning) -> _Monitoring:
+    """The Model Monitor side: registrations, their NRF resolution and the reconciler."""
+
+    def created(registration) -> None:
+        catalog = services.catalog
+        family_key = catalog.family_for_version(catalog.version_key_for_id(registration.model_id))
+        if family_key is not None and fl.coordinator is not None:
+            fl.coordinator.cutover_adopted(
                 family_key,
                 registration.model_id,
                 AccuracyPolicy.registration_scope_key(registration),
             )
 
-    def monitor_subscription_timed_out(registration) -> None:
-        accuracy_policy.remove_registration(registration)
-
-    nwdaf_monitor_resolver = NwdafMonitorResolver(
-        nwdaf_context,
-        NrfClient(go, settings.model_monitor.discovery_timeout_seconds),
+    registrations = MonitorRegistrationStore(services.state_lock)
+    subscriptions = MonitorSubscriptionProjectionStore(services.state_lock)
+    resolver = NwdafMonitorResolver(
+        services.nwdaf_context,
+        NrfClient(services.go, settings.model_monitor.discovery_timeout_seconds),
     )
-    monitor_reconciler = MonitorSubscriptionReconciler(
-        settings.model_monitor,
-        nwdaf_context,
-        monitor_registrations,
-        monitor_subscriptions,
-        nwdaf_monitor_resolver,
-        ModelMonitorClient(go, settings.model_monitor.request_timeout_seconds),
-        state_lock,
-        MonitorSubscriptionEvents(
-            created=monitor_subscription_created, timed_out=monitor_subscription_timed_out
+    return _Monitoring(
+        registrations,
+        subscriptions,
+        resolver,
+        MonitorSubscriptionReconciler(
+            settings.model_monitor,
+            services.nwdaf_context,
+            registrations,
+            subscriptions,
+            resolver,
+            ModelMonitorClient(services.go, settings.model_monitor.request_timeout_seconds),
+            services.state_lock,
+            MonitorSubscriptionEvents(
+                created=created, timed_out=services.accuracy_policy.remove_registration
+            ),
         ),
     )
-    dataset_timeout = settings.dataset.fetch_timeout_seconds
-    dataset_coordinator = DatasetCoordinator(
-        settings.dataset,
-        adrf_resolver,
-        UdmGroupClient(go, NrfClient(go, dataset_timeout), dataset_timeout),
-        AdrfRetrievalClient(go, dataset_timeout),
-        AdrfRecordFetcher(http, dataset_timeout, settings.dataset.max_redirects),
-        settings.external_server.base_url + ADRF_RETRIEVAL_CALLBACK_PATH,
-    )
-    fl_client_resolver = (
-        FLClientResolver(nwdaf_context, fl_nrf) if fl_server_settings is not None else None
-    )
-    fl_procedures = (
-        FLProcedureTable(
-            server_settings=fl_server_settings,
-            nwdaf_context=nwdaf_context,
-            workspace=fl_workspace,
-            training=fl_training,
-            experiments=fl_experiments,
-            recorder=experiment_recorder,
-        )
-        if fl_server_settings is not None
-        else None
-    )
-    fl_server = (
-        FLServerEngine(
-            fl_server_settings,
-            nwdaf_context,
-            ClosedLoop(accuracy_policy, seed_catalog, publication, provision_notifications),
-            fl_workspace,
-            fl_client_resolver,
-            fl_procedures,
-            round_transports,
-            experiments=fl_experiments,
-        )
-        if fl_server_settings is not None and fl_client_resolver is not None
-        else None
-    )
-    if fl_server is not None:
-        fl_server_holder["server"] = fl_server
-    fl_branch = None
-    orchestration_settings = settings.federated_learning.orchestration
-    if (
-        fl_client_settings is not None
-        and fl_server_settings is not None
-        and fl_procedures is not None
-        and orchestration_settings is None
-    ):
-        fl_branch = BranchWork(
-            resolver=NodeResolver(fl_nrf),
-            nwdaf_context=nwdaf_context,
-            workspace=fl_workspace,
-            procedures=fl_procedures,
-            experiments=fl_experiments,
-            server_settings=fl_server_settings,
-            callback_margin_seconds=fl_client_settings.callback_deadline_margin_seconds,
-            experiment_recorder=experiment_recorder,
-        )
-    fl_client = None
-    if fl_client_settings is not None:
-        fl_models = ModelFetcher(fl_workspace, adrf_models, nwdaf_context)
-        fl_client = FLClientEngine(
-            fl_client_settings,
-            nwdaf_context,
-            fl_models,
-            ParentNotifier(
-                fl_training,
-                settings.notification,
-                experiment_recorder,
-                min(2, fl_client_settings.max_concurrent_jobs),
-            ),
-            fl_experiments,
-            fl_workspace,
-            LocalTraining(
-                _workload(fl_client_settings, dataset_coordinator, fl_models),
-                FederatedTrainer(fl_client_settings.training),
-                fl_workspace,
-                nwdaf_context,
-                experiment_recorder,
-            ),
-            fl_branch,
-        )
-    topology_settings = settings.federated_learning.topology
-    fl_coordinator = None
-    fl_root = None
-    if orchestration_settings is not None:
-        if fl_server is None or fl_server_settings is None or fl_procedures is None:
-            raise RuntimeError("validated orchestration configuration is incomplete")
-        if orchestration_settings.mode == "hierarchical":
-            if topology_settings is None:
-                raise RuntimeError("validated hierarchy configuration is incomplete")
-            topology_planner = StaticTopology.load(topology_settings.config_file)
-            hierarchy_resolver = NodeResolver(fl_nrf)
-            fl_root = FLRootCoordinator(
-                server_settings=fl_server_settings,
-                planner=topology_planner,
-                resolver=hierarchy_resolver,
-                nwdaf_context=nwdaf_context,
-                catalog=seed_catalog,
-                workspace=fl_workspace,
-                procedures=fl_procedures,
-                experiments=fl_experiments,
-                transports=round_transports,
-                experiment_recorder=experiment_recorder,
-                terminal_status_ttl_seconds=(
-                    settings.federated_learning.lifecycle.terminal_status_ttl_seconds
-                ),
-            )
-            fl_coordinator = fl_root
-        else:
-            fl_coordinator = FlatFLCoordinator(
-                orchestration=orchestration_settings,
-                server=fl_server,
-                policy=accuracy_policy,
-                catalog=seed_catalog,
-                terminal_status_ttl_seconds=(
-                    settings.federated_learning.lifecycle.terminal_status_ttl_seconds
-                ),
-            )
+
+
+def _lifespan(
+    settings: Settings,
+    services: _Services,
+    fl: _FederatedLearning,
+    monitoring: _Monitoring,
+    runtime: RuntimeState,
+):
+    serves_training = settings.federated_learning.server is not None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         del app
         logger.info("MTLF backend startup begin mode=%s", settings.runtime.mode)
         try:
-            if experiment_recorder is not None:
-                experiment_recorder.open()
-            _prepare_workspace(settings.federated_learning.workspace_root)
-            fl_workspace.open()
-            artifact_repository.open()
-            seed_catalog.open()
-            durable_state = model_state.open(_initial_model_state(seed_catalog))
-            seed_catalog.restore(durable_state)
-            publication.open()
-            if fl_server is not None:
-                provision_notifications.open()
-                monitor_reconciler.open()
+            _open(settings, services, monitoring, serves_training=serves_training)
             runtime.artifact_status = "ready"
             runtime.accepting_requests = True
             logger.info("MTLF backend startup complete ready=%s", runtime.ready)
             yield
         finally:
             runtime.accepting_requests = False
-            publication.stop()
-            if fl_coordinator is not None:
-                fl_coordinator.close()
-            if fl_branch is not None:
-                fl_branch.close()
-            fl_experiments.shutdown()
-            # A preparing Client waits for its ADRF retrieval, which shutdown completes.
-            dataset_coordinator.shutdown()
-            if fl_client is not None:
-                fl_client.close()
-            if fl_server is not None:
-                fl_server.close()
-            if fl_server is not None:
-                monitor_reconciler.shutdown()
-                provision_notifications.shutdown()
-            http.close()
-            if experiment_recorder is not None:
-                experiment_recorder.close()
+            services.publication.stop()
+            _close_federated_learning(fl, services.datasets)
+            if serves_training:
+                monitoring.reconciler.shutdown()
+                services.provision_notifications.shutdown()
+            services.http.close()
+            if services.recorder is not None:
+                services.recorder.close()
             runtime.artifact_status = "stopped"
             logger.info("MTLF backend shutdown complete")
 
-    app = FastAPI(title="PyMTLF", version="0.1.0", lifespan=lifespan)
-    app.state.settings = settings
-    app.state.runtime = runtime
-    app.state.artifacts = artifact_repository
-    app.state.seed_catalog = seed_catalog
-    app.state.model_catalog = seed_catalog
-    app.state.model_state = model_state
-    app.state.provision_store = provision_store
-    app.state.provision_notifications = provision_notifications
-    app.state.nwdaf_context = nwdaf_context
-    app.state.monitor_registrations = monitor_registrations
-    app.state.monitor_subscriptions = monitor_subscriptions
-    app.state.monitor_reconciler = monitor_reconciler
-    app.state.nwdaf_monitor_resolver = nwdaf_monitor_resolver
-    app.state.accuracy_policy = accuracy_policy
-    app.state.dataset_coordinator = dataset_coordinator
-    app.state.fl_workspace = fl_workspace
-    app.state.fl_client = fl_client
-    app.state.fl_server = fl_server
-    app.state.fl_procedures = fl_procedures
-    app.state.fl_branch = fl_branch
-    app.state.fl_root = fl_root
-    app.state.fl_coordinator = fl_coordinator
-    app.state.federated_degradation_enabled = (
-        settings.federated_learning.training_trigger.degradation.enabled
+    return lifespan
+
+
+def _open(
+    settings: Settings, services: _Services, monitoring: _Monitoring, *, serves_training: bool
+) -> None:
+    if services.recorder is not None:
+        services.recorder.open()
+    _prepare_workspace(settings.federated_learning.workspace_root)
+    services.workspace.open()
+    services.artifacts.open()
+    services.catalog.open()
+    durable_state = services.model_state.open(_initial_model_state(services.catalog))
+    services.catalog.restore(durable_state)
+    services.publication.open()
+    if serves_training:
+        services.provision_notifications.open()
+        monitoring.reconciler.open()
+
+
+def _app_state(
+    settings: Settings,
+    services: _Services,
+    fl: _FederatedLearning,
+    monitoring: _Monitoring,
+    runtime: RuntimeState,
+) -> dict[str, object]:
+    return {
+        "settings": settings,
+        "runtime": runtime,
+        "artifacts": services.artifacts,
+        "seed_catalog": services.catalog,
+        "model_catalog": services.catalog,
+        "model_state": services.model_state,
+        "provision_store": services.provision_store,
+        "provision_notifications": services.provision_notifications,
+        "nwdaf_context": services.nwdaf_context,
+        "monitor_registrations": monitoring.registrations,
+        "monitor_subscriptions": monitoring.subscriptions,
+        "monitor_reconciler": monitoring.reconciler,
+        "nwdaf_monitor_resolver": monitoring.resolver,
+        "accuracy_policy": services.accuracy_policy,
+        "dataset_coordinator": services.datasets,
+        "fl_workspace": services.workspace,
+        "fl_client": fl.client,
+        "fl_procedures": fl.procedures,
+        "fl_coordinator": fl.coordinator,
+        "federated_degradation_enabled": (
+            settings.federated_learning.training_trigger.degradation.enabled
+        ),
+        "experiment_recorder": services.recorder,
+        "publication": services.publication,
+        "state_lock": services.state_lock,
+    }
+
+
+def _federated_learning(settings: Settings, services: _Services) -> _FederatedLearning:
+    """The FL objects of this node: Server side, Branch, Client and top-level coordinator."""
+    fl_settings = settings.federated_learning
+    server_settings, client_settings = fl_settings.server, fl_settings.client
+    training = ModelTrainingClient(services.go, fl_settings.request_timeout_seconds)
+    nodes = NodeResolver(NrfClient(services.go, fl_settings.request_timeout_seconds))
+    procedures = (
+        FLProcedureTable(
+            server_settings=server_settings,
+            nwdaf_context=services.nwdaf_context,
+            workspace=services.workspace,
+            training=training,
+            recorder=services.recorder,
+        )
+        if server_settings is not None
+        else None
     )
-    app.state.fl_experiments = fl_experiments
-    app.state.experiment_recorder = experiment_recorder
-    app.state.publication = publication
-    app.state.state_lock = state_lock
-    app.include_router(health.router)
-    if fl_server is not None:
-        app.include_router(ml_model_provision.router)
-        app.include_router(ml_model_monitor.router)
-        app.include_router(ml_model_monitor.callback_router)
-    if fl_client is not None:
-        app.include_router(ml_model_training.router)
-    if fl_server is not None:
-        app.include_router(ml_model_training.callback_router)
-    app.add_exception_handler(RequestValidationError, _validation_error_handler)
-    return app
+    branch = None
+    if (
+        client_settings is not None
+        and server_settings is not None
+        and procedures is not None
+        and fl_settings.orchestration is None
+    ):
+        branch = BranchWork(
+            resolver=nodes,
+            nwdaf_context=services.nwdaf_context,
+            workspace=services.workspace,
+            procedures=procedures,
+            server_settings=server_settings,
+            callback_margin_seconds=client_settings.callback_deadline_margin_seconds,
+            experiment_recorder=services.recorder,
+        )
+    client = None
+    if client_settings is not None:
+        models = ModelFetcher(services.workspace, services.adrf_models, services.nwdaf_context)
+        client = FLClientEngine(
+            client_settings,
+            services.nwdaf_context,
+            models,
+            ParentNotifier(
+                training,
+                settings.notification,
+                services.recorder,
+                min(2, client_settings.max_concurrent_jobs),
+            ),
+            services.workspace,
+            LocalTraining(
+                _workload(client_settings, services.datasets, models),
+                FederatedTrainer(client_settings.training),
+                services.workspace,
+                services.nwdaf_context,
+                services.recorder,
+            ),
+            branch,
+        )
+    coordinator = None
+    if fl_settings.orchestration is not None:
+        if server_settings is None or procedures is None:
+            raise RuntimeError("validated orchestration configuration is incomplete")
+        coordinator = _coordinator(settings, services, nodes, procedures, server_settings)
+    return _FederatedLearning(procedures, branch, client, coordinator)
+
+
+def _coordinator(
+    settings: Settings,
+    services: _Services,
+    nodes: NodeResolver,
+    procedures: FLProcedureTable,
+    server_settings: FLServerSettings,
+) -> FLCoordinator:
+    """The top-level coordinator: mode picks the planner and whether B's closed loop follows."""
+    fl_settings = settings.federated_learning
+    orchestration = fl_settings.orchestration
+    closed_loop = None
+    if orchestration.mode == "hierarchical":
+        if fl_settings.topology is None:
+            raise RuntimeError("validated hierarchy configuration is incomplete")
+        topology = StaticTopology.load(fl_settings.topology.config_file)
+
+        def planner(request: TrainingRequest) -> ParticipantPlanner:
+            del request
+            return TopologyPlanner(
+                topology=topology,
+                resolver=nodes,
+                nwdaf_context=services.nwdaf_context,
+                recorder=services.recorder,
+            )
+    else:
+        tail = FLServerEngine(
+            server_settings,
+            ClosedLoop(
+                services.accuracy_policy,
+                services.catalog,
+                services.publication,
+                services.provision_notifications,
+            ),
+            services.workspace,
+        )
+        closed_loop = ClosedLoopHooks(
+            services.accuracy_policy, tail.conclude, tail.mark_scope_adopted
+        )
+
+        def planner(request: TrainingRequest) -> ParticipantPlanner:
+            return MonitorScopePlanner(nodes, request.scopes)
+
+    return FLCoordinator(
+        orchestration=orchestration,
+        server_settings=server_settings,
+        parts=CoordinatorParts(
+            nwdaf_context=services.nwdaf_context,
+            catalog=services.catalog,
+            workspace=services.workspace,
+            procedures=procedures,
+            transports=services.transports,
+            planners=planner,
+            recorder=services.recorder,
+        ),
+        closed_loop=closed_loop,
+        terminal_status_ttl_seconds=fl_settings.lifecycle.terminal_status_ttl_seconds,
+    )
+
+
+def _close_federated_learning(fl: _FederatedLearning, datasets: DatasetCoordinator) -> None:
+    """Stop the FL objects in the order their work depends on each other."""
+    if fl.coordinator is not None:
+        fl.coordinator.close()
+    if fl.branch is not None:
+        fl.branch.close()
+    # A preparing Client waits for its ADRF retrieval, which shutdown completes.
+    datasets.shutdown()
+    if fl.client is not None:
+        fl.client.close()
+    if fl.procedures is not None:
+        fl.procedures.close()
 
 
 def _workload(
