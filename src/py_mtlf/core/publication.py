@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +44,10 @@ logger = logging.getLogger(__name__)
 _STORED = "ML_MODEL_FILE_STORED_IN_ADRF"
 
 
+class RecoverablePublicationError(RuntimeError):
+    """A publication failure that may succeed without changing its identity."""
+
+
 @dataclass(frozen=True)
 class ValidatedCandidate:
     process_id: str
@@ -80,19 +85,42 @@ class PublicationCoordinator:
         self._nwdaf_context = nwdaf_context
         self._loader = TrustedBundleLoader()
         self._adrf = adrf
+        self._condition = threading.Condition(threading.RLock())
+        self._closing = False
 
     def open(self) -> None:
         self._settings.directory.mkdir(parents=True, exist_ok=True)
+        with self._condition:
+            self._closing = False
+
+    def stop(self) -> None:
+        with self._condition:
+            self._closing = True
+            self._condition.notify_all()
 
     def publish(self, candidate: ValidatedCandidate) -> CatalogModel:
-        """Advance the publication once; any failure is terminal (rule 8: no retry here)."""
         publication = self._reserve(candidate)
-        try:
-            model = self._advance(publication)
-        except Exception as error:
-            self._mark_terminal(publication.publication_id, error)
-            raise
-        return model
+        delay = self._settings.retry_interval_seconds
+        while True:
+            try:
+                publication, model = self._advance(publication)
+                return model
+            except RecoverablePublicationError as error:
+                publication = self._record_retry(publication.publication_id, error)
+                logger.warning(
+                    "Federated model publication will retry publication_id=%s retry=%s error=%s",
+                    publication.publication_id,
+                    publication.retry_count,
+                    error,
+                )
+                with self._condition:
+                    if self._closing:
+                        raise RuntimeError("publication coordinator is shutting down") from error
+                    self._condition.wait(timeout=delay)
+                delay = min(delay * 2, self._settings.retry_max_interval_seconds)
+            except Exception as error:
+                self._mark_terminal(publication.publication_id, error)
+                raise
 
     def mark_scope_adopted(
         self,
@@ -280,7 +308,9 @@ class PublicationCoordinator:
         if publication.state is PublicationState.FINAL_BUNDLE_READY:
             target = self._adrf_resolver.resolve_model()
             if target is None:
-                raise RuntimeError("no ADRF with ML model storage capability is available")
+                raise RecoverablePublicationError(
+                    "no ADRF with ML model storage capability is available"
+                )
             target_api_root = target.api_root
             target_instance_id = target.nf_instance_id
         else:
@@ -291,7 +321,7 @@ class PublicationCoordinator:
         try:
             context = self._nwdaf_context.get()
         except RuntimeError as error:
-            raise RuntimeError("containing NWDAF context is unavailable") from error
+            raise RecoverablePublicationError("containing NWDAF context is unavailable") from error
         artifact = self._artifacts.metadata(publication.final_bundle_digest or "")
         allowed_consumer_ids = {
             context.nf_instance_id,
@@ -338,8 +368,12 @@ class PublicationCoordinator:
             try:
                 response = self._adrf.store(target_api_root, request_record)
             except TransportError as error:
-                raise RuntimeError("ADRF ML model store transport failed") from error
+                raise RecoverablePublicationError("ADRF ML model store transport failed") from error
             if response.status_code != 201 or not response.location:
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise RecoverablePublicationError(
+                        f"ADRF ML model store returned status {response.status_code}"
+                    )
                 raise RuntimeError(f"ADRF ML model store returned status {response.status_code}")
             record = NadrfMLModelStoreRecord.model_validate(response.json())
             resource_location = response.location
@@ -398,10 +432,16 @@ class PublicationCoordinator:
                 target_api_root, {"model-unique-ids": str(publication.reserved_model_id)}
             )
         except TransportError as error:
-            raise RuntimeError("ADRF ML model recovery lookup transport failed") from error
+            raise RecoverablePublicationError(
+                "ADRF ML model recovery lookup transport failed"
+            ) from error
         if response.status_code == 204:
             return None
         if response.status_code != 200:
+            if response.status_code == 429 or response.status_code >= 500:
+                raise RecoverablePublicationError(
+                    f"ADRF ML model recovery lookup returned status {response.status_code}"
+                )
             raise RuntimeError(
                 f"ADRF ML model recovery lookup returned status {response.status_code}"
             )
@@ -508,7 +548,7 @@ class PublicationCoordinator:
     def _advance(
         self,
         publication: PendingPublication,
-    ) -> CatalogModel:
+    ) -> tuple[PendingPublication, CatalogModel]:
         if publication.state is PublicationState.RESERVED:
             publication = self._build_final_bundle(publication)
         if publication.state in {
@@ -542,7 +582,36 @@ class PublicationCoordinator:
             publication.state,
             len(publication.required_cutover_scopes),
         )
-        return model
+        return publication, model
+
+    def _record_retry(
+        self,
+        publication_id: str,
+        error: Exception,
+    ) -> PendingPublication:
+        updated: PendingPublication | None = None
+
+        def update(state: DurableModelState) -> DurableModelState:
+            nonlocal updated
+            publications = []
+            for item in state.pending_publications:
+                if item.publication_id != publication_id:
+                    publications.append(item)
+                    continue
+                updated = item.model_copy(
+                    update={
+                        "retry_count": item.retry_count + 1,
+                        "last_error": str(error),
+                        "updated_at": datetime.now(UTC),
+                    }
+                )
+                publications.append(updated)
+            return state.model_copy(update={"pending_publications": tuple(publications)})
+
+        self._state.update(update)
+        if updated is None:
+            raise RuntimeError("publication journal entry is missing")
+        return updated
 
     def _mark_terminal(self, publication_id: str, error: Exception) -> None:
         def update(state: DurableModelState) -> DurableModelState:

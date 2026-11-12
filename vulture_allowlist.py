@@ -71,6 +71,11 @@ _.retrieval_window_seconds  # unused variable
 _.level  # unused variable
 _.cutover  # unused variable
 
+# config.py: server.cleanup.max_attempts and notification.max_attempts, validated on load and
+#  never read in src/; server.cleanup is dropped in U5 with the key reduction, and no slice
+#  removes notification.max_attempts yet
+_.max_attempts  # unused variable
+
 # config.py: permanent, called from run.py and tools/, outside the scanned src/
 _.load_settings  # unused function
 
