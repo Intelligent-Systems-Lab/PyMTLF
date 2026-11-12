@@ -64,7 +64,6 @@ from py_mtlf.wire.internal_api import (
     NRF_DISCOVERY_PATH,
     TARGET_API_ROOT_HEADER,
     TRAINING_CALLBACK_PATH,
-    peer_response_invalid,
     peer_unreachable,
     split_location,
 )
@@ -282,8 +281,6 @@ class FLClientResolver:
             },
         )
         response.raise_for_status()
-        if peer_response_invalid(response.headers):
-            raise RuntimeError("NRF discovery response violates the specification")
         profiles = response.json().get("nfInstances")
         if not isinstance(profiles, list):
             raise RuntimeError("NRF discovery returned malformed nfInstances")
@@ -2462,12 +2459,11 @@ class FLServerEngine:
 
 
 def _created(response: httpx.Response) -> bool:
-    valid = not peer_response_invalid(response.headers)
-    return valid and response.status_code == 201 and bool(response.headers.get("Location"))
+    return response.status_code == 201 and bool(response.headers.get("Location"))
 
 
 def _patched(response: httpx.Response) -> bool:
-    return response.status_code in {200, 204} and not peer_response_invalid(response.headers)
+    return response.status_code in {200, 204}
 
 
 def _participant_unavailable(response: httpx.Response) -> bool:

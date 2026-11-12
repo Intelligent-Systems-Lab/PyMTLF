@@ -29,7 +29,6 @@ from py_mtlf.wire.internal_api import (
     ADRF_DATA_MANAGEMENT_API,
     ADRF_DATA_RETRIEVAL_SUBSCRIPTIONS_PATH,
     TARGET_API_ROOT_HEADER,
-    peer_response_invalid,
     split_location,
 )
 
@@ -349,11 +348,7 @@ class DatasetCoordinator:
                 json=payload.model_dump(by_alias=True, exclude_none=True, mode="json"),
             )
             location = response.headers.get("Location", "")
-            if (
-                response.status_code != 201
-                or not location
-                or peer_response_invalid(response.headers)
-            ):
+            if response.status_code != 201 or not location:
                 raise RuntimeError(
                     f"ADRF retrieval subscription create failed with {response.status_code}"
                 )

@@ -158,8 +158,8 @@ to the standard API path on the Go internal API, naming the peer with
 | `POST /internal/notifications/{apiName}` with `X-NWDAF-Target-Uri` | Send Model Training and Model Provision notifications. |
 
 Go marks each response with `X-NWDAF-Response-Source`. PyMTLF treats `GO` with
-`502` or `504` as an unreachable peer and `PEER_INVALID` as a peer response
-that violates the specification.
+`502` or `504` as an unreachable peer. The other value is `PEER`, a response
+forwarded from the peer.
 
 ## Error Representation
 

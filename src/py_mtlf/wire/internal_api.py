@@ -51,8 +51,3 @@ def split_location(location: str, api_name: str) -> tuple[str, str]:
 def peer_unreachable(status_code: int, headers: Mapping[str, str]) -> bool:
     """Go answered for a peer it could not reach (502) or that timed out (504)."""
     return status_code in {502, 504} and headers.get(RESPONSE_SOURCE_HEADER) == "GO"
-
-
-def peer_response_invalid(headers: Mapping[str, str]) -> bool:
-    """Go forwarded the peer response unchanged but found it violates the specification."""
-    return headers.get(RESPONSE_SOURCE_HEADER) == "PEER_INVALID"

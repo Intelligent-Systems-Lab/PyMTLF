@@ -21,7 +21,6 @@ from py_mtlf.wire.internal_api import (
     ML_MODEL_MONITOR_SUBSCRIPTIONS_PATH,
     MONITOR_CALLBACK_PATH,
     TARGET_API_ROOT_HEADER,
-    peer_response_invalid,
     peer_unreachable,
     split_location,
 )
@@ -187,7 +186,7 @@ class MonitorSubscriptionReconciler:
                 mode="json",
             ),
         )
-        if response.status_code != 201 or peer_response_invalid(response.headers):
+        if response.status_code != 201:
             if response.status_code in {404, 503} or peer_unreachable(
                 response.status_code, response.headers
             ):

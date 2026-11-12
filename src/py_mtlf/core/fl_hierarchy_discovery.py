@@ -14,7 +14,7 @@ from py_mtlf.config import FederatedLearningSettings
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.workloads import IMAGE_MODEL_INTEROPERABILITY
-from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH, peer_response_invalid
+from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc
 from py_mtlf.wire.private import SelectedTarget
 from py_mtlf.wire.training_errors import (
@@ -400,8 +400,6 @@ class HierarchyNodeResolver:
             params=params,
         )
         response.raise_for_status()
-        if peer_response_invalid(response.headers):
-            raise ValueError("NRF discovery response violates the specification")
         return response.json()
 
 

@@ -15,7 +15,6 @@ from py_mtlf.wire.internal_api import (
     ML_MODEL_PROVISION_API,
     TARGET_URI_HEADER,
     notification_path,
-    peer_response_invalid,
 )
 from py_mtlf.wire.ml_model import MLModelProvisionNotification
 
@@ -171,9 +170,7 @@ class ProvisionNotificationDispatcher:
                         follow_redirects=False,
                     ) as client:
                         response = self._post(client, desired.resource, payload)
-                    if response.status_code == 204 and not peer_response_invalid(
-                        response.headers
-                    ):
+                    if response.status_code == 204:
                         delivered_keys = tuple(
                             sorted(
                                 {

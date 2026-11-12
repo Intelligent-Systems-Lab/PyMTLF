@@ -7,7 +7,7 @@ import httpx
 
 from py_mtlf.config import ModelMonitorSettings
 from py_mtlf.core.nwdaf_context import NwdafContextClient
-from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH, peer_response_invalid
+from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH
 from py_mtlf.wire.private import SelectedTarget
 
 
@@ -75,8 +75,6 @@ class NwdafMonitorResolver:
             },
         )
         response.raise_for_status()
-        if peer_response_invalid(response.headers):
-            raise ValueError("NRF discovery response violates the specification")
         result = response.json()
         validity = result.get("validityPeriod")
         instances = result.get("nfInstances")

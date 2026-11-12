@@ -22,7 +22,6 @@ from py_mtlf.wire.adrf import (
 from py_mtlf.wire.internal_api import (
     ADRF_MODEL_RECORDS_PATH,
     TARGET_API_ROOT_HEADER,
-    peer_response_invalid,
 )
 from py_mtlf.wire.ml_model import MLModelAdrf
 
@@ -151,7 +150,7 @@ class RoundModelDistribution:
         except httpx.HTTPError as error:
             self._release_model_id(model_unique_id)
             raise RoundModelDistributionError("ADRF round model store transport failed") from error
-        if response.status_code != 201 or peer_response_invalid(response.headers):
+        if response.status_code != 201:
             self._release_model_id(model_unique_id)
             raise RoundModelDistributionError(
                 f"ADRF round model store returned status {response.status_code}"
@@ -315,7 +314,7 @@ class RoundModelDistribution:
             raise RoundModelDistributionError(
                 "ADRF round model retrieval transport failed"
             ) from error
-        if response.status_code != 200 or peer_response_invalid(response.headers):
+        if response.status_code != 200:
             raise RoundModelDistributionError(
                 f"ADRF round model retrieval returned status {response.status_code}"
             )
