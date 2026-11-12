@@ -1,3 +1,5 @@
+"""The explicit children of a node and the state of each child relationship (Branch or Root)."""
+
 from __future__ import annotations
 
 import math
@@ -8,11 +10,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
-from py_mtlf.core.fl_hierarchy_discovery import (
-    HierarchyNodeRole,
-    ResolvedHierarchyNode,
+from py_mtlf.core.fl.discovery import (
+    NodeRole,
+    ResolvedNode,
 )
+from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.wire.fl_topology import (
     FlPolicy,
     FlReportAfter,
@@ -107,7 +109,7 @@ class CandidateRecord:
     nf_instance_id: str
     instruction: FlTopologyNode
     status_timestamp: datetime
-    resolved: ResolvedHierarchyNode | None = None
+    resolved: ResolvedNode | None = None
     status: CandidateRelationshipStatus = CandidateRelationshipStatus.UNCONFIRMED
     status_cause: str | None = None
     resource_location: str = ""
@@ -117,8 +119,8 @@ class CandidateRecord:
 @dataclass(frozen=True)
 class EstablishmentIntent:
     nf_instance_id: str
-    role: HierarchyNodeRole
-    target: ResolvedHierarchyNode | None
+    role: NodeRole
+    target: ResolvedNode | None
     instruction: FlTopologyNode
 
 
@@ -127,40 +129,37 @@ class RoundSelection:
     participant_nf_instance_ids: tuple[str, ...]
 
 
-def resolve_effective_node_contract(
-    node: FlTopologyNode,
-    *,
-    role: LocalExecutionRole,
-    defaults: LocalContractDefaults,
-) -> EffectiveNodeContract:
-    violations: list[InvalidParameter] = []
+def _policy_violations(
+    node: FlTopologyNode, defaults: LocalContractDefaults
+) -> tuple[dict[str, object], list[InvalidParameter]]:
+    """The node's policy values (its own, else the local default) and what is wrong with them."""
     wire_policy = node.policy
     default_policy = defaults.policy
-
-    def policy_value(name: str):
+    values: dict[str, object] = {}
+    for name in (
+        "selection_method",
+        "minimum_available_nodes",
+        "fraction_train",
+        "minimum_train_nodes",
+        "accept_failures",
+        "minimum_completion_rate",
+    ):
         value = getattr(wire_policy, name) if wire_policy is not None else None
         if value is None and default_policy is not None:
             value = getattr(default_policy, name)
-        return value
-
-    selection_method = policy_value("selection_method")
-    minimum_available = policy_value("minimum_available_nodes")
-    fraction_train = policy_value("fraction_train")
-    minimum_train = policy_value("minimum_train_nodes")
-    accept_failures = policy_value("accept_failures")
-    minimum_completion = policy_value("minimum_completion_rate")
+        values[name] = value
     required = (
-        ("policy.selectionMethod", selection_method),
-        ("policy.minAvailableNodes", minimum_available),
-        ("policy.fractionTrain", fraction_train),
-        ("policy.minTrainNodes", minimum_train),
-        ("policy.acceptFailures", accept_failures),
+        ("policy.selectionMethod", "selection_method"),
+        ("policy.minAvailableNodes", "minimum_available_nodes"),
+        ("policy.fractionTrain", "fraction_train"),
+        ("policy.minTrainNodes", "minimum_train_nodes"),
+        ("policy.acceptFailures", "accept_failures"),
     )
-    violations.extend(
+    violations = [
         InvalidParameter(path, "has no protocol value or local default")
-        for path, value in required
-        if value is None
-    )
+        for path, name in required
+        if values[name] is None
+    ]
     if wire_policy is not None and wire_policy.allow_additional_candidates is True:
         violations.append(
             InvalidParameter(
@@ -168,10 +167,12 @@ def resolve_effective_node_contract(
                 "additional candidate discovery is not supported",
             )
         )
-    if selection_method not in {None, "priority", "random"}:
+    if values["selection_method"] not in {None, "priority", "random"}:
         violations.append(
             InvalidParameter("policy.selectionMethod", "has no supported local executor")
         )
+    minimum_available = values["minimum_available_nodes"]
+    minimum_train = values["minimum_train_nodes"]
     if (
         minimum_available is not None
         and minimum_train is not None
@@ -180,15 +181,21 @@ def resolve_effective_node_contract(
         violations.append(
             InvalidParameter("policy.minAvailableNodes", "must be >= minTrainNodes")
         )
-    if accept_failures is True and minimum_completion is None:
+    if values["accept_failures"] is True and values["minimum_completion_rate"] is None:
         violations.append(
             InvalidParameter(
                 "policy.minCompletionRate", "is required when acceptFailures is true"
             )
         )
-    if minimum_completion is None:
-        minimum_completion = 1.0
+    if values["minimum_completion_rate"] is None:
+        values["minimum_completion_rate"] = 1.0
+    return values, violations
 
+
+def _strategy_and_report_violations(
+    node: FlTopologyNode, defaults: LocalContractDefaults, role: LocalExecutionRole
+) -> tuple[FlStrategy | None, FlReportAfter | None, list[InvalidParameter]]:
+    violations: list[InvalidParameter] = []
     strategy = node.strategy or defaults.strategy
     if strategy is None:
         violations.append(InvalidParameter("strategy", "has no protocol value or local default"))
@@ -199,7 +206,6 @@ def resolve_effective_node_contract(
             violations.append(
                 InvalidParameter("strategy.aggregation", "has no supported executor")
             )
-
     report_after = node.report_after or defaults.report_after
     if report_after is None:
         violations.append(
@@ -214,25 +220,31 @@ def resolve_effective_node_contract(
                     f"must be {expected_unit} for the receiving local role",
                 )
             )
+    return strategy, report_after, violations
 
+
+def resolve_effective_node_contract(
+    node: FlTopologyNode,
+    *,
+    role: LocalExecutionRole,
+    defaults: LocalContractDefaults,
+) -> EffectiveNodeContract:
+    values, violations = _policy_violations(node, defaults)
+    strategy, report_after, more = _strategy_and_report_violations(node, defaults, role)
+    violations.extend(more)
     if violations:
         raise RequirementsError(violations)
-    assert selection_method is not None
-    assert minimum_available is not None
-    assert fraction_train is not None
-    assert minimum_train is not None
-    assert accept_failures is not None
     assert strategy is not None
     assert report_after is not None
     return EffectiveNodeContract(
         nf_instance_id=normalize_nf_instance_id(node.nf_instance_id),
         policy=EffectivePolicy(
-            selection_method=selection_method,
-            minimum_available_nodes=minimum_available,
-            fraction_train=fraction_train,
-            minimum_train_nodes=minimum_train,
-            accept_failures=accept_failures,
-            minimum_completion_rate=minimum_completion,
+            selection_method=values["selection_method"],
+            minimum_available_nodes=values["minimum_available_nodes"],
+            fraction_train=values["fraction_train"],
+            minimum_train_nodes=values["minimum_train_nodes"],
+            accept_failures=values["accept_failures"],
+            minimum_completion_rate=values["minimum_completion_rate"],
         ),
         strategy=EffectiveStrategy(
             method=strategy.method,
@@ -281,7 +293,7 @@ class CandidatePool:
         with self._lock:
             return tuple(self._copy_record(self._records[key]) for key in sorted(self._records))
 
-    def set_resolved(self, node: ResolvedHierarchyNode) -> None:
+    def set_resolved(self, node: ResolvedNode) -> None:
         nf_id = normalize_nf_instance_id(node.nf_instance_id)
         with self._lock:
             record = self._required_locked(nf_id)
@@ -292,7 +304,7 @@ class CandidatePool:
     def resolve_establishment_intent(
         self,
         intent: EstablishmentIntent,
-        node: ResolvedHierarchyNode,
+        node: ResolvedNode,
     ) -> EstablishmentIntent:
         nf_id = normalize_nf_instance_id(node.nf_instance_id)
         with self._lock:
@@ -505,7 +517,7 @@ def _timestamp(value: datetime) -> str:
     return normalized.replace("+00:00", "Z")
 
 
-def _required_child_role(instruction: FlTopologyNode) -> HierarchyNodeRole:
+def _required_child_role(instruction: FlTopologyNode) -> NodeRole:
     if instruction.children or instruction.policy is not None:
-        return HierarchyNodeRole.BRANCH
-    return HierarchyNodeRole.LEAF
+        return NodeRole.BRANCH
+    return NodeRole.LEAF

@@ -3,9 +3,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from py_mtlf.core.fl_topology import (
+from py_mtlf.core.fl.topology import (
+    StaticTopology,
     StaticTopologyBranch,
-    StaticTopologyPlanner,
     TopologyConfigurationError,
 )
 
@@ -22,11 +22,7 @@ def write_topology(path: Path, body: str) -> None:
     path.write_text(body.strip() + "\n", encoding="utf-8")
 
 
-def test_static_topology_planner_canonicalizes_and_freezes_snapshot(tmp_path):
-    path = tmp_path / "topology.yaml"
-    write_topology(
-        path,
-        f"""
+CANONICAL_TOPOLOGY = f"""
 on_branch_failure: replace_branch
 policy:
   allow_additional_candidates: false
@@ -91,9 +87,13 @@ branch_groups:
       - nf_instance_id: {LEAF_A_ID}
         priority: 20
         report_after: {{count: 5, unit: epoch}}
-""",
-    )
-    planner = StaticTopologyPlanner.load(path)
+"""
+
+
+def test_static_topology_canonicalizes_and_freezes_snapshot(tmp_path):
+    path = tmp_path / "topology.yaml"
+    write_topology(path, CANONICAL_TOPOLOGY)
+    planner = StaticTopology.load(path)
 
     assignment = planner.build(root_nf_instance_id=ROOT_ID)
 
@@ -124,10 +124,10 @@ branch_groups:
             valid_body.replace("on_branch_failure: replace_branch", replacement),
         )
         with pytest.raises(ValidationError):
-            StaticTopologyPlanner.load(path)
+            StaticTopology.load(path)
     write_topology(path, valid_body + "\nadmission: {mode: complete_required}")
     with pytest.raises(ValidationError):
-        StaticTopologyPlanner.load(path)
+        StaticTopology.load(path)
 
     write_topology(path, "unexpected: true")
     assert planner.build(root_nf_instance_id=ROOT_ID) == assignment
@@ -197,7 +197,7 @@ def test_static_topology_rejects_invalid_contract(tmp_path, body):
     write_topology(path, body)
 
     with pytest.raises((ValidationError, TopologyConfigurationError)):
-        StaticTopologyPlanner.load(path)
+        StaticTopology.load(path)
 
 
 @pytest.mark.parametrize("missing_priority_role", ["branch", "leaf"])
@@ -230,7 +230,7 @@ branch_groups:
     )
 
     with pytest.raises(ValidationError, match="priority"):
-        StaticTopologyPlanner.load(path)
+        StaticTopology.load(path)
 
 
 def test_random_selection_allows_omitted_candidate_priority(tmp_path):
@@ -256,7 +256,7 @@ branch_groups:
 """,
     )
 
-    assignment = StaticTopologyPlanner.load(path).build(root_nf_instance_id=ROOT_ID)
+    assignment = StaticTopology.load(path).build(root_nf_instance_id=ROOT_ID)
 
     assert assignment.branch_groups[0].branches[0].priority == 0
     assert assignment.branch_groups[0].leaves[0].priority == 0
@@ -284,7 +284,7 @@ branch_groups:
       - {{nf_instance_id: {ROOT_ID}, priority: 100, report_after: {{count: 1, unit: epoch}}}}
 """,
     )
-    planner = StaticTopologyPlanner.load(path)
+    planner = StaticTopology.load(path)
 
     with pytest.raises(TopologyConfigurationError, match="containing Root"):
         planner.build(root_nf_instance_id=ROOT_ID)
@@ -292,12 +292,12 @@ branch_groups:
 
 def test_static_topology_reports_missing_and_non_mapping_files(tmp_path):
     with pytest.raises(TopologyConfigurationError, match="read static topology"):
-        StaticTopologyPlanner.load(tmp_path / "missing.yaml")
+        StaticTopology.load(tmp_path / "missing.yaml")
 
     path = tmp_path / "topology.yaml"
     write_topology(path, "- version: 1")
     with pytest.raises(TopologyConfigurationError, match="YAML mapping"):
-        StaticTopologyPlanner.load(path)
+        StaticTopology.load(path)
 
 
 def test_branch_reporting_after_several_rounds_is_rejected():
@@ -305,3 +305,76 @@ def test_branch_reporting_after_several_rounds_is_rejected():
         StaticTopologyBranch.model_validate(
             {"nf_instance_id": BRANCH_A_ID, "report_after": {"count": 2, "unit": "round"}}
         )
+
+
+SINGLE_LAYER_TOPOLOGY = f"""
+policy: &policy
+  {{allow_additional_candidates: false, additional_candidate_priority: 0,
+   selection_method: priority, min_available_nodes: 2, fraction_train: 1.0,
+   min_train_nodes: 2, accept_failures: false, min_completion_rate: 1.0}}
+strategy: &strategy
+  {{method: fedProx, aggregation: sampleWeighted,
+   method_parameters: {{proximal_mu: 0.01}}}}
+branch_groups:
+  - strategy: *strategy
+    leaves:
+      - {{nf_instance_id: {LEAF_B_ID}, priority: 10, report_after: {{count: 2, unit: epoch}}}}
+      - {{nf_instance_id: {LEAF_A_ID}, priority: 20, report_after: {{count: 2, unit: epoch}}}}
+"""
+
+
+def test_single_layer_topology_has_no_branch_policy_or_failure_handling(tmp_path):
+    path = tmp_path / "topology.yaml"
+    write_topology(path, SINGLE_LAYER_TOPOLOGY)
+
+    assignment = StaticTopology.load(path).build(root_nf_instance_id=ROOT_ID)
+
+    (group,) = assignment.branch_groups
+    assert group.branches == ()
+    assert group.policy is None
+    assert assignment.on_branch_failure is None
+    assert [leaf.nf_instance_id for leaf in group.leaves] == [LEAF_A_ID, LEAF_B_ID]
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        pytest.param(
+            lambda body: "on_branch_failure: replace_branch\n" + body,
+            "on_branch_failure",
+            id="failure handling without a Branch",
+        ),
+        pytest.param(
+            lambda body: body.replace(
+                "  - strategy: *strategy\n",
+                "  - policy: *policy\n    strategy: *strategy\n",
+            ),
+            "takes no policy",
+            id="group policy without a Branch",
+        ),
+        pytest.param(
+            lambda body: body.replace("min_available_nodes: 2", "min_available_nodes: 3"),
+            "exceeds the configured direct children",
+            id="Root policy above the direct Leaf count",
+        ),
+        pytest.param(
+            lambda body: body.replace("priority: 10, ", ""),
+            "priority",
+            id="direct Leaf without the priority the Root's selection needs",
+        ),
+    ],
+)
+def test_single_layer_topology_rejects_what_nothing_reads(tmp_path, edit, message):
+    path = tmp_path / "topology.yaml"
+    write_topology(path, edit(SINGLE_LAYER_TOPOLOGY))
+
+    with pytest.raises(ValidationError, match=message):
+        StaticTopology.load(path)
+
+
+def test_branches_without_failure_handling_are_rejected(tmp_path):
+    path = tmp_path / "topology.yaml"
+    write_topology(path, CANONICAL_TOPOLOGY.replace("on_branch_failure: replace_branch\n", ""))
+
+    with pytest.raises(ValidationError, match="on_branch_failure"):
+        StaticTopology.load(path)

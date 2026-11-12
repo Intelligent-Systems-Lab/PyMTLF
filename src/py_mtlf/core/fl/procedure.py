@@ -28,6 +28,7 @@ from py_mtlf.core.fl.artifacts import (
     round_global_metadata,
     weighted_aggregate,
 )
+from py_mtlf.core.fl.candidates import CandidateStatusCause
 from py_mtlf.core.fl.participant import (
     FLProcedureState,
     Participant,
@@ -42,7 +43,6 @@ from py_mtlf.core.fl.participant import (
 from py_mtlf.core.fl.round_model_adrf import ModelTransport
 from py_mtlf.core.fl.training_ops import TrainingOperations
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
-from py_mtlf.core.fl_candidate_orchestration import CandidateStatusCause
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.features import HIERARCHICAL_FL_ORCHESTRATION_FEATURE, includes_feature

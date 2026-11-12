@@ -1,7 +1,14 @@
+"""Resolve an FL node (Client or Branch) from the NRF: its Training service and capabilities.
+
+One query and one profile reading for every participant planner. A planner names the node, its
+role and, for a monitored scope, the tracking areas the node must serve.
+"""
+
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import urlsplit
@@ -13,23 +20,23 @@ from py_mtlf.core.workloads import IMAGE_MODEL_INTEROPERABILITY
 from py_mtlf.wire.private import SelectedTarget
 
 
-class HierarchyDiscoveryError(RuntimeError):
+class FLDiscoveryError(RuntimeError):
     pass
 
 
-class HierarchyNodeRole(StrEnum):
+class NodeRole(StrEnum):
     BRANCH = "BRANCH"
     LEAF = "LEAF"
 
 
 @dataclass(frozen=True)
-class ResolvedHierarchyNode:
+class ResolvedNode:
     nf_instance_id: str
-    role: HierarchyNodeRole
+    role: NodeRole
     target: SelectedTarget
 
 
-class HierarchyNodeResolver:
+class NodeResolver:
     def __init__(self, nrf: NrfClient) -> None:
         self._nrf = nrf
 
@@ -37,13 +44,14 @@ class HierarchyNodeResolver:
         self,
         *,
         nf_instance_id: str,
-        role: HierarchyNodeRole,
+        role: NodeRole,
         ml_event: str,
         model_interoperability: str,
-    ) -> ResolvedHierarchyNode:
+        tracking_areas: Sequence[dict] = (),
+    ) -> ResolvedNode:
         nf_id = normalize_nf_instance_id(nf_instance_id)
-        if not isinstance(role, HierarchyNodeRole):
-            raise ValueError("role must be a HierarchyNodeRole")
+        if not isinstance(role, NodeRole):
+            raise ValueError("role must be a NodeRole")
         if not ml_event.strip() or ml_event.strip() != ml_event:
             raise ValueError("ml_event must be a non-empty canonical value")
         if not model_interoperability.strip():
@@ -52,52 +60,55 @@ class HierarchyNodeResolver:
 
         capability = (
             "FL_SERVER_AND_CLIENT"
-            if role is HierarchyNodeRole.BRANCH
+            if role is NodeRole.BRANCH
             else "FL_CLIENT"
         )
-        query_entry = {
+        query_entry: dict[str, object] = {
             "mlAnalyticsIds": [ml_event],
             "flCapabilityType": capability,
             "mlModelInterInfo": {"vendorList": [profile_interoperability]},
         }
+        if tracking_areas:
+            query_entry["trackingAreaList"] = list(tracking_areas)
         try:
             profiles = _search_result_profiles(
                 self._search(query_entry=query_entry, target_nf_instance_id=nf_id)
             )
         except (TransportError, DiscoveryError, ValueError) as error:
-            raise HierarchyDiscoveryError(
+            raise FLDiscoveryError(
                 f"NRF discovery failed for {role.value} {nf_id}"
             ) from error
 
         exact_profiles = []
         for profile in profiles:
             if not isinstance(profile, dict):
-                raise HierarchyDiscoveryError("NRF discovery returned a malformed NF profile")
+                raise FLDiscoveryError("NRF discovery returned a malformed NF profile")
             if profile.get("nfInstanceId") == nf_id:
                 exact_profiles.append(profile)
         if len(exact_profiles) != 1:
-            raise HierarchyDiscoveryError(
+            raise FLDiscoveryError(
                 f"NRF discovery did not uniquely resolve {role.value} {nf_id}"
             )
         profile = exact_profiles[0]
         if profile.get("nfStatus") != "REGISTERED":
-            raise HierarchyDiscoveryError(f"{role.value} {nf_id} is not REGISTERED")
+            raise FLDiscoveryError(f"{role.value} {nf_id} is not REGISTERED")
         if not _supports_requirement(
             profile,
             role=role,
             ml_event=ml_event,
             model_interoperability=profile_interoperability,
+            tracking_areas=tracking_area_keys(tracking_areas),
         ):
-            raise HierarchyDiscoveryError(
+            raise FLDiscoveryError(
                 f"{role.value} {nf_id} does not advertise the required FL capability"
             )
 
         targets = _service_targets(profile, nf_id)
         if len(targets) != 1:
-            raise HierarchyDiscoveryError(
+            raise FLDiscoveryError(
                 f"NRF discovery did not uniquely resolve the Training service for {nf_id}"
             )
-        return ResolvedHierarchyNode(nf_instance_id=nf_id, role=role, target=targets[0])
+        return ResolvedNode(nf_instance_id=nf_id, role=role, target=targets[0])
 
     def _search(
         self,
@@ -122,15 +133,18 @@ class HierarchyNodeResolver:
 def _supports_requirement(
     profile: dict,
     *,
-    role: HierarchyNodeRole,
+    role: NodeRole,
     ml_event: str,
     model_interoperability: str,
+    tracking_areas: set[str],
 ) -> bool:
     accepted_capabilities = (
         {"FL_SERVER_AND_CLIENT"}
-        if role is HierarchyNodeRole.BRANCH
+        if role is NodeRole.BRANCH
         else {"FL_CLIENT", "FL_SERVER_AND_CLIENT"}
     )
+    served: set[str] = set()
+    supported = False
     for info in _nwdaf_infos(profile):
         entries = info.get("mlAnalyticsList") or []
         if not isinstance(entries, list):
@@ -145,8 +159,22 @@ def _supports_requirement(
                 and isinstance(interoperability, dict)
                 and model_interoperability in (interoperability.get("vendorList") or [])
             ):
-                return True
-    return False
+                supported = True
+                served.update(tracking_area_keys(entry.get("trackingAreaList") or ()))
+    return supported and tracking_areas.issubset(served)
+
+
+def tracking_area_keys(areas: Sequence[object]) -> set[str]:
+    """The "mcc-mnc-tac" keys of the TAIs in a list; incomplete entries are skipped."""
+    keys = set()
+    for area in areas:
+        if not isinstance(area, dict):
+            continue
+        plmn = area.get("plmnId") or {}
+        mcc, mnc, tac = plmn.get("mcc", ""), plmn.get("mnc", ""), area.get("tac", "")
+        if mcc and mnc and tac:
+            keys.add(f"{mcc}-{mnc}-{tac}")
+    return keys
 
 
 def _nwdaf_infos(profile: dict) -> tuple[dict, ...]:
@@ -207,14 +235,14 @@ def _normalize_api_root(value: str) -> str:
         or parsed.query
         or parsed.fragment
     ):
-        raise HierarchyDiscoveryError("Training service API root must be an HTTP(S) URI")
+        raise FLDiscoveryError("Training service API root must be an HTTP(S) URI")
     return normalized
 
 
 def _search_result_profiles(result: object) -> tuple[object, ...]:
     profiles = result.get("nfInstances") if isinstance(result, dict) else None
     if not isinstance(profiles, list):
-        raise HierarchyDiscoveryError("NRF discovery returned a malformed SearchResult")
+        raise FLDiscoveryError("NRF discovery returned a malformed SearchResult")
     return tuple(profiles)
 
 
@@ -242,7 +270,7 @@ def _service_targets(profile: dict, nf_instance_id: str) -> tuple[SelectedTarget
             continue
         try:
             api_root = _normalize_api_root(str(root))
-        except HierarchyDiscoveryError:
+        except FLDiscoveryError:
             continue
         candidates.append(
             SelectedTarget(

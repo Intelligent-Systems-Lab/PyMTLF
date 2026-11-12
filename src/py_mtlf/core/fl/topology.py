@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 from uuid import UUID
 
 import yaml
@@ -157,8 +157,14 @@ class StaticTopologyBranch(TopologyContractModel):
 
 
 class StaticTopologyBranchGroup(TopologyContractModel):
-    branches: tuple[StaticTopologyBranch, ...] = Field(min_length=1)
-    policy: StaticTopologyPolicy
+    """A group of Leaves under one of its Branch candidates, or directly under the Root.
+
+    A group without Branches has no policy (that is the Branch's, and there is no Branch to
+    read it); its enabled Leaves are direct children of the Root (unification design 1.4).
+    """
+
+    branches: tuple[StaticTopologyBranch, ...] = ()
+    policy: StaticTopologyPolicy | None = None
     strategy: StaticTopologyStrategy
     leaves: tuple[StaticTopologyLeaf, ...] = Field(min_length=1)
 
@@ -172,6 +178,12 @@ class StaticTopologyBranchGroup(TopologyContractModel):
             raise ValueError("Leaf NF instance IDs must be unique within a branch group")
         if set(branch_ids).intersection(leaf_ids):
             raise ValueError("Branch and Leaf NF instance IDs must be distinct")
+        if not self.branches:
+            if self.policy is not None:
+                raise ValueError("a group without a Branch takes no policy")
+            return self
+        if self.policy is None:
+            raise ValueError("a branch group requires a policy")
         if not any(branch.enabled for branch in self.branches):
             raise ValueError("branch group requires an enabled Branch candidate")
         if self.policy.selection_method == "priority" and any(
@@ -193,7 +205,7 @@ class StaticTopologyBranchGroup(TopologyContractModel):
 
 
 class StaticTopologyFile(TopologyContractModel):
-    on_branch_failure: Literal["replace_branch", "reparent_leaves_to_root"]
+    on_branch_failure: Literal["replace_branch", "reparent_leaves_to_root"] | None = None
     policy: StaticTopologyPolicy
     strategy: StaticTopologyStrategy
     branch_groups: tuple[StaticTopologyBranchGroup, ...] = Field(min_length=1)
@@ -218,51 +230,56 @@ class StaticTopologyFile(TopologyContractModel):
             raise ValueError("Branch and Leaf NF instance IDs must be distinct")
         if self.policy.allow_additional_candidates:
             raise ValueError("Root policy does not support additional Branch discovery")
-        if self.policy.selection_method == "priority" and any(
-            branch.enabled and "priority" not in branch.model_fields_set
-            for group in self.branch_groups
-            for branch in group.branches
+        if (self.on_branch_failure is None) == bool(branch_ids):
+            raise ValueError("on_branch_failure is required when, and only when, a Branch exists")
+        direct_leaves = [
+            leaf for group in self.branch_groups if not group.branches for leaf in group.leaves
+        ]
+        if self.policy.selection_method == "priority" and (
+            any(
+                branch.enabled and "priority" not in branch.model_fields_set
+                for group in self.branch_groups
+                for branch in group.branches
+            )
+            or any(
+                leaf.enabled and "priority" not in leaf.model_fields_set for leaf in direct_leaves
+            )
         ):
             raise ValueError(
-                "enabled Branch candidates require priority for priority selection"
+                "enabled Branch and direct Leaf candidates require priority for priority selection"
             )
-        enabled_groups = sum(
-            any(branch.enabled for branch in group.branches)
-            for group in self.branch_groups
-        )
+        children = sum(
+            any(branch.enabled for branch in group.branches) for group in self.branch_groups
+        ) + sum(leaf.enabled for leaf in direct_leaves)
         if (
-            self.policy.minimum_available_nodes > enabled_groups
-            or self.policy.minimum_train_nodes > enabled_groups
+            self.policy.minimum_available_nodes > children
+            or self.policy.minimum_train_nodes > children
         ):
-            raise ValueError("Root policy exceeds configured Branch groups")
+            raise ValueError("Root policy exceeds the configured direct children")
         return self
 
 
 class TopologyBranchGroupAssignment(TopologyContractModel):
-    branches: tuple[StaticTopologyBranch, ...] = Field(min_length=1)
-    policy: StaticTopologyPolicy
+    branches: tuple[StaticTopologyBranch, ...] = ()
+    policy: StaticTopologyPolicy | None = None
     strategy: StaticTopologyStrategy
     leaves: tuple[StaticTopologyLeaf, ...] = Field(min_length=1)
 
 
 class TopologyAssignment(TopologyContractModel):
     root_nf_instance_id: str
-    on_branch_failure: Literal["replace_branch", "reparent_leaves_to_root"]
+    on_branch_failure: Literal["replace_branch", "reparent_leaves_to_root"] | None
     policy: StaticTopologyPolicy
     strategy: StaticTopologyStrategy
     branch_groups: tuple[TopologyBranchGroupAssignment, ...] = Field(min_length=1)
 
 
-class TopologyPlanner(Protocol):
-    def build(self, *, root_nf_instance_id: str) -> TopologyAssignment: ...
-
-
-class StaticTopologyPlanner:
+class StaticTopology:
     def __init__(self, topology: StaticTopologyFile) -> None:
         self._topology = topology
 
     @classmethod
-    def load(cls, path: str | Path) -> StaticTopologyPlanner:
+    def load(cls, path: str | Path) -> StaticTopology:
         topology_path = Path(path)
         try:
             with topology_path.open(encoding="utf-8") as stream:
@@ -299,7 +316,7 @@ class StaticTopologyPlanner:
                         key=lambda item: item.nf_instance_id,
                     )
                 ),
-                policy=group.policy.model_copy(deep=True),
+                policy=group.policy.model_copy(deep=True) if group.policy else None,
                 strategy=group.strategy.model_copy(deep=True),
                 leaves=tuple(
                     leaf.model_copy(deep=True)
@@ -311,8 +328,9 @@ class StaticTopologyPlanner:
             )
             for group in sorted(
                 self._topology.branch_groups,
-                key=lambda item: tuple(
-                    sorted(branch.nf_instance_id for branch in item.branches)
+                key=lambda item: (
+                    tuple(sorted(branch.nf_instance_id for branch in item.branches)),
+                    tuple(sorted(leaf.nf_instance_id for leaf in item.leaves)),
                 ),
             )
         )
@@ -323,3 +341,4 @@ class StaticTopologyPlanner:
             strategy=self._topology.strategy.model_copy(deep=True),
             branch_groups=branch_groups,
         )
+

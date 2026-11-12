@@ -40,6 +40,7 @@ from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.client import FLClientEngine, FLClientResource, FLClientState, LocalWork
 from py_mtlf.core.fl.client_notify import ParentNotifier
+from py_mtlf.core.fl.discovery import NodeResolver
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
@@ -47,7 +48,6 @@ from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
-from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.wire.internal_api import (
@@ -446,7 +446,7 @@ def branch_engine(
     )
     leaf.server = server
     work = BranchWork(
-        resolver=HierarchyNodeResolver(NrfClient(local_go, 30)),
+        resolver=NodeResolver(NrfClient(local_go, 30)),
         nwdaf_context=context,
         workspace=workspace,
         procedures=server,

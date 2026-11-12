@@ -21,14 +21,14 @@ from py_mtlf.clients.nwdaf_context import (
 )
 from py_mtlf.config import ExperimentRecordingSettings, FLServerSettings
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl.participant import PreparationOutcome, RoundOutcome
-from py_mtlf.core.fl_experiment import FLExperimentRegistry
-from py_mtlf.core.fl_hierarchy_discovery import (
-    HierarchyDiscoveryError,
-    ResolvedHierarchyNode,
+from py_mtlf.core.fl.discovery import (
+    FLDiscoveryError,
+    ResolvedNode,
 )
+from py_mtlf.core.fl.participant import PreparationOutcome, RoundOutcome
+from py_mtlf.core.fl.topology import StaticTopology
+from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_root import FLRootCoordinator, RootRequestState
-from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 from py_mtlf.wire.private import SelectedTarget
@@ -340,13 +340,13 @@ def root_coordinator(
         or hierarchy_topology((BRANCH_ID, (LEAF_B_ID, LEAF_A_ID))),
         encoding="utf-8",
     )
-    planner = StaticTopologyPlanner.load(topology_path)
+    planner = StaticTopology.load(topology_path)
     resolver = Mock()
 
     def resolve(*, nf_instance_id, role, **_kwargs):
         if resolver_side_effect is not None:
             resolver_side_effect(nf_instance_id, role)
-        return ResolvedHierarchyNode(
+        return ResolvedNode(
             nf_instance_id=nf_instance_id,
             role=role,
             target=SelectedTarget(
@@ -603,7 +603,7 @@ def test_protocol_root_dispatches_two_explicit_branch_subtrees(tmp_path):
 def test_protocol_root_initial_discovery_uses_the_next_branch_candidate(tmp_path):
     def fail_primary(nf_instance_id, _role):
         if nf_instance_id == BRANCH_ID:
-            raise HierarchyDiscoveryError("primary Branch is unavailable")
+            raise FLDiscoveryError("primary Branch is unavailable")
 
     (
         coordinator,
@@ -1468,7 +1468,7 @@ def test_protocol_root_candidate_exhaustion_follows_remaining_readiness(
 ):
     def fail_replacement(nf_instance_id, _role):
         if nf_instance_id == BRANCH_REPLACEMENT_ID:
-            raise HierarchyDiscoveryError("replacement Branch is unavailable")
+            raise FLDiscoveryError("replacement Branch is unavailable")
 
     (
         coordinator,

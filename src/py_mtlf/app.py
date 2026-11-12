@@ -40,18 +40,18 @@ from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.client import FLClientEngine
 from py_mtlf.core.fl.client_notify import ParentNotifier
+from py_mtlf.core.fl.discovery import NodeResolver
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
+from py_mtlf.core.fl.topology import StaticTopology
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_flat import FlatFLCoordinator
-from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
 from py_mtlf.core.fl_root import FLRootCoordinator
 from py_mtlf.core.fl_server import ClosedLoop, FLClientResolver, FLServerEngine
-from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.core.model_records import (
     CompletedRevision,
     DurableModelState,
@@ -252,7 +252,7 @@ def create_app(
         and orchestration_settings is None
     ):
         fl_branch = BranchWork(
-            resolver=HierarchyNodeResolver(fl_nrf),
+            resolver=NodeResolver(fl_nrf),
             nwdaf_context=nwdaf_context,
             workspace=fl_workspace,
             procedures=fl_procedures,
@@ -294,8 +294,8 @@ def create_app(
         if orchestration_settings.mode == "hierarchical":
             if topology_settings is None:
                 raise RuntimeError("validated hierarchy configuration is incomplete")
-            topology_planner = StaticTopologyPlanner.load(topology_settings.config_file)
-            hierarchy_resolver = HierarchyNodeResolver(fl_nrf)
+            topology_planner = StaticTopology.load(topology_settings.config_file)
+            hierarchy_resolver = NodeResolver(fl_nrf)
             fl_root = FLRootCoordinator(
                 server_settings=fl_server_settings,
                 planner=topology_planner,

@@ -15,7 +15,15 @@ from py_mtlf.core.fl.artifacts import (
     hierarchy_aggregate_metadata,
     validate_model_compatibility,
 )
+from py_mtlf.core.fl.candidates import (
+    CandidatePool,
+    CandidateStatusCause,
+    LocalContractDefaults,
+    LocalExecutionRole,
+    resolve_effective_node_contract,
+)
 from py_mtlf.core.fl.client import ClientJob, RoundInput
+from py_mtlf.core.fl.discovery import NodeResolver, NodeRole
 from py_mtlf.core.fl.participant import (
     ParticipantTarget,
     ProcedureSpec,
@@ -24,15 +32,7 @@ from py_mtlf.core.fl.participant import (
 from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
-from py_mtlf.core.fl_candidate_orchestration import (
-    CandidatePool,
-    CandidateStatusCause,
-    LocalContractDefaults,
-    LocalExecutionRole,
-    resolve_effective_node_contract,
-)
 from py_mtlf.core.fl_experiment import ExperimentRole, FLExperimentRegistry
-from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver, HierarchyNodeRole
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.workloads import (
     IMAGE_CLASSIFICATION_EVENT,
@@ -64,7 +64,7 @@ class BranchWork:
     def __init__(
         self,
         *,
-        resolver: HierarchyNodeResolver,
+        resolver: NodeResolver,
         nwdaf_context: NwdafContextClient,
         workspace: FLWorkspace,
         procedures: FLProcedureTable,
@@ -172,7 +172,7 @@ class BranchWork:
         for child in contract.explicit_children:
             if child.enabled is False:
                 continue
-            role = HierarchyNodeRole.BRANCH if child.children else HierarchyNodeRole.LEAF
+            role = NodeRole.BRANCH if child.children else NodeRole.LEAF
             pool.set_resolved(
                 self._resolver.resolve(
                     nf_instance_id=child.nf_instance_id,
@@ -259,7 +259,7 @@ class BranchWork:
         if instruction.strategy is None:
             updates["strategy"] = contract.strategy.as_wire()
         if instruction.report_after is None:
-            branch = intent.role is HierarchyNodeRole.BRANCH
+            branch = intent.role is NodeRole.BRANCH
             updates["report_after"] = FlReportAfter(
                 count=1 if branch else self._server_settings.client_training.epochs,
                 unit="round" if branch else "epoch",

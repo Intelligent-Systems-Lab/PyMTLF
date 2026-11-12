@@ -5,12 +5,12 @@ import pytest
 from nwdaf_context import go_api
 
 from py_mtlf.clients.nrf import NrfClient
-from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id, normalize_plan_id
-from py_mtlf.core.fl_hierarchy_discovery import (
-    HierarchyDiscoveryError,
-    HierarchyNodeResolver,
-    HierarchyNodeRole,
+from py_mtlf.core.fl.discovery import (
+    FLDiscoveryError,
+    NodeResolver,
+    NodeRole,
 )
+from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id, normalize_plan_id
 
 BRANCH_ID = "00000000-0000-4000-8000-000000000010"
 LEAF_ID = "00000000-0000-4000-8000-000000000101"
@@ -63,16 +63,16 @@ def profile(
     }
 
 
-def resolver(handler) -> HierarchyNodeResolver:
-    return HierarchyNodeResolver(NrfClient(go_api(handler), 30))
+def resolver(handler) -> NodeResolver:
+    return NodeResolver(NrfClient(go_api(handler), 30))
 
 
 @pytest.mark.parametrize(
     ("role", "target_id", "capability", "query_capability"),
     [
-        (HierarchyNodeRole.BRANCH, BRANCH_ID, "FL_SERVER_AND_CLIENT", "FL_SERVER_AND_CLIENT"),
-        (HierarchyNodeRole.LEAF, LEAF_ID, "FL_CLIENT", "FL_CLIENT"),
-        (HierarchyNodeRole.LEAF, LEAF_ID, "FL_SERVER_AND_CLIENT", "FL_CLIENT"),
+        (NodeRole.BRANCH, BRANCH_ID, "FL_SERVER_AND_CLIENT", "FL_SERVER_AND_CLIENT"),
+        (NodeRole.LEAF, LEAF_ID, "FL_CLIENT", "FL_CLIENT"),
+        (NodeRole.LEAF, LEAF_ID, "FL_SERVER_AND_CLIENT", "FL_CLIENT"),
     ],
 )
 def test_exact_hierarchy_discovery_resolves_required_capabilities(
@@ -135,13 +135,13 @@ def test_image_training_contract_maps_to_nrf_vendor_identity() -> None:
     instance = resolver(handler)
     resolved = instance.resolve(
         nf_instance_id=LEAF_ID,
-        role=HierarchyNodeRole.LEAF,
+        role=NodeRole.LEAF,
         ml_event="X_IMAGE_CLASSIFICATION",
         model_interoperability="pymtlf-image-classification-mnist",
     )
 
     assert resolved.nf_instance_id == LEAF_ID
-    assert resolved.role is HierarchyNodeRole.LEAF
+    assert resolved.role is NodeRole.LEAF
 
 
 def test_hierarchy_discovery_rejects_unmapped_non_vendor_interoperability() -> None:
@@ -152,7 +152,7 @@ def test_hierarchy_discovery_rejects_unmapped_non_vendor_interoperability() -> N
     with pytest.raises(ValueError, match="VendorId mapping"):
         instance.resolve(
             nf_instance_id=LEAF_ID,
-            role=HierarchyNodeRole.LEAF,
+            role=NodeRole.LEAF,
             ml_event="X_IMAGE_CLASSIFICATION",
             model_interoperability="unknown-image-contract",
         )
@@ -208,10 +208,10 @@ def test_hierarchy_discovery_rejects_missing_ambiguous_or_ineligible_target(prof
 
     instance = resolver(handler)
 
-    with pytest.raises(HierarchyDiscoveryError):
+    with pytest.raises(FLDiscoveryError):
         instance.resolve(
             nf_instance_id=BRANCH_ID,
-            role=HierarchyNodeRole.BRANCH,
+            role=NodeRole.BRANCH,
             ml_event="UE_COMMUNICATION",
             model_interoperability="001122",
         )
@@ -231,10 +231,64 @@ def test_hierarchy_discovery_rejects_malformed_search_result_and_peer_error():
 
     instance = resolver(handler)
     for _ in range(2):
-        with pytest.raises(HierarchyDiscoveryError):
+        with pytest.raises(FLDiscoveryError):
             instance.resolve(
                 nf_instance_id=BRANCH_ID,
-                role=HierarchyNodeRole.BRANCH,
+                role=NodeRole.BRANCH,
                 ml_event="UE_COMMUNICATION",
                 model_interoperability="001122",
             )
+
+
+TAI = {"plmnId": {"mcc": "466", "mnc": "92"}, "tac": "000001"}
+
+
+def test_a_monitored_scope_asks_for_a_client_serving_its_tracking_areas() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = json.loads(request.url.params["ml-analytics-info-list"])[0]
+        assert query["trackingAreaList"] == [TAI]
+        assert query["flCapabilityType"] == "FL_CLIENT"
+        return httpx.Response(
+            200,
+            json={
+                "nfInstances": [profile(LEAF_ID, capability="FL_CLIENT", tracking_areas=[TAI])]
+            },
+            request=request,
+        )
+
+    resolved = resolver(handler).resolve(
+        nf_instance_id=LEAF_ID,
+        role=NodeRole.LEAF,
+        ml_event="UE_COMMUNICATION",
+        model_interoperability="001122",
+        tracking_areas=[TAI],
+    )
+
+    assert resolved.target.api_root == f"http://{LEAF_ID}.example"
+
+
+@pytest.mark.parametrize(
+    "served",
+    [
+        pytest.param([{**TAI, "tac": "000999"}], id="another tracking area"),
+        pytest.param(None, id="no tracking area advertised"),
+    ],
+)
+def test_a_client_not_serving_the_scope_tracking_area_is_rejected(served) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "nfInstances": [profile(LEAF_ID, capability="FL_CLIENT", tracking_areas=served)]
+            },
+            request=request,
+        )
+
+    with pytest.raises(FLDiscoveryError, match="capability"):
+        resolver(handler).resolve(
+            nf_instance_id=LEAF_ID,
+            role=NodeRole.LEAF,
+            ml_event="UE_COMMUNICATION",
+            model_interoperability="001122",
+            tracking_areas=[TAI],
+        )

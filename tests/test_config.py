@@ -21,7 +21,7 @@ from py_mtlf.config import (
     StorageSettings,
     load_settings,
 )
-from py_mtlf.core.fl_topology import StaticTopologyPlanner
+from py_mtlf.core.fl.topology import StaticTopology
 
 CLIENT = FLClientSettings(training_data={"collection_trigger": "consumer_subscription"})
 
@@ -530,7 +530,7 @@ def test_tracked_hierarchy_profile_references_a_valid_topology():
     loaded = load_settings(path)
 
     assert loaded.federated_learning.topology is not None
-    planner = StaticTopologyPlanner.load(loaded.federated_learning.topology.config_file)
+    planner = StaticTopology.load(loaded.federated_learning.topology.config_file)
     assignment = planner.build(root_nf_instance_id="00000000-0000-4000-8000-000000000001")
     assert len(assignment.branch_groups) == 1
 

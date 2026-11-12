@@ -5,16 +5,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from py_mtlf.core.fl_candidate_orchestration import (
+from py_mtlf.core.fl.candidates import (
     CandidatePool,
     CandidateRelationshipStatus,
     LocalContractDefaults,
     LocalExecutionRole,
     resolve_effective_node_contract,
 )
-from py_mtlf.core.fl_hierarchy_discovery import (
-    HierarchyNodeRole,
-    ResolvedHierarchyNode,
+from py_mtlf.core.fl.discovery import (
+    NodeRole,
+    ResolvedNode,
 )
 from py_mtlf.wire.fl_topology import (
     FlPolicy,
@@ -80,9 +80,9 @@ def child(identity: str, priority: int, *, enabled: bool = True) -> dict:
 
 def resolved(
     identity: str,
-    role: HierarchyNodeRole = HierarchyNodeRole.LEAF,
-) -> ResolvedHierarchyNode:
-    return ResolvedHierarchyNode(
+    role: NodeRole = NodeRole.LEAF,
+) -> ResolvedNode:
+    return ResolvedNode(
         nf_instance_id=identity,
         role=role,
         target=SelectedTarget(
@@ -269,10 +269,10 @@ def test_explicit_subtree_requires_dual_role_candidate_resolution():
     pool = CandidatePool(contract(node(children=[subtree])))
     intent = pool.next_establishment_intents(1)[0]
 
-    assert intent.role is HierarchyNodeRole.BRANCH
+    assert intent.role is NodeRole.BRANCH
     with pytest.raises(ValueError, match="role"):
         pool.set_resolved(resolved(CHILD_A))
-    pool.set_resolved(resolved(CHILD_A, HierarchyNodeRole.BRANCH))
+    pool.set_resolved(resolved(CHILD_A, NodeRole.BRANCH))
 
 
 def test_readiness_and_selection_formula():

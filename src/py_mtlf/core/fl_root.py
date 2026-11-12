@@ -17,6 +17,18 @@ from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import FLServerSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
+from py_mtlf.core.fl.candidates import (
+    CandidatePool,
+    CandidateStatusCause,
+    LocalContractDefaults,
+    LocalExecutionRole,
+    resolve_effective_node_contract,
+)
+from py_mtlf.core.fl.discovery import (
+    FLDiscoveryError,
+    NodeResolver,
+    NodeRole,
+)
 from py_mtlf.core.fl.participant import (
     FLProcedureState,
     ParticipantTarget,
@@ -27,23 +39,12 @@ from py_mtlf.core.fl.participant import (
 from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy, select_round
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.round_model_adrf import ModelTransport, RoundModelTransports
+from py_mtlf.core.fl.topology import StaticTopology, TopologyBranchGroupAssignment
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
-from py_mtlf.core.fl_candidate_orchestration import (
-    CandidatePool,
-    CandidateStatusCause,
-    LocalContractDefaults,
-    LocalExecutionRole,
-    resolve_effective_node_contract,
-)
 from py_mtlf.core.fl_experiment import (
     ExperimentConflictError,
     ExperimentLifecycle,
     FLExperimentRegistry,
-)
-from py_mtlf.core.fl_hierarchy_discovery import (
-    HierarchyDiscoveryError,
-    HierarchyNodeResolver,
-    HierarchyNodeRole,
 )
 from py_mtlf.core.fl_orchestration import (
     TopLevelCoordinatorError,
@@ -51,7 +52,6 @@ from py_mtlf.core.fl_orchestration import (
     TopLevelModelFamilyNotFoundError,
     TopLevelRequestConflictError,
 )
-from py_mtlf.core.fl_topology import TopologyBranchGroupAssignment, TopologyPlanner
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.fl_topology import (
@@ -217,8 +217,8 @@ class FLRootCoordinator:
         self,
         *,
         server_settings: FLServerSettings,
-        planner: TopologyPlanner,
-        resolver: HierarchyNodeResolver,
+        planner: StaticTopology,
+        resolver: NodeResolver,
         nwdaf_context: NwdafContextClient,
         catalog: ModelCatalog,
         workspace: FLWorkspace,
@@ -476,7 +476,7 @@ class FLRootCoordinator:
                 transport=transport,
             )
         except Exception as error:
-            if isinstance(error, HierarchyDiscoveryError):
+            if isinstance(error, FLDiscoveryError):
                 cause = RootFailureCause.DISCOVERY_FAILED
             elif isinstance(error, RootCoordinatorUnavailableError):
                 cause = RootFailureCause.SHUTDOWN
@@ -817,11 +817,11 @@ class FLRootCoordinator:
             try:
                 resolved = self._resolver.resolve(
                     nf_instance_id=intent.nf_instance_id,
-                    role=HierarchyNodeRole.BRANCH,
+                    role=NodeRole.BRANCH,
                     ml_event=ml_event,
                     model_interoperability=model_interoperability,
                 )
-            except HierarchyDiscoveryError:
+            except FLDiscoveryError:
                 group.candidate_pool.complete_establishment(
                     intent.nf_instance_id,
                     failure_cause=CandidateStatusCause.COMMUNICATION_FAILURE,
@@ -1191,7 +1191,7 @@ class FLRootCoordinator:
                 )
             resolved = self._resolver.resolve(
                 nf_instance_id=leaf_id,
-                role=HierarchyNodeRole.LEAF,
+                role=NodeRole.LEAF,
                 ml_event=ml_event,
                 model_interoperability=model_interoperability,
             )
@@ -1245,7 +1245,7 @@ class FLRootCoordinator:
                     ),
                 )
                 self._record_topology_acceptance(record, topology)
-        except (HierarchyDiscoveryError, RuntimeError, ValueError) as error:
+        except (FLDiscoveryError, RuntimeError, ValueError) as error:
             logger.info("Direct Leaf reparenting did not confirm nf=%s: %s", leaf_id, error)
             with self._condition:
                 record.pending_leaf_removals.add(leaf_id)
@@ -1402,7 +1402,7 @@ class FLRootCoordinator:
         try:
             return self._transports.select()
         except (DiscoveryError, TransportError) as error:
-            raise HierarchyDiscoveryError(f"ADRF discovery failed: {error}") from error
+            raise FLDiscoveryError(f"ADRF discovery failed: {error}") from error
 
     def _cancel_procedure(self, process_id: str, reason: str) -> None:
         try:

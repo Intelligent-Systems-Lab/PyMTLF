@@ -186,8 +186,8 @@ layers = [
     "admission | client_notify | model_fetch | procedure_table",
     "procedure",
     "training_ops",
-    "participant | round_model_adrf",
-    "workspace",
+    "participant | round_model_adrf | candidates",
+    "workspace | discovery | topology",
     "artifacts",
 ]
 ignore_imports = []

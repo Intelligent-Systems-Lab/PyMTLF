@@ -32,13 +32,6 @@
       "reason": "89 lines now: trainer moves to core/fl/trainer.py unchanged in behavior; split during the final cleanup; removed by U6"
     },
     {
-      "path": "src/py_mtlf/core/fl_candidate_orchestration.py",
-      "rule": "function-lines",
-      "function": "resolve_effective_node_contract",
-      "max": 124,
-      "reason": "124 lines now: node-contract resolution moves into the topology planner; removed by U5"
-    },
-    {
       "path": "src/py_mtlf/core/fl_root.py",
       "rule": "function-lines",
       "function": "FLRootCoordinator._run",
@@ -149,13 +142,6 @@
       "function": "test_protocol_root_candidate_exhaustion_follows_remaining_readiness",
       "max": 104,
       "reason": "104 lines now: covers FLRootCoordinator, replaced by FLCoordinator; uses a stub FLProcedure, rewritten with a real one; removed by U5"
-    },
-    {
-      "path": "tests/test_fl_topology.py",
-      "rule": "function-lines",
-      "function": "test_static_topology_planner_canonicalizes_and_freezes_snapshot",
-      "max": 109,
-      "reason": "109 lines now: covers topology planning that moves to core/fl/topology_planner.py; removed by U5"
     },
     {
       "path": "tests/test_publication.py",
