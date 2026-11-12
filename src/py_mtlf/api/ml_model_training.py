@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
 from py_mtlf.api.problems import context_unavailable_response, problem_response
+from py_mtlf.core.experiment_recording import TrainingOperation
 from py_mtlf.core.fl.client import FLClientCapacityError, FLClientResource
 from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH, TRAINING_CALLBACK_PATH
 from py_mtlf.wire.ml_model_training import (
@@ -92,10 +93,12 @@ def _record_received(operation: str):
                 if recorder is not None and ml_correlation_id:
                     recorder.record_training_operation(
                         ml_correlation_id=ml_correlation_id,
-                        outcome="FAILED",
-                        subscription_id=subscription_id,
-                        cause=str(error),
-                        **record,
+                        operation=TrainingOperation(
+                            outcome="FAILED",
+                            subscription_id=subscription_id,
+                            cause=str(error),
+                            **record,
+                        ),
                     )
                 raise
             if recorder is not None and ml_correlation_id:
@@ -107,10 +110,12 @@ def _record_received(operation: str):
                     cause = json.loads(response.body).get("cause")
                 recorder.record_training_operation(
                     ml_correlation_id=ml_correlation_id,
-                    outcome=_outcome(response.status_code),
-                    subscription_id=subscription_id,
-                    cause=cause,
-                    **record,
+                    operation=TrainingOperation(
+                        outcome=_outcome(response.status_code),
+                        subscription_id=subscription_id,
+                        cause=cause,
+                        **record,
+                    ),
                 )
             return response
 

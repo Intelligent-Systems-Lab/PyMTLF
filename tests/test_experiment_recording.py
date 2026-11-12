@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from py_mtlf.config import ExperimentRecordingSettings
-from py_mtlf.core.experiment_recording import ExperimentRecorder
+from py_mtlf.core.experiment_recording import ExperimentRecorder, TrainingOperation
 
 PLAN_ID = "550e8400-e29b-41d4-a716-446655440000"
 NF_INSTANCE_ID = "10000000-0000-4000-8000-000000000001"
@@ -193,28 +193,30 @@ def test_training_operation_keeps_wire_topology_but_not_callback_uri_or_model_pa
     subscription_id = "22222222-2222-4222-8222-222222222222"
     recorder.record_training_operation(
         ml_correlation_id=PLAN_ID,
-        operation="CREATE",
-        direction="SENT",
-        started_at=started,
-        outcome="SUCCESS",
-        target_nf_instance_id=child,
-        subscription_id=subscription_id,
-        recorded_at=started + timedelta(seconds=2),
-        message={
-            "notifUri": "http://callback.example/private",
-            "notifCorreId": "root-to-branch",
-            "flTopology": {
-                "nfInstanceId": child,
-                "children": [{"nfInstanceId": NF_INSTANCE_ID, "priority": 50}],
+        operation=TrainingOperation(
+            operation="CREATE",
+            direction="SENT",
+            started_at=started,
+            outcome="SUCCESS",
+            target_nf_instance_id=child,
+            subscription_id=subscription_id,
+            recorded_at=started + timedelta(seconds=2),
+            message={
+                "notifUri": "http://callback.example/private",
+                "notifCorreId": "root-to-branch",
+                "flTopology": {
+                    "nfInstanceId": child,
+                    "children": [{"nfInstanceId": NF_INSTANCE_ID, "priority": 50}],
+                },
+                "mLModelInfos": [
+                    {
+                        "event": "UE_COMMUNICATION",
+                        "mLFileAddr": {"mLModelUrl": "http://adrf.example/model"},
+                        "mlFile": {"secret": "not-for-recording"},
+                    }
+                ],
             },
-            "mLModelInfos": [
-                {
-                    "event": "UE_COMMUNICATION",
-                    "mLFileAddr": {"mLModelUrl": "http://adrf.example/model"},
-                    "mlFile": {"secret": "not-for-recording"},
-                }
-            ],
-        },
+        ),
     )
     recorder.close()
 
@@ -232,12 +234,14 @@ def test_training_operation_rejected_create_does_not_invent_subscription_id(tmp_
     recorder = _recorder(tmp_path)
     recorder.record_training_operation(
         ml_correlation_id=PLAN_ID,
-        operation="CREATE",
-        direction="RECEIVED",
-        started_at=datetime.now(UTC),
-        outcome="REJECTED",
-        cause="ML_MODEL_TRAINING_REQS_NOT_MET",
-        message={"notifCorreId": "root-to-branch"},
+        operation=TrainingOperation(
+            operation="CREATE",
+            direction="RECEIVED",
+            started_at=datetime.now(UTC),
+            outcome="REJECTED",
+            cause="ML_MODEL_TRAINING_REQS_NOT_MET",
+            message={"notifCorreId": "root-to-branch"},
+        ),
     )
     recorder.close()
     record = _records(tmp_path)[0]

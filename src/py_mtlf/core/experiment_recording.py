@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -57,6 +58,22 @@ _NOTIFICATION_FIELDS = frozenset(
         "delayEventNotif",
     }
 )
+
+
+@dataclass(frozen=True)
+class TrainingOperation:
+    """One Nnwdaf_MLModelTraining operation a node sent or received (the record's content)."""
+
+    operation: Literal["CREATE", "PUT", "PATCH", "DELETE", "NOTIFY"]
+    direction: Literal["SENT", "RECEIVED"]
+    started_at: datetime
+    outcome: Literal["SUCCESS", "REJECTED", "FAILED"]
+    message: Mapping[str, object] | None = None
+    subscription_id: str | None = None
+    target_nf_instance_id: str | None = None
+    source_nf_instance_id: str | None = None
+    cause: str | None = None
+    recorded_at: datetime | None = None
 
 
 class ExperimentRecorder:
@@ -248,37 +265,31 @@ class ExperimentRecorder:
         )
 
     def record_training_operation(
-        self,
-        *,
-        ml_correlation_id: str,
-        operation: Literal["CREATE", "PUT", "PATCH", "DELETE", "NOTIFY"],
-        direction: Literal["SENT", "RECEIVED"],
-        started_at: datetime,
-        outcome: Literal["SUCCESS", "REJECTED", "FAILED"],
-        message: Mapping[str, object] | None = None,
-        subscription_id: str | None = None,
-        target_nf_instance_id: str | None = None,
-        source_nf_instance_id: str | None = None,
-        cause: str | None = None,
-        recorded_at: datetime | None = None,
+        self, *, ml_correlation_id: str, operation: TrainingOperation
     ) -> None:
         fields: dict[str, object] = {
-            "operation": operation,
-            "direction": direction,
-            "startedAt": _recorded_at(started_at),
-            "outcome": outcome,
+            "operation": operation.operation,
+            "direction": operation.direction,
+            "startedAt": _recorded_at(operation.started_at),
+            "outcome": operation.outcome,
         }
-        if subscription_id:
-            fields["subscriptionId"] = subscription_id
-        if target_nf_instance_id:
-            fields["targetNfInstanceId"] = normalize_nf_instance_id(target_nf_instance_id)
-        if source_nf_instance_id:
-            fields["sourceNfInstanceId"] = normalize_nf_instance_id(source_nf_instance_id)
-        if cause:
-            fields["cause"] = cause
-        if message is not None and operation != "DELETE":
-            fields["message"] = _message_excerpt(message, operation)
-        self._append_base(ml_correlation_id, "MODEL_TRAINING_OPERATION", recorded_at, **fields)
+        if operation.subscription_id:
+            fields["subscriptionId"] = operation.subscription_id
+        if operation.target_nf_instance_id:
+            fields["targetNfInstanceId"] = normalize_nf_instance_id(
+                operation.target_nf_instance_id
+            )
+        if operation.source_nf_instance_id:
+            fields["sourceNfInstanceId"] = normalize_nf_instance_id(
+                operation.source_nf_instance_id
+            )
+        if operation.cause:
+            fields["cause"] = operation.cause
+        if operation.message is not None and operation.operation != "DELETE":
+            fields["message"] = _message_excerpt(operation.message, operation.operation)
+        self._append_base(
+            ml_correlation_id, "MODEL_TRAINING_OPERATION", operation.recorded_at, **fields
+        )
 
     def record_decision(
         self,

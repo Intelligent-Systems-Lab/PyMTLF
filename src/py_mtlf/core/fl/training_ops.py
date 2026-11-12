@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from py_mtlf.clients.go import Reply, TransportError
 from py_mtlf.clients.model_training import ModelTrainingClient
-from py_mtlf.core.experiment_recording import ExperimentRecorder
+from py_mtlf.core.experiment_recording import ExperimentRecorder, TrainingOperation
 from py_mtlf.core.fl.participant import Participant
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubscPatch
 
@@ -87,14 +87,16 @@ class TrainingOperations:
             if recorder is not None:
                 recorder.record_training_operation(
                     ml_correlation_id=ml_correlation_id,
-                    operation=operation,
-                    direction="SENT",
-                    started_at=started_at,
-                    outcome="FAILED",
-                    target_nf_instance_id=participant.nf_instance_id,
-                    subscription_id=participant.subscription_id or None,
-                    message=message,
-                    cause=str(error),
+                    operation=TrainingOperation(
+                        operation=operation,
+                        direction="SENT",
+                        started_at=started_at,
+                        outcome="FAILED",
+                        target_nf_instance_id=participant.nf_instance_id,
+                        subscription_id=participant.subscription_id or None,
+                        message=message,
+                        cause=str(error),
+                    ),
                 )
             raise
         if recorder is not None:
@@ -103,14 +105,16 @@ class TrainingOperations:
             ok = _succeeded(operation, response, subscription_id)
             recorder.record_training_operation(
                 ml_correlation_id=ml_correlation_id,
-                operation=operation,
-                direction="SENT",
-                started_at=started_at,
-                outcome=_outcome(ok, response.status_code),
-                target_nf_instance_id=participant.nf_instance_id,
-                subscription_id=subscription_id if ok or operation != "CREATE" else None,
-                message=message,
-                cause=None if ok else response.problem_cause,
+                operation=TrainingOperation(
+                    operation=operation,
+                    direction="SENT",
+                    started_at=started_at,
+                    outcome=_outcome(ok, response.status_code),
+                    target_nf_instance_id=participant.nf_instance_id,
+                    subscription_id=subscription_id if ok or operation != "CREATE" else None,
+                    message=message,
+                    cause=None if ok else response.problem_cause,
+                ),
             )
         return response
 

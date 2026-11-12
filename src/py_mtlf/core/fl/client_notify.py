@@ -13,7 +13,7 @@ from py_mtlf.clients.go import Reply, TransportError
 from py_mtlf.clients.model_training import ModelTrainingClient
 from py_mtlf.clients.retry import Backoff, RetryAbandoned, retry_notify
 from py_mtlf.config import NotificationSettings
-from py_mtlf.core.experiment_recording import ExperimentRecorder
+from py_mtlf.core.experiment_recording import ExperimentRecorder, TrainingOperation
 
 logger = logging.getLogger(__name__)
 
@@ -122,13 +122,15 @@ class ParentNotifier:
             return
         self._recorder.record_training_operation(
             ml_correlation_id=delivery.ml_correlation_id,
-            operation="NOTIFY",
-            direction="SENT",
-            started_at=started_at,
-            outcome="FAILED" if outcome.status == "ABANDONED" else outcome.status,
-            subscription_id=delivery.subscription_id,
-            message=delivery.payload,
-            cause=outcome.detail or None,
+            operation=TrainingOperation(
+                operation="NOTIFY",
+                direction="SENT",
+                started_at=started_at,
+                outcome="FAILED" if outcome.status == "ABANDONED" else outcome.status,
+                subscription_id=delivery.subscription_id,
+                message=delivery.payload,
+                cause=outcome.detail or None,
+            ),
         )
 
 

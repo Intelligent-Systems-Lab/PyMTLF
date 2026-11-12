@@ -74,10 +74,6 @@ max-public-methods = 20
 "src/py_mtlf/config.py" = [
     "C901",  # too complex (load_settings); U5
 ]
-# recorder arguments are regrouped when FLCoordinator owns the A-X2 records (U5)
-"src/py_mtlf/core/experiment_recording.py" = [
-    "PLR0913",  # too many parameters (record_training_operation); U5
-]
 # trainer moves to core/fl/trainer.py unchanged in behavior; split during the final cleanup (U6)
 "src/py_mtlf/core/federated_trainer.py" = [
     "PLR0915",  # too many statements (train); U6
