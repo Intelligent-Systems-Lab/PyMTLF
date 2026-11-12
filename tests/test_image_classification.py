@@ -12,18 +12,17 @@ from py_mtlf.config import (
     ArtifactSettings,
     FederatedLearningSettings,
     FittingSettings,
-    FLServerSettings,
 )
-from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
 from py_mtlf.core.federated_trainer import FederatedTrainer
-from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_server import (
-    FLClientCandidate,
-    FLParticipant,
-    FLProcess,
-    FLServerEngine,
+from py_mtlf.core.fl.artifacts import (
+    LocalResultExpectation,
+    RoundLocalResultType,
+    accepted_sample_count,
+    check_round_input,
+    weighted_aggregate,
 )
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.image_classification import (
     ImageClassificationDataset,
     ImageClassificationEvaluator,
@@ -41,10 +40,8 @@ from py_mtlf.core.workloads import (
     image_training_contract,
 )
 from py_mtlf.wire.ml_model_training import (
-    NwdafMLModelTrainNotif,
     NwdafMLModelTrainSubsc,
 )
-from py_mtlf.wire.private import SelectedTarget
 
 BASE_URL = "http://127.0.0.1:9094"
 
@@ -320,6 +317,79 @@ def test_controlled_seed_bundles_share_architecture_without_scaler_or_batchnorm(
             assert torch.equal(value, expected.state_dict()[name])
 
 
+def metadata_of(artifact) -> ArtifactMetadata:
+    return ArtifactMetadata(
+        key=artifact.digest,
+        size_bytes=artifact.path.stat().st_size,
+        path=artifact.path,
+        url=artifact.url,
+    )
+
+
+def aggregate_published_locals(tmp_path, base, results):
+    """Publish each Client's result as a ROUND_LOCAL artifact and aggregate them as a Server."""
+    workspace = FLWorkspace(
+        FederatedLearningSettings(workspace_root=tmp_path / "workspace"),
+        ArtifactSettings(),
+        "http://root.example",
+        Mock(),
+    )
+    workspace.open()
+    round_input = workspace.publish_round_input(
+        process_id="image-process-001",
+        server_nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        round_indicator=0,
+        base=base,
+        epochs=1,
+    )
+    participant_ids = (
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    )
+    training_scope = TrainingScopeDescriptor.from_training_request(
+        image_round_request(round_input.url), 0
+    )
+    loader = TrustedBundleLoader()
+    base_input = loader.load(metadata_of(round_input))
+    check_round_input(base_input, "image-process-001", 0)
+    weighted = []
+    for participant_id, result in zip(participant_ids, results, strict=True):
+        local = workspace.publish(
+            process_id="image-process-001",
+            participant_id=participant_id,
+            round_indicator=0,
+            role="ROUND_LOCAL",
+            base=base,
+            model=result.model,
+            metadata={
+                "artifact_role": "ROUND_LOCAL",
+                "result_type": "TRAINING",
+                "fl_metadata": {
+                    "ml_corre_id": "image-process-001",
+                    "round_ind": 0,
+                    "participant_nf_instance_id": participant_id,
+                    "training_scope": training_scope.model_dump(by_alias=True, mode="json"),
+                    "training_sample_count": result.training_sample_count,
+                    "dataset_evidence": {
+                        "workload_profile": "image_classification",
+                        "dataset": ImageDatasetName.MNIST.value,
+                        "training_sample_count": result.training_sample_count,
+                    },
+                },
+            },
+        )
+        bundle = loader.load(metadata_of(local))
+        count = accepted_sample_count(
+            base_input,
+            bundle,
+            LocalResultExpectation(participant_id, RoundLocalResultType.TRAINING, training_scope),
+            ml_correlation_id="image-process-001",
+            round_indicator=0,
+        )
+        weighted.append((bundle, count))
+    return weighted_aggregate(base_input, weighted)
+
+
 def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path):
     base = load_seed_bundle(tmp_path, "mnist")
     first_path = tmp_path / "client-a.npz"
@@ -337,151 +407,7 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
 
     first = trainer.train(base, first_data, epochs=1, proximal_mu=0.0)
     second = trainer.train(base, second_data, epochs=1, proximal_mu=0.01)
-    fl_settings = FederatedLearningSettings(
-        workspace_root=tmp_path / "workspace",
-    )
-    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://root.example", Mock())
-    workspace.open()
-    round_input = workspace.publish_round_input(
-        process_id="image-process-001",
-        server_nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        round_indicator=0,
-        base=base,
-        epochs=1,
-    )
-    participant_ids = (
-        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-    )
-    value = image_round_request(round_input.url)
-    training_scope = TrainingScopeDescriptor.from_training_request(value, 0)
-    local_results = []
-    for participant_id, result, dataset in zip(
-        participant_ids,
-        (first, second),
-        (ImageDatasetName.MNIST, ImageDatasetName.MNIST),
-        strict=True,
-    ):
-        local_results.append(
-            workspace.publish(
-                process_id="image-process-001",
-                participant_id=participant_id,
-                round_indicator=0,
-                role="ROUND_LOCAL",
-                base=base,
-                model=result.model,
-                metadata={
-                    "artifact_role": "ROUND_LOCAL",
-                    "result_type": "TRAINING",
-                    "fl_metadata": {
-                        "ml_corre_id": "image-process-001",
-                        "round_ind": 0,
-                        "participant_nf_instance_id": participant_id,
-                        "training_scope": training_scope.model_dump(
-                            by_alias=True,
-                            mode="json",
-                        ),
-                        "training_sample_count": result.training_sample_count,
-                        "dataset_evidence": {
-                            "workload_profile": "image_classification",
-                            "dataset": dataset.value,
-                            "training_sample_count": result.training_sample_count,
-                        },
-                    },
-                },
-            )
-        )
-    local_by_url = {
-        item.url: ArtifactMetadata(
-            key=item.digest,
-            size_bytes=item.path.stat().st_size,
-            path=item.path,
-            url=item.url,
-        )
-        for item in local_results
-    }
-    server_workspace = Mock(wraps=workspace)
-    server_workspace.download.side_effect = (
-        lambda url, *_args, **_kwargs: local_by_url[url]
-    )
-    server_context = Mock()
-    server_context.get.return_value.nf_instance_id = (
-        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    )
-    participants = []
-    for index, (participant_id, local) in enumerate(
-        zip(participant_ids, local_results, strict=True),
-        start=1,
-    ):
-        participants.append(
-            FLParticipant(
-                scope=ScopeReference(
-                    scope_key=f"scope-{index}",
-                    consumer_id=participant_id,
-                    model_ids=(1,),
-                    ml_event="UE_COMMUNICATION",
-                    ml_event_filter=dict(
-                        value.ml_event_subscriptions[0].ml_event_filter
-                    ),
-                    target_ue={"intGroupIds": ["group-G"]},
-                ),
-                candidate=FLClientCandidate(
-                    target=SelectedTarget(
-                        nfInstanceId=participant_id,
-                        nfServiceInstanceId=f"training-{index}",
-                        serviceName="nnwdaf-mlmodeltraining",
-                        apiRoot=f"http://client-{index}.example",
-                    ),
-                    tracking_areas=(f"466-92-00000{index}",),
-                ),
-                notification_correlation_id=f"image-round-{index}",
-                expected_training_scope=training_scope,
-                notification=NwdafMLModelTrainNotif.model_validate(
-                    {
-                        "notifCorreId": f"image-round-{index}",
-                        "mlCorreId": "image-process-001",
-                        "roundInd": 0,
-                        "mLModelInfos": [
-                            {
-                                "event": "UE_COMMUNICATION",
-                                "mLFileAddr": {"mLModelUrl": local.url},
-                            }
-                        ],
-                    }
-                ),
-            )
-        )
-    server = FLServerEngine(
-        fl_settings,
-        FLServerSettings(),
-        server_context,
-        Mock(),
-        Mock(),
-        server_workspace,
-        Mock(),
-        training=Mock(),
-    )
-    try:
-        aggregated = server._aggregate_round(
-            FLProcess(
-                process_id="image-process-001",
-                intent=None,
-                participants=participants,
-            ),
-            round_input.url,
-            0,
-            round_input_artifact=round_input,
-        )
-        aggregate = TrustedBundleLoader().load(
-            ArtifactMetadata(
-                key=aggregated.digest,
-                size_bytes=aggregated.path.stat().st_size,
-                path=aggregated.path,
-                url=aggregated.url,
-            )
-        ).model
-    finally:
-        server.close()
+    aggregate = aggregate_published_locals(tmp_path, base, (first, second))
     evaluation = ImageClassificationEvaluator().evaluate(
         aggregate,
         loader.load(held_out_path, "mnist"),

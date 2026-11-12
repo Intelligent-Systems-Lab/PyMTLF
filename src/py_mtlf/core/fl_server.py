@@ -1,76 +1,55 @@
+"""The flat FL Server: discover the Clients of the monitored scopes, train, validate, publish.
+
+The rounds themselves are an FLProcedure; this module owns what surrounds them for B: choosing
+the Clients, the final validation, publication and cutover.
+"""
+
 import json
 import logging
-import math
 import threading
-import time
-from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from py_mtlf.clients.go import Reply, TransportError
-from py_mtlf.clients.model_training import ModelTrainingClient
 from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
-from py_mtlf.config import FederatedLearningSettings, FLServerSettings
-from py_mtlf.core.accuracy_policy import AccuracyPolicy, RetrainIntent, ScopeReference
+from py_mtlf.config import FLServerSettings
+from py_mtlf.core.accuracy_policy import AccuracyPolicy, ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.artifacts import (
-    RoundInputArtifact,
     RoundLocalAccuracyCheckMetadata,
     RoundLocalArtifact,
-    RoundLocalHierarchyAggregateMetadata,
     RoundLocalResultType,
+    manifest_projection,
     validate_fl_artifact,
     validate_model_compatibility,
 )
-from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
+from py_mtlf.core.fl.participant import (
+    ParticipantTarget,
+    ProcedureSpec,
+    artifact_metadata,
+)
+from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy
+from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.round_model_adrf import RoundModelTransports
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.fl_experiment import (
     ExperimentLifecycle,
     ExperimentRegistryError,
     FLExperimentRegistry,
 )
-from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
-from py_mtlf.core.fl_orchestration import (
-    FlatExecutionRequest,
-    FlatParticipantScope,
-    MonitorParticipantSelection,
-)
+from py_mtlf.core.fl_orchestration import FlatExecutionRequest, FlatParticipantScope
 from py_mtlf.core.model_records import ParticipantSampleCount
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
 from py_mtlf.core.publication import PublicationCoordinator, ValidatedCandidate
-from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
+from py_mtlf.core.seed_catalog import ModelCatalog
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.core.validation_evidence import ValidationSummary, wape
-from py_mtlf.wire.features import (
-    HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
-    feature_mask,
-    includes_feature,
-)
-from py_mtlf.wire.fl_topology import FlTopologyNode, require_candidate_feature
-from py_mtlf.wire.internal_api import TRAINING_CALLBACK_PATH
-from py_mtlf.wire.ml_model import MLEventNotification, MLEventSubscription, MLModelAddress
-from py_mtlf.wire.ml_model_training import (
-    DataAvReq,
-    DCCFEvent,
-    MLModelTrainInfo,
-    MLTrainReportInfo,
-    NwdafMLModelTrainNotif,
-    NwdafMLModelTrainSubsc,
-    NwdafMLModelTrainSubscPatch,
-    TimeWindow,
-    TrainingResourceIdentity,
-    has_candidate_notification_fields,
-    validate_fl_notification,
-)
+from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
+from py_mtlf.wire.ml_model_training import DCCFEvent, NwdafMLModelTrainNotif
 from py_mtlf.wire.private import SelectedTarget
-from py_mtlf.wire.reporting import ReportingInformation
 
 logger = logging.getLogger(__name__)
 
@@ -78,17 +57,9 @@ logger = logging.getLogger(__name__)
 class FLServerState(StrEnum):
     CREATED = "CREATED"
     DISCOVERING = "DISCOVERING"
-    PREPARATION_CREATING = "PREPARATION_CREATING"
-    PREPARATION_WAITING = "PREPARATION_WAITING"
-    PREPARATION_EVALUATING = "PREPARATION_EVALUATING"
-    READY = "READY"
-    ROUND_DISPATCH = "ROUND_DISPATCH"
-    ROUND_WAITING = "ROUND_WAITING"
-    ROUND_EVALUATING = "ROUND_EVALUATING"
-    AGGREGATING = "AGGREGATING"
-    FINAL_VALIDATION_DISPATCH = "FINAL_VALIDATION_DISPATCH"
-    FINAL_VALIDATION_WAITING = "FINAL_VALIDATION_WAITING"
-    FINAL_VALIDATION_EVALUATING = "FINAL_VALIDATION_EVALUATING"
+    PREPARING = "PREPARING"
+    TRAINING = "TRAINING"
+    FINAL_VALIDATION = "FINAL_VALIDATION"
     VALIDATION_REJECTED = "VALIDATION_REJECTED"
     CANDIDATE_READY = "CANDIDATE_READY"
     PUBLISHING = "PUBLISHING"
@@ -111,109 +82,26 @@ class FLClientCandidate:
     tracking_areas: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class ProtocolPreparationTarget:
-    participant_nf_instance_id: str
-    candidate: FLClientCandidate
-    topology: FlTopologyNode
-
-
-@dataclass
-class FLParticipant:
-    scope: FlatParticipantScope | ScopeReference
-    candidate: FLClientCandidate
-    notification_correlation_id: str
-    resource_location: str = ""
-    preparation_complete: bool = False
-    preparation_in_progress: bool = False
-    preparation_notification: NwdafMLModelTrainNotif | None = None
-    preparation_failure: str = ""
-    expected_round: int | None = None
-    notification: NwdafMLModelTrainNotif | None = None
-    round_complete: bool = False
-    round_failure: str = ""
-    delay_extensions: int = 0
-    requested_extension: int = 0
-    granted_extension_seconds: int = 0
-    expected_training_scope: TrainingScopeDescriptor | None = None
-    training_sample_count: int = 0
-    accepted_features: str = ""
-    # True from sending a protocol create until its 201 response fixes accepted_features.
-    features_pending: bool = False
-    termination_cleanup_pending: bool = False
-    termination_cleanup_failure: str = ""
-
-    @property
-    def identity(self) -> TrainingResourceIdentity:
-        return TrainingResourceIdentity(
-            subscription_id=unquote(urlsplit(self.resource_location).path.rsplit("/", 1)[-1]),
-            ml_correlation_id="",
-            notification_correlation_id=self.notification_correlation_id,
-            expected_round_indicator=self.expected_round,
-            notification_method="ON_EVENT_DETECTION",
-        )
-
-
 @dataclass
 class FLProcess:
+    """One flat training request: the status the coordinator and cutover read."""
+
     process_id: str
-    intent: RetrainIntent | None
-    execution: FlatExecutionRequest | None = None
+    execution: FlatExecutionRequest
     state: FLServerState = FLServerState.CREATED
     current_round: int | None = None
     completed_rounds: int = 0
-    participants: list[FLParticipant] = field(default_factory=list)
-    current_global_url: str = ""
-    current_global_artifact: ArtifactMetadata | None = None
-    candidate_url: str = ""
     failure: str = ""
     cleanup_failure: str = ""
     base_artifact_key: str = ""
-    validation_summaries: tuple[ValidationSummary, ...] = ()
-    gate_would_accept: bool | None = None
-    gate_rejection_reasons: tuple[str, ...] = ()
-    candidate_artifact: ArtifactMetadata | None = None
     published_model_id: int | None = None
     experiment_reservation_id: str = ""
-    hierarchy_plan_id: str = ""
-    hierarchy_cleanup_complete: bool = False
-    hierarchy_selected_participant_ids: frozenset[str] = frozenset()
-    protocol_hierarchy: bool = False
-    protocol_base_model: MLEventNotification | None = None
+    validation_summaries: tuple[ValidationSummary, ...] = ()
+    gate_would_accept: bool = False
+    gate_rejection_reasons: tuple[str, ...] = ()
     condition: threading.Condition = field(
         default_factory=lambda: threading.Condition(threading.RLock())
     )
-
-
-@dataclass(frozen=True)
-class HierarchyParticipantPreparationOutcome:
-    participant_nf_instance_id: str
-    resource_location: str
-    notification: NwdafMLModelTrainNotif | None
-    failure: str
-    delay_extensions: int
-    granted_extension_seconds: int
-
-
-@dataclass(frozen=True)
-class HierarchyPreparationCollection:
-    process_id: str
-    plan_id: str
-    participants: tuple[HierarchyParticipantPreparationOutcome, ...]
-    timed_out_participant_nf_instance_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class HierarchyRoundOutcome:
-    aggregate: FLWorkspaceArtifact | None
-    accepted: bool
-    selected_participant_nf_instance_ids: tuple[str, ...]
-    successful_participant_nf_instance_ids: tuple[str, ...]
-    failed_participant_nf_instance_ids: tuple[str, ...]
-
-
-class HierarchyParticipantAvailabilityError(RuntimeError):
-    pass
 
 
 class FLClientResolver:
@@ -304,69 +192,55 @@ class FLClientResolver:
         )
 
 
+@dataclass(frozen=True)
+class ClosedLoop:
+    """What B's closed loop contributes around the rounds: the trigger, the base model and
+    the publication of the result."""
+
+    policy: AccuracyPolicy
+    catalog: ModelCatalog
+    publication: PublicationCoordinator | None = None
+    provision_notifications: ProvisionNotificationDispatcher | None = None
+
+
 class FLServerEngine:
     def __init__(
         self,
-        settings: FederatedLearningSettings,
         server_settings: FLServerSettings,
         nwdaf_context: NwdafContextClient,
-        policy: AccuracyPolicy,
-        catalog: ModelCatalog,
+        loop: ClosedLoop,
         workspace: FLWorkspace,
         resolver: FLClientResolver,
-        training: ModelTrainingClient,
-        publication: PublicationCoordinator | None = None,
-        provision_notifications: ProvisionNotificationDispatcher | None = None,
+        procedures: FLProcedureTable,
+        transports: RoundModelTransports,
         experiments: FLExperimentRegistry | None = None,
-        experiment_recorder: ExperimentRecorder | None = None,
     ) -> None:
-        self._settings = settings
         self._server_settings = server_settings
         self._nwdaf_context = nwdaf_context
-        self._policy = policy
-        self._catalog = catalog
+        self._policy = loop.policy
+        self._catalog = loop.catalog
         self._workspace = workspace
         self._resolver = resolver
-        self._publication = publication
-        self._provision_notifications = provision_notifications
+        self._procedures = procedures
+        self._transports = transports
+        self._publication = loop.publication
+        self._provision_notifications = loop.provision_notifications
         self._experiments = experiments or FLExperimentRegistry()
-        self._experiment_recorder = experiment_recorder
         self._loader = TrustedBundleLoader()
-        self._training = training
         self._lock = threading.RLock()
         self._processes: dict[str, FLProcess] = {}
-        self._correlations: dict[str, str] = {}
-        self._executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="fl-server",
-        )
-        self._futures: set[Future] = set()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fl-server")
         self._closing = threading.Event()
-
-    @property
-    def default_protocol_client_epochs(self) -> int:
-        return self._server_settings.client_training.epochs
 
     def close(self) -> None:
         self._closing.set()
-        with self._lock:
-            processes = tuple(self._processes.values())
-        for process in processes:
-            with process.condition:
-                process.condition.notify_all()
+        self._procedures.close()
         self._executor.shutdown(wait=True, cancel_futures=False)
-        for process in processes:
-            if process.hierarchy_plan_id and not process.hierarchy_cleanup_complete:
-                self.cancel_hierarchy_preparation(process.process_id, "FL Server is closing")
 
     def start_flat(self, execution: FlatExecutionRequest) -> FLProcess:
         if self._closing.is_set():
             raise FLServerAdmissionClosedError("FL Server is closing")
-        process = FLProcess(
-            process_id=str(uuid4()),
-            intent=None,
-            execution=execution,
-        )
+        process = FLProcess(process_id=str(uuid4()), execution=execution)
         try:
             reservation = self._experiments.reserve_server(process.process_id)
             process.experiment_reservation_id = reservation.reservation_id
@@ -375,941 +249,15 @@ class FLServerEngine:
         with self._lock:
             self._processes[process.process_id] = process
         try:
-            future = self._executor.submit(self._run, process)
-        except Exception as error:
+            self._executor.submit(self._run, process)
+        except RuntimeError as error:
             process.state = FLServerState.FAILED
             process.failure = "FL Server request executor is unavailable"
             self._finish_experiment(process)
             with self._lock:
                 self._processes.pop(process.process_id, None)
             raise FLServerAdmissionClosedError(process.failure) from error
-        with self._lock:
-            self._futures.add(future)
-        future.add_done_callback(self._future_done)
         return process
-
-    def start_protocol_preparation(
-        self,
-        *,
-        ml_correlation_id: str,
-        reservation_id: str,
-        ml_event: str,
-        ml_event_filter: dict,
-        model_interoperability: str,
-        base_model: MLEventNotification,
-        targets: tuple[ProtocolPreparationTarget, ...],
-    ) -> FLProcess:
-        with self._lock:
-            if self._closing.is_set():
-                raise RuntimeError("FL Server is closing")
-            if ml_correlation_id in self._processes:
-                raise RuntimeError("protocol hierarchy process already exists")
-        if not ml_correlation_id.strip():
-            raise ValueError("protocol hierarchy requires mlCorreId")
-        if not targets:
-            raise ValueError("protocol hierarchy requires at least one participant target")
-        _validate_protocol_targets(targets)
-        process = FLProcess(
-            process_id=ml_correlation_id,
-            intent=None,
-            experiment_reservation_id=reservation_id,
-            hierarchy_plan_id=ml_correlation_id,
-            protocol_hierarchy=True,
-            protocol_base_model=base_model,
-        )
-        self._experiments.attach_server(
-            reservation_id,
-            ml_correlation_id,
-            process.process_id,
-        )
-        process.participants = [
-            FLParticipant(
-                scope=ScopeReference(
-                    scope_key=(
-                        f"hierarchy:{ml_correlation_id}:{target.participant_nf_instance_id}"
-                    ),
-                    consumer_id=target.participant_nf_instance_id,
-                    model_ids=(),
-                    ml_event=ml_event,
-                    ml_event_filter=dict(ml_event_filter),
-                    target_ue=None,
-                ),
-                candidate=target.candidate,
-                notification_correlation_id=str(uuid4()),
-                preparation_in_progress=True,
-            )
-            for target in targets
-        ]
-        with self._lock:
-            self._processes[process.process_id] = process
-            for participant in process.participants:
-                self._correlations[participant.notification_correlation_id] = process.process_id
-        process.state = FLServerState.PREPARATION_CREATING
-        for participant, target in zip(process.participants, targets, strict=True):
-            self._attempt_protocol_preparation(
-                process,
-                participant,
-                model_interoperability,
-                target.topology,
-            )
-        process.state = FLServerState.PREPARATION_WAITING
-        return process
-
-    def add_protocol_preparation_targets(
-        self,
-        *,
-        process_id: str,
-        ml_event: str,
-        ml_event_filter: dict,
-        model_interoperability: str,
-        targets: tuple[ProtocolPreparationTarget, ...],
-    ) -> None:
-        if not targets:
-            return
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None or not process.protocol_hierarchy:
-            raise KeyError(process_id)
-        if process.state not in {
-            FLServerState.PREPARATION_EVALUATING,
-            FLServerState.READY,
-        }:
-            raise RuntimeError("protocol participants cannot change during an active operation")
-        existing_ids = {item.candidate.target.nf_instance_id for item in process.participants}
-        if any(target.participant_nf_instance_id in existing_ids for target in targets):
-            raise ValueError("protocol participant target already exists")
-        _validate_protocol_targets(targets)
-        added = [
-            FLParticipant(
-                scope=ScopeReference(
-                    scope_key=f"hierarchy:{process_id}:{target.participant_nf_instance_id}",
-                    consumer_id=target.participant_nf_instance_id,
-                    model_ids=(),
-                    ml_event=ml_event,
-                    ml_event_filter=dict(ml_event_filter),
-                    target_ue=None,
-                ),
-                candidate=target.candidate,
-                notification_correlation_id=str(uuid4()),
-                preparation_in_progress=True,
-            )
-            for target in targets
-        ]
-        with self._lock:
-            self._ensure_process_current(process)
-            process.participants.extend(added)
-            process.participants.sort(key=lambda item: item.candidate.target.nf_instance_id)
-            for participant in added:
-                self._correlations[participant.notification_correlation_id] = process.process_id
-        process.state = FLServerState.PREPARATION_CREATING
-        for participant, target in zip(added, targets, strict=True):
-            self._attempt_protocol_preparation(
-                process,
-                participant,
-                model_interoperability,
-                target.topology,
-            )
-        process.state = FLServerState.PREPARATION_WAITING
-
-    def prepare_protocol_replacement_target(
-        self,
-        *,
-        process_id: str,
-        ml_event: str,
-        ml_event_filter: dict,
-        model_interoperability: str,
-        target: ProtocolPreparationTarget,
-    ) -> HierarchyParticipantPreparationOutcome:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None or not process.protocol_hierarchy:
-            raise KeyError(process_id)
-        if process.state in {FLServerState.FAILED, FLServerState.COMPLETE}:
-            raise RuntimeError("protocol process cannot accept a replacement target")
-        if target.candidate.target.nf_instance_id != target.participant_nf_instance_id:
-            raise ValueError("protocol replacement identity does not match its candidate")
-        if target.topology.nf_instance_id != target.participant_nf_instance_id:
-            raise ValueError("protocol replacement identity does not match its topology")
-        participant = FLParticipant(
-            scope=ScopeReference(
-                scope_key=f"hierarchy:{process_id}:{target.participant_nf_instance_id}",
-                consumer_id=target.participant_nf_instance_id,
-                model_ids=(),
-                ml_event=ml_event,
-                ml_event_filter=dict(ml_event_filter),
-                target_ue=None,
-            ),
-            candidate=target.candidate,
-            notification_correlation_id=str(uuid4()),
-            preparation_in_progress=True,
-        )
-        with self._lock:
-            self._ensure_process_current(process)
-            if any(
-                item.candidate.target.nf_instance_id == target.participant_nf_instance_id
-                for item in process.participants
-            ):
-                raise ValueError("protocol replacement target already exists")
-            process.participants.append(participant)
-            process.participants.sort(key=lambda item: item.candidate.target.nf_instance_id)
-            self._correlations[participant.notification_correlation_id] = process.process_id
-        self._attempt_protocol_preparation(
-            process,
-            participant,
-            model_interoperability,
-            target.topology,
-        )
-        self._wait_for_protocol_participant_preparation(process, participant)
-        return HierarchyParticipantPreparationOutcome(
-            participant_nf_instance_id=target.participant_nf_instance_id,
-            resource_location=participant.resource_location,
-            notification=(
-                participant.preparation_notification.model_copy(deep=True)
-                if participant.preparation_notification is not None
-                else None
-            ),
-            failure=participant.preparation_failure,
-            delay_extensions=participant.delay_extensions,
-            granted_extension_seconds=participant.granted_extension_seconds,
-        )
-
-    def remove_protocol_participant(
-        self,
-        process_id: str,
-        participant_nf_instance_id: str,
-    ) -> str:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None or not process.protocol_hierarchy:
-            raise KeyError(process_id)
-        if process.state not in {
-            FLServerState.PREPARATION_EVALUATING,
-            FLServerState.READY,
-        }:
-            raise RuntimeError("protocol participants cannot change during an active operation")
-        nf_id = normalize_nf_instance_id(participant_nf_instance_id)
-        participant = next(
-            (
-                item
-                for item in process.participants
-                if item.candidate.target.nf_instance_id == nf_id
-            ),
-            None,
-        )
-        if participant is None:
-            raise KeyError(nf_id)
-        failure = ""
-        if participant.resource_location:
-            failure = self._cleanup_participant(process, participant)
-        with self._lock:
-            self._correlations.pop(participant.notification_correlation_id, None)
-            process.participants.remove(participant)
-        return failure
-
-    def cancel_hierarchy_preparation(self, process_id: str, reason: str) -> None:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None:
-            return
-        if not process.hierarchy_plan_id:
-            raise KeyError(process_id)
-        with process.condition:
-            process.state = FLServerState.FAILED
-            if not process.failure:
-                process.failure = reason
-            process.condition.notify_all()
-        self.close_hierarchy_training(process_id)
-
-    def close_hierarchy_training(
-        self,
-        process_id: str,
-    ) -> None:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None:
-            return
-        if not process.hierarchy_plan_id:
-            raise KeyError(process_id)
-        with self._lock, process.condition:
-            if not process.failure:
-                process.failure = "hierarchy Server process is closed"
-                process.state = FLServerState.COMPLETE
-            process.condition.notify_all()
-        self._cleanup_hierarchy_process(process)
-        active = self._experiments.for_server_process(process.process_id)
-        if active is not None:
-            self._experiments.detach_server(
-                process.experiment_reservation_id,
-                process.process_id,
-            )
-        with self._lock:
-            self._processes.pop(process_id, None)
-
-    def notification_record_context(self, notif_correlation_id: str) -> tuple[str, str, str] | None:
-        with self._lock:
-            process_id = self._correlations.get(notif_correlation_id)
-            process = self._processes.get(process_id or "")
-        if process is None:
-            return None
-        with process.condition:
-            participant = next(
-                (
-                    item
-                    for item in process.participants
-                    if item.notification_correlation_id == notif_correlation_id
-                ),
-                None,
-            )
-            if participant is None:
-                return None
-            return (
-                process.process_id,
-                participant.identity.subscription_id,
-                participant.candidate.target.nf_instance_id,
-            )
-
-    def _send_training_operation(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        operation: str,
-        perform: Callable[[], Reply],
-        message: dict | None = None,
-    ) -> Reply:
-        recorder = self._experiment_recorder
-        started_at = datetime.now(UTC)
-        try:
-            response = perform()
-        except Exception as error:
-            if recorder is not None:
-                recorder.record_training_operation(
-                    ml_correlation_id=process.process_id,
-                    operation=operation,
-                    direction="SENT",
-                    started_at=started_at,
-                    outcome="FAILED",
-                    target_nf_instance_id=participant.candidate.target.nf_instance_id,
-                    subscription_id=(
-                        participant.identity.subscription_id
-                        if participant.resource_location
-                        else None
-                    ),
-                    message=message,
-                    cause=str(error),
-                )
-            raise
-        if recorder is not None:
-            location = response.location if operation == "CREATE" else participant.resource_location
-            subscription_id = (
-                unquote(urlsplit(location).path.rsplit("/", 1)[-1]) if location else None
-            )
-            successful = (
-                response.status_code == 201 and bool(subscription_id)
-                if operation == "CREATE"
-                else response.status_code
-                in ({200, 204, 404} if operation == "DELETE" else {200, 204})
-            )
-            if operation == "CREATE" and not successful:
-                subscription_id = None
-            cause = None if successful else response.problem_cause
-            recorder.record_training_operation(
-                ml_correlation_id=process.process_id,
-                operation=operation,
-                direction="SENT",
-                started_at=started_at,
-                outcome=(
-                    "SUCCESS"
-                    if successful
-                    else "FAILED"
-                    if response.status_code < 400
-                    else "REJECTED"
-                    if response.status_code < 500
-                    else "FAILED"
-                ),
-                target_nf_instance_id=participant.candidate.target.nf_instance_id,
-                subscription_id=subscription_id,
-                message=message,
-                cause=cause,
-            )
-        return response
-
-    def receive_notification(self, notification: NwdafMLModelTrainNotif) -> None:
-        with self._lock:
-            process_id = self._correlations.get(notification.notification_correlation_id)
-            process = self._processes.get(process_id or "")
-        if process is None:
-            raise KeyError(notification.notification_correlation_id)
-        with process.condition:
-            participant = next(
-                (
-                    item
-                    for item in process.participants
-                    if item.notification_correlation_id == notification.notification_correlation_id
-                ),
-                None,
-            )
-            if participant is None:
-                raise KeyError(notification.notification_correlation_id)
-            active_preparation = participant.preparation_in_progress or process.state in {
-                FLServerState.PREPARATION_CREATING,
-                FLServerState.PREPARATION_WAITING,
-            }
-            active_round = not active_preparation and process.state in {
-                FLServerState.ROUND_DISPATCH,
-                FLServerState.ROUND_WAITING,
-                FLServerState.FINAL_VALIDATION_DISPATCH,
-                FLServerState.FINAL_VALIDATION_WAITING,
-            }
-            participant_id = participant.candidate.target.nf_instance_id
-            if (
-                process.hierarchy_plan_id
-                and active_round
-                and process.hierarchy_selected_participant_ids
-                and participant_id not in process.hierarchy_selected_participant_ids
-            ):
-                raise ValueError("hierarchy callback participant is not selected for this round")
-            identity = participant.identity
-            identity = TrainingResourceIdentity(
-                subscription_id=identity.subscription_id,
-                ml_correlation_id=process.process_id,
-                notification_correlation_id=identity.notification_correlation_id,
-                expected_round_indicator=identity.expected_round_indicator,
-                notification_method=identity.notification_method,
-                bound_participant_nf_instance_id=participant_id,
-            )
-            if not participant.features_pending:
-                require_candidate_feature(
-                    has_candidate_notification_fields(notification), participant.accepted_features
-                )
-            try:
-                validate_fl_notification(notification, identity)
-            except ValueError as error:
-                if process.hierarchy_plan_id and active_round:
-                    participant.round_failure = str(error)
-                    participant.round_complete = True
-                    process.failure = str(error)
-                    process.condition.notify_all()
-                raise
-            terminal_outcome = bool(
-                notification.ml_model_infos
-                or notification.termination_request
-                or notification.fl_topology_report
-            )
-            if not (active_preparation or active_round):
-                if process.hierarchy_plan_id and notification.termination_request:
-                    if participant.termination_cleanup_pending:
-                        return
-                    participant.notification = notification.model_copy(deep=True)
-                    self._schedule_terminated_participant_cleanup(process, participant)
-                    process.condition.notify_all()
-                    return
-                if terminal_outcome and (
-                    (notification.round_indicator is None and participant.preparation_complete)
-                    or (
-                        notification.round_indicator == participant.expected_round
-                        and participant.round_complete
-                    )
-                ):
-                    return
-                if process.hierarchy_plan_id:
-                    raise ValueError("hierarchy callback arrived after the active stage")
-            if active_round:
-                if participant.round_complete:
-                    return
-                if (
-                    process.hierarchy_plan_id
-                    and notification.delay_event_notification is not None
-                    and (notification.ml_model_infos or notification.termination_request)
-                ):
-                    participant.round_failure = (
-                        "delay callback cannot also contain a terminal round outcome"
-                    )
-                    participant.round_complete = True
-                    process.condition.notify_all()
-                    raise ValueError(participant.round_failure)
-            if active_preparation:
-                if participant.preparation_complete:
-                    return
-                if notification.round_indicator is not None:
-                    participant.preparation_failure = (
-                        "preparation callback must not include roundInd"
-                    )
-                    if not process.hierarchy_plan_id:
-                        process.failure = participant.preparation_failure
-                    participant.preparation_complete = True
-                    process.condition.notify_all()
-                    raise ValueError(participant.preparation_failure)
-                if notification.delay_event_notification is not None:
-                    participant.requested_extension = (
-                        notification.delay_event_notification.expected_completion_time or 0
-                    )
-                    process.condition.notify_all()
-                    return
-                if (
-                    not notification.ml_model_infos
-                    and not notification.termination_request
-                    and not (
-                        process.protocol_hierarchy and notification.fl_topology_report is not None
-                    )
-                ):
-                    participant.preparation_failure = (
-                        "notification does not contain a preparation outcome"
-                    )
-                    if not process.hierarchy_plan_id:
-                        process.failure = participant.preparation_failure
-                    participant.preparation_complete = True
-                    process.condition.notify_all()
-                    raise ValueError(participant.preparation_failure)
-                if participant.preparation_notification is not None:
-                    return
-                participant.preparation_notification = notification.model_copy(deep=True)
-                participant.preparation_complete = True
-                participant.preparation_in_progress = False
-                if notification.termination_request and not process.hierarchy_plan_id:
-                    process.failure = (
-                        f"participant terminated training: {notification.termination_request}"
-                    )
-                elif notification.termination_request:
-                    self._schedule_terminated_participant_cleanup(process, participant)
-                process.condition.notify_all()
-                return
-            if notification.delay_event_notification is not None:
-                if not (active_preparation or active_round):
-                    process.failure = "delay callback arrived outside the expected stage"
-                    process.condition.notify_all()
-                    raise ValueError(process.failure)
-                participant.requested_extension = (
-                    notification.delay_event_notification.expected_completion_time or 0
-                )
-                process.condition.notify_all()
-                return
-            if notification.ml_model_infos:
-                if active_round:
-                    if participant.round_complete:
-                        return
-                    participant.notification = notification.model_copy(deep=True)
-                    participant.round_complete = True
-                else:
-                    process.failure = "model callback arrived outside the expected stage"
-                    process.condition.notify_all()
-                    raise ValueError(process.failure)
-            if notification.termination_request:
-                if not active_round:
-                    process.failure = "termination callback arrived outside the expected stage"
-                    process.condition.notify_all()
-                    raise ValueError(process.failure)
-                if participant.notification is None:
-                    participant.notification = notification.model_copy(deep=True)
-                participant.round_complete = True
-                if not process.hierarchy_plan_id:
-                    process.failure = (
-                        f"participant terminated training: {notification.termination_request}"
-                    )
-                else:
-                    self._schedule_terminated_participant_cleanup(process, participant)
-            elif notification.delay_event_notification is None and not notification.ml_model_infos:
-                failure = "notification does not contain a stage outcome"
-                if process.hierarchy_plan_id and active_round:
-                    participant.round_failure = failure
-                    participant.round_complete = True
-                else:
-                    process.failure = failure
-                process.condition.notify_all()
-                raise ValueError(failure)
-            process.condition.notify_all()
-
-    def _schedule_terminated_participant_cleanup(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-    ) -> None:
-        if participant.termination_cleanup_pending or not participant.resource_location:
-            return
-        participant.termination_cleanup_pending = True
-        participant.termination_cleanup_failure = ""
-        future = self._executor.submit(
-            self._cleanup_terminated_participant,
-            process,
-            participant,
-        )
-        with self._lock:
-            self._futures.add(future)
-        future.add_done_callback(self._future_done)
-
-    def _cleanup_terminated_participant(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-    ) -> None:
-        notification_correlation_id = participant.notification_correlation_id
-        failure = self._cleanup_participant(process, participant)
-        if not failure:
-            with self._lock:
-                if self._correlations.get(notification_correlation_id) == process.process_id:
-                    self._correlations.pop(notification_correlation_id, None)
-        with process.condition:
-            participant.termination_cleanup_pending = False
-            participant.termination_cleanup_failure = failure
-            if not failure:
-                participant.resource_location = ""
-            process.condition.notify_all()
-
-    def _wait_for_protocol_participant_preparation(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-    ) -> None:
-        deadline = time.monotonic() + self._server_settings.preparation_timeout_seconds
-        while True:
-            extension = 0
-            with process.condition:
-                if self._closing.is_set():
-                    raise RuntimeError("FL Server is shutting down")
-                if process.failure:
-                    raise RuntimeError(process.failure)
-                if participant.preparation_complete:
-                    return
-                if participant.requested_extension:
-                    remaining_budget = (
-                        self._server_settings.delay_policy.max_extension_seconds
-                        - participant.granted_extension_seconds
-                    )
-                    if (
-                        participant.delay_extensions
-                        >= self._server_settings.delay_policy.max_extensions
-                        or remaining_budget <= 0
-                    ):
-                        participant.preparation_failure = (
-                            "participant delay extension budget is exhausted"
-                        )
-                        participant.preparation_complete = True
-                        participant.preparation_in_progress = False
-                        participant.requested_extension = 0
-                        return
-                    extension = min(
-                        participant.requested_extension,
-                        self._server_settings.preparation_timeout_seconds,
-                        remaining_budget,
-                    )
-                    participant.requested_extension = 0
-                else:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        participant.preparation_failure = "preparation deadline expired"
-                        participant.preparation_complete = True
-                        participant.preparation_in_progress = False
-                        return
-                    process.condition.wait(timeout=remaining)
-                    continue
-            try:
-                self._grant_extension(process, participant, extension)
-            except Exception as error:
-                with process.condition:
-                    participant.preparation_failure = str(error)
-                    participant.preparation_complete = True
-                    participant.preparation_in_progress = False
-                    process.condition.notify_all()
-                return
-            with process.condition:
-                participant.delay_extensions += 1
-                participant.granted_extension_seconds += extension
-                deadline = max(deadline, time.monotonic() + extension)
-                process.condition.notify_all()
-
-    def processes(self) -> tuple[FLProcess, ...]:
-        with self._lock:
-            return tuple(self._processes.values())
-
-    def collect_hierarchy_preparation(
-        self,
-        process_id: str,
-    ) -> HierarchyPreparationCollection:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None or not process.hierarchy_plan_id:
-            raise KeyError(process_id)
-        deadline = time.monotonic() + self._server_settings.preparation_timeout_seconds
-        while True:
-            extension_participant: FLParticipant | None = None
-            extension_seconds = 0
-            with process.condition:
-                if self._closing.is_set():
-                    raise RuntimeError("FL Server is shutting down")
-                if process.failure:
-                    raise RuntimeError(process.failure)
-                if all(item.preparation_complete for item in process.participants):
-                    break
-                for participant in process.participants:
-                    if not participant.requested_extension:
-                        continue
-                    remaining_budget = (
-                        self._server_settings.delay_policy.max_extension_seconds
-                        - participant.granted_extension_seconds
-                    )
-                    if (
-                        participant.delay_extensions
-                        >= self._server_settings.delay_policy.max_extensions
-                        or remaining_budget <= 0
-                    ):
-                        participant.preparation_failure = (
-                            "participant delay extension budget is exhausted"
-                        )
-                        participant.preparation_complete = True
-                        participant.requested_extension = 0
-                        continue
-                    extension_participant = participant
-                    extension_seconds = min(
-                        participant.requested_extension,
-                        self._server_settings.preparation_timeout_seconds,
-                        remaining_budget,
-                    )
-                    participant.requested_extension = 0
-                    break
-                if extension_participant is None:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    process.condition.wait(timeout=remaining)
-                    continue
-            try:
-                self._grant_extension(process, extension_participant, extension_seconds)
-            except Exception as error:
-                with process.condition:
-                    extension_participant.preparation_failure = str(error)
-                    extension_participant.preparation_complete = True
-                    process.condition.notify_all()
-            else:
-                with process.condition:
-                    extension_participant.delay_extensions += 1
-                    extension_participant.granted_extension_seconds += extension_seconds
-                    deadline = max(deadline, time.monotonic() + extension_seconds)
-                    process.condition.notify_all()
-
-        with process.condition:
-            process.state = FLServerState.PREPARATION_EVALUATING
-            participants = tuple(
-                HierarchyParticipantPreparationOutcome(
-                    participant_nf_instance_id=item.candidate.target.nf_instance_id,
-                    resource_location=item.resource_location,
-                    notification=(
-                        item.preparation_notification.model_copy(deep=True)
-                        if item.preparation_notification is not None
-                        else None
-                    ),
-                    failure=item.preparation_failure,
-                    delay_extensions=item.delay_extensions,
-                    granted_extension_seconds=item.granted_extension_seconds,
-                )
-                for item in process.participants
-            )
-            timed_out = tuple(
-                item.participant_nf_instance_id
-                for item in participants
-                if item.notification is None and not item.failure
-            )
-        return HierarchyPreparationCollection(
-            process_id=process.process_id,
-            plan_id=process.hierarchy_plan_id,
-            participants=participants,
-            timed_out_participant_nf_instance_ids=timed_out,
-        )
-
-    def admit_hierarchy_preparation(self, process_id: str) -> None:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None or not process.hierarchy_plan_id:
-            raise KeyError(process_id)
-        with process.condition:
-            if process.state is not FLServerState.PREPARATION_EVALUATING:
-                raise RuntimeError("hierarchy Server process is not awaiting preparation admission")
-            process.state = FLServerState.READY
-            process.condition.notify_all()
-
-    def execute_hierarchy_round(
-        self,
-        *,
-        process_id: str,
-        round_indicator: int,
-        round_input_url: str,
-        round_input_artifact: FLWorkspaceArtifact | None = None,
-        round_input_model: MLEventNotification | None = None,
-        input_round_indicator: int | None = None,
-        expected_result_type: RoundLocalResultType,
-        expected_result_types: dict[str, RoundLocalResultType] | None = None,
-        expected_subordinates: dict[str, tuple[str, ...]] | None = None,
-        selected_participant_nf_instance_ids: tuple[str, ...] | None = None,
-        accept_failures: bool = False,
-        minimum_completion_rate: float = 1.0,
-        timeout_seconds: int | None = None,
-        state_observer: Callable[[FLServerState], None] | None = None,
-    ) -> HierarchyRoundOutcome:
-        with self._lock:
-            process = self._processes.get(process_id)
-        if process is None or not process.hierarchy_plan_id:
-            raise KeyError(process_id)
-        if process.state is not FLServerState.READY:
-            raise RuntimeError("hierarchy Server process is not ready for a round")
-        if round_indicator < 0:
-            raise ValueError("hierarchy round indicator must be non-negative")
-        if timeout_seconds is not None and timeout_seconds <= 0:
-            raise ValueError("hierarchy round timeout must be positive")
-        if not isinstance(accept_failures, bool):
-            raise ValueError("accept_failures must be a boolean")
-        if (
-            not isinstance(minimum_completion_rate, (int, float))
-            or isinstance(minimum_completion_rate, bool)
-            or not math.isfinite(minimum_completion_rate)
-            or not 0 < minimum_completion_rate <= 1
-        ):
-            raise ValueError("minimum_completion_rate must be in (0, 1]")
-        all_participants = {
-            normalize_nf_instance_id(item.candidate.target.nf_instance_id): item
-            for item in process.participants
-        }
-        if len(all_participants) != len(process.participants):
-            raise ValueError("hierarchy participant identities must be unique")
-        explicit_selection = selected_participant_nf_instance_ids is not None
-        selected_ids = (
-            tuple(all_participants)
-            if selected_participant_nf_instance_ids is None
-            else tuple(
-                normalize_nf_instance_id(value) for value in selected_participant_nf_instance_ids
-            )
-        )
-        if not selected_ids or len(selected_ids) != len(set(selected_ids)):
-            raise ValueError("hierarchy round selection must be non-empty and unique")
-        missing = sorted(set(selected_ids) - set(all_participants))
-        if missing:
-            raise ValueError(
-                "hierarchy round selection contains unknown participants: " + ",".join(missing)
-            )
-        selected = [all_participants[nf_id] for nf_id in selected_ids]
-        if expected_result_types is not None and set(expected_result_types) != set(selected_ids):
-            raise ValueError("hierarchy result types must match selected participants")
-        timeout = min(
-            timeout_seconds or self._server_settings.round_timeout_seconds,
-            self._server_settings.round_timeout_seconds,
-        )
-        try:
-            process.state = FLServerState.ROUND_DISPATCH
-            process.hierarchy_selected_participant_ids = frozenset(selected_ids)
-            if state_observer is not None:
-                state_observer(process.state)
-            for participant in selected:
-                self._raise_if_failed(process)
-                participant.expected_round = round_indicator
-                participant.notification = None
-                participant.round_complete = False
-                participant.round_failure = ""
-                participant.delay_extensions = 0
-                participant.requested_extension = 0
-                participant.granted_extension_seconds = 0
-                try:
-                    if round_input_model is None:
-                        self._patch_round(
-                            process,
-                            participant,
-                            round_indicator,
-                            round_input_url,
-                            timeout_seconds=timeout,
-                        )
-                    else:
-                        self._patch_round_model(
-                            process,
-                            participant,
-                            round_indicator,
-                            round_input_model,
-                            timeout_seconds=timeout,
-                        )
-                except HierarchyParticipantAvailabilityError as error:
-                    participant.round_failure = str(error)
-                    participant.round_complete = True
-            self._raise_if_failed(process)
-            process.state = FLServerState.ROUND_WAITING
-            if state_observer is not None:
-                state_observer(process.state)
-            try:
-                self._wait(
-                    process,
-                    lambda: all(item.round_complete for item in selected),
-                    timeout,
-                    collect_participant_failures=True,
-                )
-            except RuntimeError as error:
-                if str(error) == "federated stage deadline expired":
-                    for participant in selected:
-                        if not participant.round_complete:
-                            participant.round_failure = "round deadline expired"
-                            participant.round_complete = True
-                else:
-                    raise
-            process.state = FLServerState.ROUND_EVALUATING
-            if state_observer is not None:
-                state_observer(process.state)
-            failed = [
-                item.candidate.target.nf_instance_id
-                for item in selected
-                if item.round_failure
-                or (
-                    item.notification is not None
-                    and item.notification.termination_request is not None
-                )
-            ]
-            successful_ids = tuple(
-                item.candidate.target.nf_instance_id
-                for item in selected
-                if item.candidate.target.nf_instance_id not in failed
-            )
-            completion_rate = len(successful_ids) / len(selected)
-            accepted = (
-                not failed if not accept_failures else (completion_rate >= minimum_completion_rate)
-            )
-            if not accepted:
-                process.state = FLServerState.READY
-                return HierarchyRoundOutcome(
-                    aggregate=None,
-                    accepted=False,
-                    selected_participant_nf_instance_ids=tuple(selected_ids),
-                    successful_participant_nf_instance_ids=successful_ids,
-                    failed_participant_nf_instance_ids=tuple(failed),
-                )
-            process.state = FLServerState.AGGREGATING
-            if state_observer is not None:
-                state_observer(process.state)
-            if round_input_artifact is None:
-                raise RuntimeError("Server aggregation requires its owned ROUND_INPUT artifact")
-            aggregate_options = {
-                "round_input_artifact": round_input_artifact,
-                "expected_input_round": input_round_indicator,
-                "expected_result_type": expected_result_type,
-                "expected_result_types": expected_result_types,
-                "expected_subordinates": expected_subordinates,
-            }
-            if explicit_selection or failed:
-                aggregate_options["participant_nf_instance_ids"] = successful_ids
-            result = self._aggregate_round(
-                process,
-                round_input_url,
-                round_indicator,
-                **aggregate_options,
-            )
-            process.current_global_url = result.url
-            process.state = FLServerState.READY
-            return HierarchyRoundOutcome(
-                aggregate=result,
-                accepted=True,
-                selected_participant_nf_instance_ids=tuple(selected_ids),
-                successful_participant_nf_instance_ids=successful_ids,
-                failed_participant_nf_instance_ids=tuple(failed),
-            )
-        except Exception as error:
-            with process.condition:
-                process.state = FLServerState.FAILED
-                if not process.failure:
-                    process.failure = str(error)
-                process.condition.notify_all()
-            self.cancel_hierarchy_preparation(process.process_id, str(error))
-            raise
 
     def mark_scope_adopted(
         self,
@@ -1327,7 +275,8 @@ class FLServerEngine:
                 (
                     item
                     for item in self._processes.values()
-                    if item.published_model_id == model_id and _flat_family_key(item) == family_key
+                    if item.published_model_id == model_id
+                    and item.execution.model_family_id == family_key
                 ),
                 None,
             )
@@ -1343,9 +292,10 @@ class FLServerEngine:
         return True
 
     def _run(self, process: FLProcess) -> None:
-        execution = _flat_execution(process)
-        scopes = execution.participant_selection.participants
+        execution = process.execution
+        procedure: FLProcedure | None = None
         try:
+            scopes = execution.participant_selection.participants
             logger.info(
                 "Federated process started process_id=%s scopes=%s",
                 process.process_id,
@@ -1355,238 +305,323 @@ class FLServerEngine:
             current = self._catalog.current(execution.model_family_id)
             if current is None:
                 raise RuntimeError("FL base model is no longer current")
-            model_interoperability = current.descriptor.model_interoperability
-            if not model_interoperability:
+            interoperability = current.descriptor.model_interoperability
+            if not interoperability:
                 raise RuntimeError("FL base model has no model interoperability identifier")
             process.base_artifact_key = current.artifact.key
-            discovered: list[FLClientCandidate] = []
-            for scope in sorted(scopes, key=lambda item: item.scope_key):
-                for candidate in self._resolver.discover(scope, model_interoperability):
-                    discovered.append(candidate)
-            candidates = tuple(
-                sorted(
-                    discovered,
-                    key=lambda item: (
-                        item.target.nf_instance_id,
-                        item.target.nf_service_instance_id,
-                        item.target.api_root,
+            targets, scope_keys = self._discover(scopes, interoperability)
+            procedure = self._procedures.start(
+                ProcedureSpec(
+                    ml_correlation_id=process.process_id,
+                    ml_event=scopes[0].ml_event,
+                    ml_event_filter={},
+                    model_interoperability=interoperability,
+                    base_model=MLEventNotification(
+                        event=scopes[0].ml_event,
+                        mLFileAddr=MLModelAddress(mLModelUrl=current.artifact.url),
                     ),
-                )
+                    data_event=DCCFEvent(upfEvent="USER_DATA_USAGE_TRENDS"),
+                ),
+                transport=self._transports.select(),
             )
-            assignments = _assign(scopes, candidates)
-            process.participants = [
-                FLParticipant(
-                    scope=scope,
-                    candidate=candidate,
-                    notification_correlation_id=str(uuid4()),
-                )
-                for scope, candidate in assignments
-            ]
-            with self._lock:
-                for participant in process.participants:
-                    self._correlations[participant.notification_correlation_id] = process.process_id
-            process.state = FLServerState.PREPARATION_CREATING
-            for participant in process.participants:
-                self._create_preparation(
-                    process,
-                    participant,
-                    model_interoperability,
-                    current.artifact.url,
-                )
-            process.state = FLServerState.PREPARATION_WAITING
-            self._wait(
-                process,
-                lambda: all(item.preparation_complete for item in process.participants),
-                self._server_settings.preparation_timeout_seconds,
-            )
-            logger.info(
-                "Federated preparation complete process_id=%s participants=%s",
-                process.process_id,
-                [item.candidate.target.nf_instance_id for item in process.participants],
-            )
-            process.state = FLServerState.READY
-            current = self._catalog.current(execution.model_family_id)
-            if current is None or current.artifact.key != process.base_artifact_key:
-                raise RuntimeError("FL base model changed while participants were preparing")
-            process.current_global_artifact = current.artifact
-            process.current_global_url = current.artifact.url
-            for round_indicator in range(self._server_settings.round_count):
-                process.current_round = round_indicator
-                source_artifact = process.current_global_artifact
-                if source_artifact is None:
-                    raise RuntimeError("FL Server has no current global artifact")
-                if source_artifact.url != process.current_global_url:
-                    raise RuntimeError("FL Server global artifact URL does not match state")
-                source_bundle = self._loader.load(source_artifact)
-                round_input = self._workspace.publish_round_input(
-                    process_id=process.process_id,
-                    server_nf_instance_id=self._server_id(),
-                    round_indicator=round_indicator,
-                    base=source_bundle,
-                    epochs=self._server_settings.client_training.epochs,
-                    owner_plan_id=process.hierarchy_plan_id or None,
-                )
-                process.state = FLServerState.ROUND_DISPATCH
-                for participant in process.participants:
-                    participant.expected_round = round_indicator
-                    participant.notification = None
-                    participant.round_complete = False
-                    participant.round_failure = ""
-                    participant.delay_extensions = 0
-                    participant.requested_extension = 0
-                    participant.granted_extension_seconds = 0
-                    self._patch_round(
-                        process,
-                        participant,
-                        round_indicator,
-                        round_input.url,
-                    )
-                process.state = FLServerState.ROUND_WAITING
-                self._wait(
-                    process,
-                    lambda: all(item.notification is not None for item in process.participants),
-                    self._server_settings.round_timeout_seconds,
-                )
-                process.state = FLServerState.AGGREGATING
-                aggregate = self._aggregate_round(
-                    process,
-                    round_input.url,
-                    round_indicator,
-                    round_input_artifact=round_input,
-                )
-                process.current_global_artifact = _workspace_artifact_metadata(aggregate)
-                process.current_global_url = process.current_global_artifact.url
-                process.completed_rounds = round_indicator + 1
-                self._raise_if_failed(process)
-                logger.info(
-                    "Federated round aggregated process_id=%s round=%s artifact=%s",
-                    process.process_id,
-                    round_indicator,
-                    process.current_global_url,
-                )
-            with process.condition:
-                if process.failure:
-                    raise RuntimeError(process.failure)
-                candidate_artifact = process.current_global_artifact
-                if candidate_artifact is None:
-                    raise RuntimeError("FL Server has no final candidate artifact")
-                if candidate_artifact.url != process.current_global_url:
-                    raise RuntimeError("FL Server candidate artifact URL does not match state")
-                process.candidate_url = candidate_artifact.url
-            process.state = FLServerState.FINAL_VALIDATION_DISPATCH
-            validation_round = self._server_settings.round_count
-            process.current_round = validation_round
-            for participant in process.participants:
-                participant.expected_round = validation_round
-                participant.notification = None
-                participant.round_complete = False
-                participant.round_failure = ""
-                participant.delay_extensions = 0
-                participant.requested_extension = 0
-                participant.granted_extension_seconds = 0
-                self._patch_validation(
-                    process,
-                    participant,
-                    validation_round,
-                    process.candidate_url,
-                )
-            process.state = FLServerState.FINAL_VALIDATION_WAITING
-            self._wait(
-                process,
-                lambda: all(item.notification is not None for item in process.participants),
-                self._server_settings.round_timeout_seconds,
-            )
-            process.state = FLServerState.FINAL_VALIDATION_EVALUATING
-            self._evaluate_final_validation(
-                process,
-                current.artifact,
-                candidate_artifact,
-                validation_round,
-            )
-            if (
-                self._server_settings.final_validation.enforce_performance_gate
-                and not process.gate_would_accept
-            ):
-                process.state = FLServerState.VALIDATION_REJECTED
-                logger.warning(
-                    "Federated candidate rejected process_id=%s reasons=%s",
-                    process.process_id,
-                    process.gate_rejection_reasons,
-                )
-            else:
-                process.state = FLServerState.CANDIDATE_READY
-                if self._publication is not None:
-                    if process.candidate_artifact is None:
-                        raise RuntimeError("validated candidate artifact was not retained")
-                    process.state = FLServerState.PUBLISHING
-                    current_model = self._publication.publish(
-                        ValidatedCandidate(
-                            process_id=process.process_id,
-                            family_key=execution.model_family_id,
-                            base_artifact=current.artifact,
-                            candidate_artifact=process.candidate_artifact,
-                            participants=tuple(
-                                ParticipantSampleCount(
-                                    participantNfInstanceId=(
-                                        participant.candidate.target.nf_instance_id
-                                    ),
-                                    sampleCount=participant.training_sample_count,
-                                )
-                                for participant in sorted(
-                                    process.participants,
-                                    key=lambda item: item.candidate.target.nf_instance_id,
-                                )
-                            ),
-                            validation_summaries=process.validation_summaries,
-                            required_scope_keys=execution.required_cutover_scope_keys,
-                            gate_would_accept=bool(process.gate_would_accept),
-                            gate_rejection_reasons=process.gate_rejection_reasons,
-                        )
-                    )
-                    process.published_model_id = current_model.model_id
-                    self._policy.begin_generation(
-                        execution.model_family_id,
-                        self._catalog.version_key_for_id(current.model_id),
-                        current_model.version_key,
-                        execution.required_cutover_scope_keys,
-                    )
-                    if self._provision_notifications is not None:
-                        self._provision_notifications.reconcile_family(execution.model_family_id)
-                    process.state = (
-                        FLServerState.CUTOVER_PENDING
-                        if execution.required_cutover_scope_keys
-                        else FLServerState.COMPLETE
-                    )
-            logger.info(
-                "Federated final validation complete process_id=%s state=%s artifact=%s",
-                process.process_id,
-                process.state,
-                process.candidate_url,
-            )
+            self._prepare(process, procedure, targets)
+            candidate = self._train(process, procedure, current.artifact)
+            process.state = FLServerState.FINAL_VALIDATION
+            self._validate(process, procedure, current.artifact, candidate, scope_keys)
+            self._conclude(process, procedure, current, candidate)
         except Exception as error:
-            with process.condition:
-                process.state = FLServerState.FAILED
-                process.failure = str(error)
-                process.condition.notify_all()
+            process.state = FLServerState.FAILED
+            process.failure = str(error)
             logger.exception("Federated process failed process_id=%s", process.process_id)
         finally:
-            release_experiment = process.state is not FLServerState.CUTOVER_PENDING
-            if release_experiment:
-                self._begin_experiment_cleanup(process)
-            for participant in process.participants:
-                if participant.resource_location:
-                    failure = self._cleanup_participant(process, participant)
-                    if failure:
-                        process.cleanup_failure = f"{process.cleanup_failure}; {failure}".strip(
-                            "; "
-                        )
-            with self._lock:
-                for participant in process.participants:
-                    self._correlations.pop(participant.notification_correlation_id, None)
-            if process.state is not FLServerState.CUTOVER_PENDING:
-                self._policy.complete_retrain(execution.model_family_id)
-            if release_experiment:
-                self._release_experiment(process)
+            self._finish(process, procedure)
+
+    def _discover(
+        self, scopes: tuple[FlatParticipantScope, ...], interoperability: str
+    ) -> tuple[list[ParticipantTarget], dict[str, str]]:
+        discovered = [
+            candidate
+            for scope in sorted(scopes, key=lambda item: item.scope_key)
+            for candidate in self._resolver.discover(scope, interoperability)
+        ]
+        assignments = _assign(scopes, tuple(discovered))
+        targets = [
+            ParticipantTarget(
+                nf_instance_id=candidate.target.nf_instance_id,
+                target=candidate.target,
+                ml_event_filter=scope.ml_event_filter,
+                target_ue=scope.target_ue,
+            )
+            for scope, candidate in assignments
+        ]
+        scope_keys = {c.target.nf_instance_id: scope.scope_key for scope, c in assignments}
+        return sorted(targets, key=lambda item: item.nf_instance_id), scope_keys
+
+    def _prepare(
+        self, process: FLProcess, procedure: FLProcedure, targets: list[ParticipantTarget]
+    ) -> None:
+        process.state = FLServerState.PREPARING
+        procedure.add_participants(targets)
+        outcomes = procedure.collect_preparation()
+        unprepared = [
+            f"{item.nf_instance_id}: "
+            + (item.failure or "no preparation result or training was terminated")
+            for item in outcomes
+            if item.failure
+            or item.notification is None
+            or item.notification.termination_request is not None
+        ]
+        if unprepared:
+            raise RuntimeError("participant preparation failed: " + "; ".join(unprepared))
+        logger.info(
+            "Federated preparation complete process_id=%s participants=%s",
+            process.process_id,
+            [item.nf_instance_id for item in outcomes],
+        )
+
+    def _train(
+        self, process: FLProcess, procedure: FLProcedure, base: ArtifactMetadata
+    ) -> ArtifactMetadata:
+        """Run the configured rounds over every participant; return the last global model."""
+        current = self._catalog.current(process.execution.model_family_id)
+        if current is None or current.artifact.key != process.base_artifact_key:
+            raise RuntimeError("FL base model changed while participants were preparing")
+        participant_ids = [item.nf_instance_id for item in procedure.participants]
+        policy = RoundPolicy.all_required(len(participant_ids))
+        process.state = FLServerState.TRAINING
+        global_model = base
+        for round_indicator in range(self._server_settings.round_count):
+            process.current_round = round_indicator
+            round_input = self._workspace.publish_round_input(
+                process_id=process.process_id,
+                server_nf_instance_id=self._nwdaf_context.get().nf_instance_id,
+                round_indicator=round_indicator,
+                base=self._loader.load(global_model),
+                epochs=self._server_settings.client_training.epochs,
+            )
+            outcome = procedure.run_round(
+                round_indicator=round_indicator,
+                round_input=artifact_metadata(round_input),
+                selected=participant_ids,
+                policy=policy,
+            )
+            if not outcome.accepted or outcome.aggregate is None:
+                raise RuntimeError(
+                    f"round {round_indicator} failed at participants {list(outcome.failed)}"
+                )
+            global_model = artifact_metadata(outcome.aggregate)
+            process.completed_rounds = round_indicator + 1
+            logger.info(
+                "Federated round aggregated process_id=%s round=%s artifact=%s",
+                process.process_id,
+                round_indicator,
+                global_model.url,
+            )
+        return global_model
+
+    def _validate(
+        self,
+        process: FLProcess,
+        procedure: FLProcedure,
+        base: ArtifactMetadata,
+        candidate: ArtifactMetadata,
+        scope_keys: dict[str, str],
+    ) -> None:
+        """Have every Client evaluate base and candidate on its frozen data (B-S9)."""
+        round_indicator = self._server_settings.round_count
+        process.current_round = round_indicator
+        outcome = procedure.run_validation_round(
+            round_indicator=round_indicator,
+            candidate=candidate,
+        )
+        base_bundle = self._loader.load(base)
+        candidate_bundle = self._loader.load(candidate)
+        validate_model_compatibility(base_bundle, candidate_bundle)
+        summaries = {
+            participant.nf_instance_id: self._validation_summary(
+                process,
+                candidate_bundle,
+                participant.nf_instance_id,
+                participant.expected_scope,
+                round_indicator,
+                outcome.notifications[participant.nf_instance_id],
+            )
+            for participant in procedure.participants
+        }
+        self._apply_gate(process, summaries, scope_keys)
+
+    def _validation_summary(
+        self,
+        process: FLProcess,
+        candidate: LoadedBundle,
+        nf_instance_id: str,
+        expected_scope: TrainingScopeDescriptor | None,
+        round_indicator: int,
+        notification: NwdafMLModelTrainNotif,
+    ) -> ValidationSummary:
+        """Read one Client's validation result and check it against what was assigned."""
+        if not notification.ml_model_infos:
+            raise RuntimeError("participant final validation result is missing")
+        address = notification.ml_model_infos[0].model_file_address
+        if address is None or address.model_url is None:
+            raise RuntimeError("participant final validation result has no model URL")
+        artifact = self._workspace.download(
+            str(address.model_url), process.process_id, f"validation-{nf_instance_id}"
+        )
+        bundle = self._loader.load(artifact)
+        contract = validate_fl_artifact(manifest_projection(bundle.manifest))
+        if (
+            not isinstance(contract, RoundLocalArtifact)
+            or contract.result_type is not RoundLocalResultType.ACCURACY_CHECK
+            or not isinstance(contract.fl_metadata, RoundLocalAccuracyCheckMetadata)
+        ):
+            raise RuntimeError("participant returned a non-validation local artifact")
+        metadata = contract.fl_metadata
+        evaluation = metadata.evaluation
+        validate_model_compatibility(candidate, bundle)
+        if (
+            metadata.ml_corre_id != process.process_id
+            or metadata.round_ind != round_indicator
+            or metadata.participant_nf_instance_id != nf_instance_id
+            or metadata.training_scope != expected_scope
+        ):
+            raise RuntimeError("participant final validation identity does not match assignment")
+        if min(evaluation.base.absolute_actual_sum, evaluation.candidate.absolute_actual_sum) <= 0:
+            raise RuntimeError("participant final validation has a zero denominator")
+        return ValidationSummary(
+            participant_nf_instance_id=metadata.participant_nf_instance_id,
+            training_scope=metadata.training_scope,
+            evaluation_sample_count=evaluation.evaluation_sample_count,
+            start_time=evaluation.start_time,
+            end_time=evaluation.end_time,
+            base=evaluation.base,
+            candidate=evaluation.candidate,
+        )
+
+    def _apply_gate(
+        self,
+        process: FLProcess,
+        summaries: dict[str, ValidationSummary],
+        scope_keys: dict[str, str],
+    ) -> None:
+        """The performance gate (B-S9): recorded always, enforced only when configured."""
+        ordered = [summaries[key] for key in sorted(summaries)]
+        base_error = sum(item.base.absolute_error_sum for item in ordered)
+        base_actual = sum(item.base.absolute_actual_sum for item in ordered)
+        candidate_error = sum(item.candidate.absolute_error_sum for item in ordered)
+        candidate_actual = sum(item.candidate.absolute_actual_sum for item in ordered)
+        aggregate_base = base_error / base_actual
+        aggregate_candidate = candidate_error / candidate_actual
+        triggering = process.execution.triggering_scope_key
+        reasons: list[str] = []
+        if triggering is not None:
+            trigger = next(
+                (item for nf_id, item in summaries.items() if scope_keys[nf_id] == triggering), None
+            )
+            if trigger is None:
+                raise RuntimeError("triggering scope has no final validation evidence")
+            if wape(trigger.candidate) >= wape(trigger.base):
+                reasons.append("triggering_scope_not_improved")
+        if aggregate_candidate >= aggregate_base:
+            reasons.append("aggregate_not_improved")
+        limit = self._server_settings.final_validation.max_scope_wape_regression
+        for nf_id, item in summaries.items():
+            if scope_keys[nf_id] == triggering:
+                continue
+            if (wape(item.candidate) or 0.0) - (wape(item.base) or 0.0) > limit:
+                reasons.append(f"scope_regression_exceeded:{scope_keys[nf_id]}")
+        process.validation_summaries = tuple(ordered)
+        process.gate_would_accept = not reasons
+        process.gate_rejection_reasons = tuple(reasons)
+        logger.info(
+            "Federated final validation evaluated process_id=%s "
+            "base_wape=%s candidate_wape=%s gate_would_accept=%s enforced=%s",
+            process.process_id,
+            aggregate_base,
+            aggregate_candidate,
+            process.gate_would_accept,
+            self._server_settings.final_validation.enforce_performance_gate,
+        )
+
+    def _conclude(
+        self,
+        process: FLProcess,
+        procedure: FLProcedure,
+        current,
+        candidate: ArtifactMetadata,
+    ) -> None:
+        """Reject the candidate, or publish it and wait for the cutover (B-S10)."""
+        if (
+            self._server_settings.final_validation.enforce_performance_gate
+            and not process.gate_would_accept
+        ):
+            process.state = FLServerState.VALIDATION_REJECTED
+            logger.warning(
+                "Federated candidate rejected process_id=%s reasons=%s",
+                process.process_id,
+                process.gate_rejection_reasons,
+            )
+        else:
+            process.state = FLServerState.CANDIDATE_READY
+            if self._publication is not None:
+                self._publish(process, procedure, current, candidate)
+        logger.info(
+            "Federated final validation complete process_id=%s state=%s artifact=%s",
+            process.process_id,
+            process.state,
+            candidate.url,
+        )
+
+    def _publish(
+        self,
+        process: FLProcess,
+        procedure: FLProcedure,
+        current,
+        candidate: ArtifactMetadata,
+    ) -> None:
+        execution = process.execution
+        process.state = FLServerState.PUBLISHING
+        published = self._publication.publish(
+            ValidatedCandidate(
+                process_id=process.process_id,
+                family_key=execution.model_family_id,
+                base_artifact=current.artifact,
+                candidate_artifact=candidate,
+                participants=tuple(
+                    ParticipantSampleCount(participantNfInstanceId=nf_id, sampleCount=count)
+                    for nf_id, count in sorted(procedure.sample_counts().items())
+                ),
+                validation_summaries=process.validation_summaries,
+                required_scope_keys=execution.required_cutover_scope_keys,
+                gate_would_accept=process.gate_would_accept,
+                gate_rejection_reasons=process.gate_rejection_reasons,
+            )
+        )
+        process.published_model_id = published.model_id
+        self._policy.begin_generation(
+            execution.model_family_id,
+            self._catalog.version_key_for_id(current.model_id),
+            published.version_key,
+            execution.required_cutover_scope_keys,
+        )
+        if self._provision_notifications is not None:
+            self._provision_notifications.reconcile_family(execution.model_family_id)
+        process.state = (
+            FLServerState.CUTOVER_PENDING
+            if execution.required_cutover_scope_keys
+            else FLServerState.COMPLETE
+        )
+
+    def _finish(self, process: FLProcess, procedure: FLProcedure | None) -> None:
+        awaiting_cutover = process.state is FLServerState.CUTOVER_PENDING
+        if not awaiting_cutover:
+            self._begin_experiment_cleanup(process)
+        if procedure is not None:
+            procedure.close()
+            process.cleanup_failure = procedure.cleanup_failure
+        if not awaiting_cutover:
+            self._policy.complete_retrain(process.execution.model_family_id)
+            self._release_experiment(process)
 
     def _begin_experiment_cleanup(self, process: FLProcess) -> None:
         reservation_id = process.experiment_reservation_id
@@ -1613,812 +648,6 @@ class FLServerEngine:
     def _finish_experiment(self, process: FLProcess) -> None:
         self._begin_experiment_cleanup(process)
         self._release_experiment(process)
-
-    def _create_preparation(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        model_interoperability: str,
-        base_model_url: str,
-    ) -> None:
-        now = datetime.now(UTC)
-        event = MLEventSubscription(
-            mLEvent=participant.scope.ml_event,
-            mLEventFilter=participant.scope.ml_event_filter,
-            tgtUe=participant.scope.target_ue,
-            modelInterInfo=model_interoperability,
-        )
-        value = NwdafMLModelTrainSubsc(
-            mLEventSubscs=[event],
-            notifUri=self._callback_uri(participant),
-            notifCorreId=participant.notification_correlation_id,
-            mlCorreId=process.process_id,
-            suppFeats=feature_mask(),
-            mLPreFlag=True,
-            mLModelInfos=[
-                MLEventNotification(
-                    event=participant.scope.ml_event,
-                    mLFileAddr=MLModelAddress(mLModelUrl=base_model_url),
-                )
-            ],
-            eventReq=ReportingInformation(notifMethod="ON_EVENT_DETECTION"),
-            tgtRepUe=participant.scope.target_ue,
-            mLModelTrainInfos=[
-                MLModelTrainInfo(
-                    dataAvReq=DataAvReq(
-                        inpEvents=[DCCFEvent(upfEvent="USER_DATA_USAGE_TRENDS")],
-                        minNumSamples=1,
-                        timeWindows=[
-                            TimeWindow(
-                                startTime=now
-                                - timedelta(
-                                    seconds=self._server_settings.preparation_data_window_seconds
-                                ),
-                                stopTime=now,
-                            )
-                        ],
-                    ),
-                    timeAvReq=f"PT{self._server_settings.preparation_timeout_seconds}S",
-                )
-            ],
-            mLTrainRepInfo=MLTrainReportInfo(
-                maxResTime=self._server_settings.preparation_timeout_seconds
-            ),
-        )
-        wire = value.model_dump(by_alias=True, exclude_none=True, mode="json")
-        response = self._send_create(process, participant, wire)
-        if not _created(response):
-            raise RuntimeError(
-                "participant preparation create failed with "
-                f"{response.status_code}: {response.text}"
-            )
-        participant.resource_location = response.location
-        logger.info(
-            "FL participant resource created process_id=%s nf=%s notif_corre_id=%s location=%s",
-            process.process_id,
-            participant.candidate.target.nf_instance_id,
-            participant.notification_correlation_id,
-            participant.resource_location,
-        )
-        participant.expected_training_scope = TrainingScopeDescriptor.from_training_request(
-            value, 0
-        )
-        with process.condition:
-            aborted = bool(process.failure)
-        if aborted:
-            self._cleanup_participant(process, participant)
-            participant.resource_location = ""
-            raise RuntimeError(process.failure)
-
-    def _create_protocol_preparation(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        model_interoperability: str,
-        topology: FlTopologyNode,
-    ) -> None:
-        now = datetime.now(UTC)
-        value = NwdafMLModelTrainSubsc(
-            mLEventSubscs=[
-                MLEventSubscription(
-                    mLEvent=participant.scope.ml_event,
-                    mLEventFilter=participant.scope.ml_event_filter,
-                    modelInterInfo=model_interoperability,
-                )
-            ],
-            notifUri=self._callback_uri(participant),
-            notifCorreId=participant.notification_correlation_id,
-            mlCorreId=process.process_id,
-            suppFeats=feature_mask(HIERARCHICAL_FL_ORCHESTRATION_FEATURE),
-            mLPreFlag=True,
-            mLModelInfos=[process.protocol_base_model],
-            eventReq=ReportingInformation(notifMethod="ON_EVENT_DETECTION"),
-            mLModelTrainInfos=[
-                MLModelTrainInfo(
-                    dataAvReq=DataAvReq(
-                        inpEvents=[DCCFEvent(nwdafEvent=participant.scope.ml_event)],
-                        minNumSamples=1,
-                        timeWindows=[
-                            TimeWindow(
-                                startTime=now
-                                - timedelta(
-                                    seconds=(self._server_settings.preparation_data_window_seconds)
-                                ),
-                                stopTime=now,
-                            )
-                        ],
-                    ),
-                    timeAvReq=(f"PT{self._server_settings.preparation_timeout_seconds}S"),
-                )
-            ],
-            mLTrainRepInfo=MLTrainReportInfo(
-                maxResTime=self._server_settings.preparation_timeout_seconds
-            ),
-            fl_topology=topology,
-        )
-        wire = value.model_dump(by_alias=True, exclude_none=True, mode="json")
-        # A participant can notify before its 201 reaches us; the negotiated features are
-        # checked against the response below, so the notification is not judged before then.
-        participant.features_pending = True
-        response = self._send_create(process, participant, wire)
-        location = response.location
-        if not _created(response):
-            participant.features_pending = False
-            raise RuntimeError(
-                "protocol participant preparation create failed with "
-                f"{response.status_code}: {response.text}"
-            )
-        participant.resource_location = location
-        try:
-            accepted = NwdafMLModelTrainSubsc.model_validate(response.json())
-        except ValueError as error:
-            self._cleanup_participant(process, participant)
-            participant.resource_location = ""
-            raise RuntimeError(
-                "protocol participant returned an invalid accepted representation"
-            ) from error
-        participant.accepted_features = accepted.supported_features or ""
-        participant.features_pending = False
-        if not includes_feature(
-            participant.accepted_features,
-            HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
-        ):
-            cleanup_failure = self._cleanup_participant(process, participant)
-            participant.resource_location = ""
-            participant.preparation_failure = "FEATURE_NOT_SUPPORTED" + (
-                f": {cleanup_failure}" if cleanup_failure else ""
-            )
-            raise RuntimeError(participant.preparation_failure)
-        if (
-            accepted.ml_correlation_id != process.process_id
-            or accepted.notification_correlation_id != participant.notification_correlation_id
-        ):
-            self._cleanup_participant(process, participant)
-            participant.resource_location = ""
-            raise RuntimeError("protocol participant changed the accepted resource identity")
-        logger.info(
-            "FL participant resource created process_id=%s nf=%s notif_corre_id=%s location=%s",
-            process.process_id,
-            participant.candidate.target.nf_instance_id,
-            participant.notification_correlation_id,
-            participant.resource_location,
-        )
-        participant.expected_training_scope = TrainingScopeDescriptor.from_training_request(
-            value,
-            0,
-        )
-        with process.condition:
-            aborted = bool(process.failure)
-        if aborted:
-            self._cleanup_participant(process, participant)
-            participant.resource_location = ""
-            raise RuntimeError(process.failure)
-
-    def _attempt_protocol_preparation(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        model_interoperability: str,
-        topology: FlTopologyNode,
-    ) -> None:
-        try:
-            self._ensure_process_current(process)
-            self._create_protocol_preparation(
-                process,
-                participant,
-                model_interoperability,
-                topology,
-            )
-        except Exception as error:
-            with process.condition:
-                if not participant.preparation_failure:
-                    participant.preparation_failure = _protocol_candidate_failure(error)
-                participant.preparation_complete = True
-                participant.preparation_in_progress = False
-                process.condition.notify_all()
-
-    def _patch_round(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        round_indicator: int,
-        artifact_url: str,
-        *,
-        timeout_seconds: int | None = None,
-    ) -> None:
-        patch = NwdafMLModelTrainSubscPatch(
-            mLPreFlag=False,
-            roundInd=round_indicator,
-            mLModelInfos=[
-                MLEventNotification(
-                    event=participant.scope.ml_event,
-                    mLFileAddr=MLModelAddress(mLModelUrl=artifact_url),
-                )
-            ],
-            mLTrainRepInfo=MLTrainReportInfo(
-                maxResTime=timeout_seconds or self._server_settings.round_timeout_seconds
-            ),
-        )
-        try:
-            response = self._send_patch(process, participant, patch)
-        except TransportError as error:
-            raise HierarchyParticipantAvailabilityError(
-                "participant round patch transport failed"
-            ) from error
-        if _participant_unavailable(response):
-            raise HierarchyParticipantAvailabilityError(
-                f"participant round patch failed with {response.status_code}"
-            )
-        if not _patched(response):
-            raise RuntimeError(f"participant round patch failed with {response.status_code}")
-
-    def _patch_validation(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        round_indicator: int,
-        artifact_url: str,
-        *,
-        timeout_seconds: int | None = None,
-    ) -> None:
-        patch = NwdafMLModelTrainSubscPatch(
-            mLAccChkFlg=True,
-            skipFlInd=True,
-            roundInd=round_indicator,
-            mLModelInfos=[
-                MLEventNotification(
-                    event=participant.scope.ml_event,
-                    mLFileAddr=MLModelAddress(mLModelUrl=artifact_url),
-                )
-            ],
-            mLTrainRepInfo=MLTrainReportInfo(
-                maxResTime=timeout_seconds or self._server_settings.round_timeout_seconds
-            ),
-        )
-        try:
-            response = self._send_patch(process, participant, patch)
-        except TransportError as error:
-            raise HierarchyParticipantAvailabilityError(
-                "participant protocol round patch transport failed"
-            ) from error
-        if _participant_unavailable(response):
-            raise HierarchyParticipantAvailabilityError(
-                f"participant protocol round patch failed with {response.status_code}"
-            )
-        if not _patched(response):
-            raise RuntimeError(
-                f"participant final validation patch failed with {response.status_code}"
-            )
-
-    def _patch_round_model(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-        round_indicator: int,
-        model: MLEventNotification,
-        *,
-        timeout_seconds: int | None = None,
-    ) -> None:
-        if model.event != participant.scope.ml_event:
-            raise ValueError("round model event does not match the participant scope")
-        patch = NwdafMLModelTrainSubscPatch(
-            mLPreFlag=False,
-            roundInd=round_indicator,
-            mLModelInfos=[model.model_copy(deep=True)],
-            mLTrainRepInfo=MLTrainReportInfo(
-                maxResTime=timeout_seconds or self._server_settings.round_timeout_seconds
-            ),
-        )
-        response = self._send_patch(process, participant, patch)
-        if response.peer_unreachable:
-            raise HierarchyParticipantAvailabilityError(
-                f"participant protocol round patch failed with {response.status_code}"
-            )
-        if not _patched(response):
-            raise RuntimeError(
-                f"participant protocol round patch failed with {response.status_code}"
-            )
-
-    def _wait(
-        self,
-        process: FLProcess,
-        predicate,
-        timeout: int,
-        *,
-        collect_participant_failures: bool = False,
-    ) -> None:
-        deadline = time.monotonic() + timeout
-        with process.condition:
-            while True:
-                if self._closing.is_set():
-                    raise RuntimeError("FL Server is shutting down")
-                if process.failure:
-                    raise RuntimeError(process.failure)
-                if predicate():
-                    return
-                for participant in process.participants:
-                    if participant.requested_extension:
-                        if (
-                            participant.delay_extensions
-                            >= self._server_settings.delay_policy.max_extensions
-                        ):
-                            if collect_participant_failures:
-                                participant.round_failure = (
-                                    "participant exceeded delay extension limit"
-                                )
-                                participant.round_complete = True
-                                participant.requested_extension = 0
-                                continue
-                            raise RuntimeError("participant exceeded delay extension limit")
-                        remaining_budget = (
-                            self._server_settings.delay_policy.max_extension_seconds
-                            - participant.granted_extension_seconds
-                        )
-                        extension = min(
-                            participant.requested_extension,
-                            timeout,
-                            remaining_budget,
-                        )
-                        if extension <= 0:
-                            if collect_participant_failures:
-                                participant.round_failure = (
-                                    "participant delay extension budget is exhausted"
-                                )
-                                participant.round_complete = True
-                                participant.requested_extension = 0
-                                continue
-                            raise RuntimeError("participant delay extension budget is exhausted")
-                        try:
-                            self._grant_extension(process, participant, extension)
-                        except Exception as error:
-                            if collect_participant_failures:
-                                participant.round_failure = (
-                                    f"participant delay extension failed: {error}"
-                                )
-                                participant.round_complete = True
-                                participant.requested_extension = 0
-                                continue
-                            raise
-                        participant.delay_extensions += 1
-                        participant.granted_extension_seconds += extension
-                        participant.requested_extension = 0
-                        deadline = max(deadline, time.monotonic() + extension)
-                if predicate():
-                    return
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeError("federated stage deadline expired")
-                process.condition.wait(timeout=remaining)
-
-    @staticmethod
-    def _raise_if_failed(process: FLProcess) -> None:
-        with process.condition:
-            if process.failure:
-                raise RuntimeError(process.failure)
-
-    def _ensure_process_current(self, process: FLProcess) -> None:
-        with self._lock:
-            current = self._processes.get(process.process_id) is process
-        if not current:
-            raise RuntimeError("FL Server process is no longer registered")
-        self._raise_if_failed(process)
-
-    @staticmethod
-    def _set_hierarchy_state(
-        process: FLProcess,
-        state: FLServerState,
-        observer: Callable[[FLServerState], None] | None,
-    ) -> None:
-        process.state = state
-        if observer is not None:
-            observer(state)
-
-    def _cleanup_participant(
-        self,
-        process: FLProcess,
-        participant: FLParticipant,
-    ) -> str:
-        # DELETE is sent once; a failure is logged, not retried (design section 3.5).
-        try:
-            response = self._send_training_operation(
-                process,
-                participant,
-                "DELETE",
-                lambda: self._training.unsubscribe(participant.resource_location),
-            )
-        except TransportError as error:
-            last_error = str(error)
-        else:
-            if response.status_code in {200, 204, 404}:
-                logger.info(
-                    "FL participant resource deleted process_id=%s nf=%s location=%s status=%s",
-                    process.process_id,
-                    participant.candidate.target.nf_instance_id,
-                    participant.resource_location,
-                    response.status_code,
-                )
-                return ""
-            last_error = f"cleanup returned {response.status_code}"
-        logger.warning(
-            "FL participant cleanup failed process_id=%s nf=%s error=%s",
-            process.process_id,
-            participant.candidate.target.nf_instance_id,
-            last_error,
-        )
-        return (
-            f"participant {participant.candidate.target.nf_instance_id} cleanup failed: "
-            f"{last_error}"
-        )
-
-    def _cleanup_hierarchy_process(self, process: FLProcess) -> None:
-        if process.hierarchy_cleanup_complete:
-            return
-        for participant in process.participants:
-            if not participant.resource_location:
-                continue
-            failure = self._cleanup_participant(process, participant)
-            if failure:
-                process.cleanup_failure = f"{process.cleanup_failure}; {failure}".strip("; ")
-        with self._lock:
-            for participant in process.participants:
-                self._correlations.pop(participant.notification_correlation_id, None)
-        process.hierarchy_cleanup_complete = True
-
-    def _grant_extension(
-        self, process: FLProcess, participant: FLParticipant, extension: int
-    ) -> None:
-        patch = NwdafMLModelTrainSubscPatch(mLTrainRepInfo=MLTrainReportInfo(maxResTime=extension))
-        response = self._send_patch(process, participant, patch)
-        if not _patched(response):
-            raise RuntimeError("participant delay extension PATCH failed")
-
-    def _aggregate_round(
-        self,
-        process: FLProcess,
-        round_input_url: str,
-        round_indicator: int,
-        *,
-        round_input_artifact: FLWorkspaceArtifact,
-        expected_input_round: int | None = None,
-        expected_result_type: RoundLocalResultType = RoundLocalResultType.TRAINING,
-        expected_result_types: dict[str, RoundLocalResultType] | None = None,
-        expected_subordinates: dict[str, tuple[str, ...]] | None = None,
-        participant_nf_instance_ids: tuple[str, ...] | None = None,
-    ) -> FLWorkspaceArtifact:
-        if round_input_artifact.url != round_input_url:
-            raise RuntimeError("Server aggregation input URL does not match artifact")
-        base_artifact = _workspace_artifact_metadata(round_input_artifact)
-        base = self._loader.load(base_artifact)
-        input_contract = validate_fl_artifact(_artifact_projection(base.manifest))
-        if not isinstance(input_contract, RoundInputArtifact):
-            raise RuntimeError("Server aggregation input is not a ROUND_INPUT artifact")
-        if (
-            input_contract.fl_metadata.ml_corre_id != process.process_id
-            or input_contract.fl_metadata.round_ind
-            != (round_indicator if expected_input_round is None else expected_input_round)
-        ):
-            raise RuntimeError("Server aggregation input identity does not match round")
-        included_ids = (
-            None if participant_nf_instance_ids is None else frozenset(participant_nf_instance_ids)
-        )
-        local_bundles: list[tuple[LoadedBundle, int]] = []
-        participant_metadata = []
-        for participant in process.participants:
-            if (
-                included_ids is not None
-                and participant.candidate.target.nf_instance_id not in included_ids
-            ):
-                continue
-            notification = participant.notification
-            model_infos = notification.ml_model_infos if notification is not None else None
-            if (
-                notification is None
-                or model_infos is None
-                or len(model_infos) != 1
-                or model_infos[0].event != participant.scope.ml_event
-            ):
-                raise RuntimeError("participant local result notification is missing or invalid")
-            address = model_infos[0].model_file_address
-            if address is None or address.model_url is None:
-                raise RuntimeError("participant local result has no model URL")
-            artifact = self._workspace.download(
-                str(address.model_url),
-                process.process_id,
-                f"round-{round_indicator}-{participant.candidate.target.nf_instance_id}",
-                owner_plan_id=process.hierarchy_plan_id or None,
-            )
-            bundle = self._loader.load(artifact)
-            projection = _artifact_projection(bundle.manifest)
-            contract = validate_fl_artifact(projection)
-            if not isinstance(contract, RoundLocalArtifact):
-                raise RuntimeError("participant returned a non-local FL artifact")
-            participant_result_type = (
-                expected_result_types[participant.candidate.target.nf_instance_id]
-                if expected_result_types is not None
-                else expected_result_type
-            )
-            if contract.result_type is not participant_result_type:
-                raise RuntimeError("participant returned an unexpected local artifact type")
-            metadata = contract.fl_metadata
-            validate_model_compatibility(base, bundle)
-            if participant_result_type is RoundLocalResultType.HIERARCHY_AGGREGATE:
-                if not isinstance(metadata, RoundLocalHierarchyAggregateMetadata):
-                    raise RuntimeError("Branch result lacks hierarchy aggregate metadata")
-                expected = (expected_subordinates or {}).get(
-                    participant.candidate.target.nf_instance_id
-                )
-                actual = tuple(
-                    item.participant_nf_instance_id for item in metadata.subordinate_participants
-                )
-                if expected is None or actual != expected:
-                    raise RuntimeError(
-                        "Branch hierarchy aggregate subordinate set does not match admission"
-                    )
-            if (
-                metadata.ml_corre_id != process.process_id
-                or metadata.round_ind != round_indicator
-                or metadata.participant_nf_instance_id
-                != participant.candidate.target.nf_instance_id
-                or metadata.training_scope != participant.expected_training_scope
-            ):
-                raise RuntimeError("participant local artifact identity does not match assignment")
-            local_bundles.append((bundle, metadata.training_sample_count))
-            participant.training_sample_count = metadata.training_sample_count
-            participant_metadata.append(
-                {
-                    "participant_nf_instance_id": metadata.participant_nf_instance_id,
-                    "training_sample_count": metadata.training_sample_count,
-                }
-            )
-        aggregate = FederatedTrainer.aggregate(base, tuple(local_bundles))
-        participant_metadata.sort(key=lambda item: item["participant_nf_instance_id"])
-        published = self._workspace.publish(
-            process_id=process.process_id,
-            participant_id=self._server_id(),
-            round_indicator=round_indicator,
-            role="ROUND_GLOBAL",
-            base=base,
-            model=aggregate,
-            owner_plan_id=process.hierarchy_plan_id or None,
-            metadata={
-                "artifact_role": "ROUND_GLOBAL",
-                "fl_metadata": {
-                    "ml_corre_id": process.process_id,
-                    "round_ind": round_indicator,
-                    "participants": participant_metadata,
-                    "aggregated_training_sample_count": sum(
-                        item["training_sample_count"] for item in participant_metadata
-                    ),
-                },
-            },
-        )
-        return published
-
-    def _evaluate_final_validation(
-        self,
-        process: FLProcess,
-        base_artifact: ArtifactMetadata,
-        candidate_artifact: ArtifactMetadata,
-        round_indicator: int,
-    ) -> None:
-        if candidate_artifact.url != process.candidate_url:
-            raise RuntimeError("Server candidate URL does not match artifact")
-        base = self._loader.load(base_artifact)
-        candidate = self._loader.load(candidate_artifact)
-        process.candidate_artifact = candidate_artifact
-        validate_model_compatibility(base, candidate)
-
-        summaries: list[tuple[FLParticipant, ValidationSummary]] = []
-        for participant in process.participants:
-            notification = participant.notification
-            if notification is None or not notification.ml_model_infos:
-                raise RuntimeError("participant final validation result is missing")
-            address = notification.ml_model_infos[0].model_file_address
-            if address is None or address.model_url is None:
-                raise RuntimeError("participant final validation result has no model URL")
-            artifact = self._workspace.download(
-                str(address.model_url),
-                process.process_id,
-                f"validation-{participant.candidate.target.nf_instance_id}",
-                owner_plan_id=process.hierarchy_plan_id or None,
-            )
-            bundle = self._loader.load(artifact)
-            contract = validate_fl_artifact(_artifact_projection(bundle.manifest))
-            if (
-                not isinstance(contract, RoundLocalArtifact)
-                or contract.result_type is not RoundLocalResultType.ACCURACY_CHECK
-                or not isinstance(contract.fl_metadata, RoundLocalAccuracyCheckMetadata)
-            ):
-                raise RuntimeError("participant returned a non-validation local artifact")
-            metadata = contract.fl_metadata
-            evaluation = metadata.evaluation
-            validate_model_compatibility(candidate, bundle)
-            if (
-                metadata.ml_corre_id != process.process_id
-                or metadata.round_ind != round_indicator
-                or metadata.participant_nf_instance_id
-                != participant.candidate.target.nf_instance_id
-                or metadata.training_scope != participant.expected_training_scope
-            ):
-                raise RuntimeError(
-                    "participant final validation identity does not match assignment"
-                )
-            if (
-                evaluation.base.absolute_actual_sum <= 0
-                or evaluation.candidate.absolute_actual_sum <= 0
-            ):
-                raise RuntimeError("participant final validation has a zero denominator")
-            summaries.append(
-                (
-                    participant,
-                    ValidationSummary(
-                        participant_nf_instance_id=metadata.participant_nf_instance_id,
-                        training_scope=metadata.training_scope,
-                        evaluation_sample_count=evaluation.evaluation_sample_count,
-                        start_time=evaluation.start_time,
-                        end_time=evaluation.end_time,
-                        base=evaluation.base,
-                        candidate=evaluation.candidate,
-                    ),
-                )
-            )
-        summaries.sort(key=lambda item: item[1].participant_nf_instance_id)
-        base_error = sum(item.base.absolute_error_sum for _participant, item in summaries)
-        base_actual = sum(item.base.absolute_actual_sum for _participant, item in summaries)
-        candidate_error = sum(item.candidate.absolute_error_sum for _participant, item in summaries)
-        candidate_actual = sum(
-            item.candidate.absolute_actual_sum for _participant, item in summaries
-        )
-        aggregate_base = base_error / base_actual
-        aggregate_candidate = candidate_error / candidate_actual
-        reasons: list[str] = []
-        triggering_scope_key = _triggering_scope_key(process)
-        if triggering_scope_key is not None:
-            triggering = next(
-                (
-                    summary
-                    for participant, summary in summaries
-                    if participant.scope.scope_key == triggering_scope_key
-                ),
-                None,
-            )
-            if triggering is None:
-                raise RuntimeError("triggering scope has no final validation evidence")
-            if wape(triggering.candidate) >= wape(triggering.base):
-                reasons.append("triggering_scope_not_improved")
-        if aggregate_candidate >= aggregate_base:
-            reasons.append("aggregate_not_improved")
-        for participant, summary in summaries:
-            if participant.scope.scope_key == triggering_scope_key:
-                continue
-            regression = (wape(summary.candidate) or 0.0) - (wape(summary.base) or 0.0)
-            if regression > self._server_settings.final_validation.max_scope_wape_regression:
-                reasons.append(f"scope_regression_exceeded:{participant.scope.scope_key}")
-        process.validation_summaries = tuple(item for _participant, item in summaries)
-        process.gate_would_accept = not reasons
-        process.gate_rejection_reasons = tuple(reasons)
-        logger.info(
-            "Federated final validation evaluated process_id=%s "
-            "base_wape=%s candidate_wape=%s gate_would_accept=%s enforced=%s",
-            process.process_id,
-            aggregate_base,
-            aggregate_candidate,
-            process.gate_would_accept,
-            self._server_settings.final_validation.enforce_performance_gate,
-        )
-
-    def _send_create(self, process: FLProcess, participant: FLParticipant, wire) -> Reply:
-        return self._send_training_operation(
-            process,
-            participant,
-            "CREATE",
-            lambda: self._training.subscribe(participant.candidate.target.api_root, wire),
-            wire,
-        )
-
-    def _send_patch(self, process: FLProcess, participant: FLParticipant, patch) -> Reply:
-        return self._send_training_operation(
-            process,
-            participant,
-            "PATCH",
-            lambda: self._training.modify(participant.resource_location, patch),
-            patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
-        )
-
-    def _callback_uri(self, participant: FLParticipant) -> str:
-        endpoint = self._nwdaf_context.get().mtlf_endpoint
-        return f"{endpoint}{TRAINING_CALLBACK_PATH}/{participant.notification_correlation_id}"
-
-    def _server_id(self) -> str:
-        return self._nwdaf_context.get().nf_instance_id
-
-    def _future_done(self, future: Future) -> None:
-        with self._lock:
-            self._futures.discard(future)
-
-
-def _created(response: Reply) -> bool:
-    return response.status_code == 201 and bool(response.location)
-
-
-def _patched(response: Reply) -> bool:
-    return response.status_code in {200, 204}
-
-
-def _participant_unavailable(response: Reply) -> bool:
-    return response.peer_unreachable or response.status_code in {404, 410, 503}
-
-
-def _flat_execution(process: FLProcess) -> FlatExecutionRequest:
-    if process.execution is not None:
-        return process.execution
-    if process.intent is None:
-        raise RuntimeError("flat FL process requires an explicit execution request")
-    return FlatExecutionRequest(
-        model_family_id=process.intent.family_key,
-        participant_selection=MonitorParticipantSelection(
-            participants=tuple(
-                FlatParticipantScope.from_monitor_scope(scope)
-                for scope in process.intent.active_scopes
-            )
-        ),
-        required_cutover_scope_keys=process.intent.active_scope_keys,
-        triggering_scope_key=getattr(process.intent, "triggering_scope_key", None),
-    )
-
-
-def _flat_family_key(process: FLProcess) -> FamilyKey | None:
-    if process.execution is not None:
-        return process.execution.model_family_id
-    if process.intent is not None:
-        return process.intent.family_key
-    return None
-
-
-def _triggering_scope_key(process: FLProcess) -> str | None:
-    if process.execution is not None:
-        return process.execution.triggering_scope_key
-    if process.intent is not None:
-        return getattr(process.intent, "triggering_scope_key", None)
-    return None
-
-
-def _assign(
-    scopes: tuple[FlatParticipantScope | ScopeReference, ...],
-    candidates: tuple[FLClientCandidate, ...],
-) -> tuple[tuple[FlatParticipantScope | ScopeReference, FLClientCandidate], ...]:
-    assignments = []
-    used = set()
-    for scope in sorted(scopes, key=lambda item: item.scope_key):
-        owner_id = _participant_nf_instance_id(scope)
-        required = _scope_tais(scope)
-        eligible = tuple(
-            item
-            for item in candidates
-            if item.target.nf_instance_id == owner_id
-            and item.target.nf_instance_id not in used
-            and (not required or required.intersection(item.tracking_areas))
-        )
-        if len(eligible) != 1:
-            raise RuntimeError(
-                f"configured participant {owner_id or '<missing>'} is not an eligible "
-                f"unique FL Client for scope {scope.scope_key}"
-            )
-        candidate = eligible[0]
-        assignments.append((scope, candidate))
-        used.add(candidate.target.nf_instance_id)
-    if len(assignments) < 2:
-        raise RuntimeError("the first FL profile requires two distinct clients")
-    return tuple(assignments)
-
-
-def _protocol_candidate_failure(error: Exception) -> str:
-    detail = str(error)
-    if detail.startswith("FEATURE_NOT_SUPPORTED"):
-        return "FEATURE_NOT_SUPPORTED"
-    if isinstance(error, TransportError):
-        return "COMMUNICATION_FAILURE"
-    return "REQUIREMENTS_NOT_MET"
 
 
 def _scope_tais(scope: FlatParticipantScope | ScopeReference) -> set[str]:
@@ -2507,30 +736,30 @@ def _tai_key(value: dict) -> str:
     return f"{mcc}-{mnc}-{tac}" if mcc and mnc and tac else ""
 
 
-def _artifact_projection(manifest: dict[str, object]) -> dict[str, object]:
-    keys = {"artifact_role", "fl_metadata"}
-    if "result_type" in manifest:
-        keys.add("result_type")
-    return {key: manifest[key] for key in keys}
-
-
-def _workspace_artifact_metadata(artifact: FLWorkspaceArtifact) -> ArtifactMetadata:
-    return ArtifactMetadata(
-        key=artifact.digest,
-        size_bytes=artifact.path.stat().st_size,
-        path=artifact.path,
-        url=artifact.url,
-    )
-
-
-def _validate_protocol_targets(targets: tuple[ProtocolPreparationTarget, ...]) -> None:
-    participant_ids = tuple(item.participant_nf_instance_id for item in targets)
-    if participant_ids != tuple(sorted(participant_ids)) or len(participant_ids) != len(
-        set(participant_ids)
-    ):
-        raise ValueError("protocol participant targets must be unique and canonically ordered")
-    for target in targets:
-        if target.candidate.target.nf_instance_id != target.participant_nf_instance_id:
-            raise ValueError("protocol participant target identity does not match its candidate")
-        if target.topology.nf_instance_id != target.participant_nf_instance_id:
-            raise ValueError("protocol participant target identity does not match its topology")
+def _assign(
+    scopes: tuple[FlatParticipantScope | ScopeReference, ...],
+    candidates: tuple[FLClientCandidate, ...],
+) -> tuple[tuple[FlatParticipantScope | ScopeReference, FLClientCandidate], ...]:
+    assignments = []
+    used = set()
+    for scope in sorted(scopes, key=lambda item: item.scope_key):
+        owner_id = _participant_nf_instance_id(scope)
+        required = _scope_tais(scope)
+        eligible = tuple(
+            item
+            for item in candidates
+            if item.target.nf_instance_id == owner_id
+            and item.target.nf_instance_id not in used
+            and (not required or required.intersection(item.tracking_areas))
+        )
+        if len(eligible) != 1:
+            raise RuntimeError(
+                f"configured participant {owner_id or '<missing>'} is not an eligible "
+                f"unique FL Client for scope {scope.scope_key}"
+            )
+        candidate = eligible[0]
+        assignments.append((scope, candidate))
+        used.add(candidate.target.nf_instance_id)
+    if len(assignments) < 2:
+        raise RuntimeError("the first FL profile requires two distinct clients")
+    return tuple(assignments)

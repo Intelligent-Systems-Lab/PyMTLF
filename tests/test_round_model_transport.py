@@ -8,9 +8,11 @@ from nwdaf_context import context_client, go_api
 
 from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.fl_round_model_distribution import (
-    RoundModelDistribution,
+from py_mtlf.core.fl.round_model_adrf import (
+    AdrfModelTransport,
     RoundModelDistributionError,
+    RoundModelTransports,
+    UrlModelTransport,
 )
 from py_mtlf.wire.ml_model import MLModelAdrf
 from py_mtlf.wire.private import SelectedTarget
@@ -74,7 +76,7 @@ def _record(model_id, consumers, *, store_id="store-a", owner=ROOT_ID):
 def _distribution(handler, model_ids):
     resolver = Mock(resolve_model=Mock(return_value=_target()))
     values = iter(model_ids)
-    distribution = RoundModelDistribution(
+    distribution = AdrfModelTransport(
         resolver,
         _context(),
         AdrfModelClient(go_api(handler), 30),
@@ -83,7 +85,7 @@ def _distribution(handler, model_ids):
     return distribution, resolver
 
 
-def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
+def test_round_model_is_stored_retrieved_and_deleted_through_the_go_proxy():
     requests: list[httpx.Request] = []
     current_consumers = [BRANCH_A, LEAF_A]
 
@@ -110,50 +112,41 @@ def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
                 },
                 json=_record(73, current_consumers),
             )
-        if request.method == "PUT":
-            body = json.loads(request.content)
-            current_consumers = [
-                item["nfInstanceId"] for item in body["mlModelInfo"][0]["allowConsumerList"]
-            ]
-            return httpx.Response(200, request=request, json=_record(73, current_consumers))
         if request.method == "GET":
             return httpx.Response(200, request=request, json=_record(73, current_consumers))
         return httpx.Response(204, request=request)
 
     distribution, resolver = _distribution(handler, [73])
-    stored = distribution.store(
+    stored = distribution.deliver(
         ml_correlation_id="procedure-a",
         round_indicator=1,
+        ml_event="X_IMAGE_CLASSIFICATION",
         artifact=_artifact(),
         allowed_consumer_ids=[LEAF_A, BRANCH_A, LEAF_A],
     )
 
+    assert stored.event == "X_IMAGE_CLASSIFICATION"
     assert stored.model_unique_id == 73
-    assert stored.store_transaction_id == "store-a"
-    assert stored.allowed_consumer_ids == (BRANCH_A, LEAF_A)
-    assert stored.wire_reference == MLModelAdrf(adrfId=ADRF_ID, storTransId="store-a")
-
-    updated = distribution.update_consumers("procedure-a", 1, [BRANCH_A, BRANCH_B, LEAF_A])
-    assert updated.allowed_consumer_ids == (BRANCH_A, BRANCH_B, LEAF_A)
+    assert stored.model_adrf == MLModelAdrf(adrfId=ADRF_ID, storTransId="store-a")
+    assert stored.model_file_address is None
 
     retrieved = distribution.retrieve(
-        reference=stored.wire_reference,
+        reference=stored.model_adrf,
         model_unique_id=73,
-        consumer_nf_instance_id=BRANCH_B,
+        consumer_nf_instance_id=BRANCH_A,
     )
     assert retrieved.model_url.endswith("/store-a/model")
     assert retrieved.model_size == 4096
 
-    distribution.cleanup("procedure-a", 1)
+    distribution.release("procedure-a", 1)
     assert distribution.snapshot() == ()
     records = "/nadrf-mlmodelmanagement/v1/mlmodel-store-records"
     assert [(request.method, request.url.path) for request in requests] == [
         ("POST", records),
-        ("PUT", f"{records}/store-a"),
         ("GET", records),
         ("DELETE", f"{records}/store-a"),
     ]
-    assert requests[2].url.params["store-trans-id"] == "store-a"
+    assert requests[1].url.params["store-trans-id"] == "store-a"
     assert {request.headers["X-NWDAF-Target-Api-Root"] for request in requests} == {
         "http://adrf.example"
     }
@@ -177,17 +170,15 @@ def test_model_id_collision_retries_only_against_active_round_records():
         )
 
     distribution, _ = _distribution(handler, [11, 11, 12])
-    first = distribution.store(
-        ml_correlation_id="procedure-a",
-        round_indicator=1,
-        artifact=_artifact(),
-        allowed_consumer_ids=[BRANCH_A],
-    )
-    second = distribution.store(
-        ml_correlation_id="procedure-a",
-        round_indicator=2,
-        artifact=_artifact(),
-        allowed_consumer_ids=[BRANCH_A],
+    first, second = (
+        distribution.deliver(
+            ml_correlation_id="procedure-a",
+            round_indicator=round_indicator,
+            ml_event="UE_COMMUNICATION",
+            artifact=_artifact(),
+            allowed_consumer_ids=[BRANCH_A],
+        )
+        for round_indicator in (1, 2)
     )
 
     assert first.model_unique_id == 11
@@ -196,9 +187,9 @@ def test_model_id_collision_retries_only_against_active_round_records():
 
 @pytest.mark.parametrize(
     ("mutation", "status"),
-    [("store", 500), ("update", 500), ("retrieve", 404), ("cleanup", 500)],
+    [("store", 500), ("retrieve", 404), ("delete", 500)],
 )
-def test_round_record_transport_failure_does_not_claim_success(mutation, status):
+def test_round_model_failure_does_not_claim_success(mutation, status):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
             return httpx.Response(
@@ -212,44 +203,37 @@ def test_round_record_transport_failure_does_not_claim_success(mutation, status)
                 },
                 json=_record(9, [BRANCH_A]),
             )
-        if request.method == "PUT":
-            return httpx.Response(status if mutation == "update" else 204, request=request)
         if request.method == "GET":
             return httpx.Response(
                 status if mutation == "retrieve" else 200,
                 request=request,
                 json=_record(9, [BRANCH_A]),
             )
-        return httpx.Response(status if mutation == "cleanup" else 204, request=request)
+        return httpx.Response(status if mutation == "delete" else 204, request=request)
 
     distribution, _ = _distribution(handler, [9])
+
+    def deliver():
+        return distribution.deliver(
+            ml_correlation_id="procedure-a",
+            round_indicator=1,
+            ml_event="UE_COMMUNICATION",
+            artifact=_artifact(),
+            allowed_consumer_ids=[BRANCH_A],
+        )
+
     if mutation == "store":
         with pytest.raises(RoundModelDistributionError, match="store returned status"):
-            distribution.store(
-                ml_correlation_id="procedure-a",
-                round_indicator=1,
-                artifact=_artifact(),
-                allowed_consumer_ids=[BRANCH_A],
-            )
+            deliver()
         assert distribution.snapshot() == ()
         return
 
-    stored = distribution.store(
-        ml_correlation_id="procedure-a",
-        round_indicator=1,
-        artifact=_artifact(),
-        allowed_consumer_ids=[BRANCH_A],
-    )
-    if mutation == "update":
-
-        def operation():
-            return distribution.update_consumers("procedure-a", 1, [BRANCH_A, BRANCH_B])
-
-    elif mutation == "retrieve":
+    stored = deliver()
+    if mutation == "retrieve":
 
         def operation():
             return distribution.retrieve(
-                reference=stored.wire_reference,
+                reference=stored.model_adrf,
                 model_unique_id=stored.model_unique_id,
                 consumer_nf_instance_id=BRANCH_A,
             )
@@ -257,11 +241,11 @@ def test_round_record_transport_failure_does_not_claim_success(mutation, status)
     else:
 
         def operation():
-            return distribution.cleanup("procedure-a", 1)
+            return distribution.release("procedure-a", 1)
 
     with pytest.raises(RoundModelDistributionError):
         operation()
-    assert distribution.snapshot() == (stored,)
+    assert len(distribution.snapshot()) == 1
 
 
 def test_retrieval_requires_exact_adrf_and_allowed_consumer():
@@ -289,3 +273,31 @@ def test_retrieval_requires_exact_adrf_and_allowed_consumer():
             model_unique_id=4,
             consumer_nf_instance_id=BRANCH_B,
         )
+
+
+def test_transport_is_adrf_only_when_nrf_lists_an_adrf_with_model_storage():
+    adrf = AdrfModelTransport(Mock(), _context(), Mock())
+    resolver = Mock()
+    transports = RoundModelTransports(resolver, adrf)
+
+    resolver.resolve_model.return_value = _target()
+    assert transports.select() is adrf
+
+    resolver.resolve_model.return_value = None
+    assert isinstance(transports.select(), UrlModelTransport)
+
+    resolver.resolve_model.side_effect = RuntimeError("NRF is down")
+    with pytest.raises(RuntimeError):
+        transports.select()
+
+
+def test_url_transport_points_the_participants_at_the_server_artifact():
+    reference = UrlModelTransport().deliver(
+        ml_correlation_id="procedure-a",
+        round_indicator=1,
+        ml_event="UE_COMMUNICATION",
+        artifact=_artifact(),
+        allowed_consumer_ids=[BRANCH_A],
+    )
+    assert reference.model_adrf is None
+    assert str(reference.model_file_address.model_url) == _artifact().url

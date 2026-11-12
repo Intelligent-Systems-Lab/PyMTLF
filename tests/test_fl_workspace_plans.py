@@ -18,14 +18,16 @@ from py_mtlf.config import (
 )
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.artifacts import (
+    RoundGlobalArtifact,
     RoundInputArtifact,
     RoundLocalArtifact,
+    hierarchy_aggregate_metadata,
+    round_global_metadata,
 )
 from py_mtlf.core.fl.workspace import (
     FLWorkspace,
     FLWorkspaceError,
 )
-from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
 from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 
@@ -108,9 +110,9 @@ def workspace(
 
 
 def publish_owned_round_input(root_workspace: FLWorkspace, plan_id: str = PLAN):
-    return HierarchyArtifactService(root_workspace).publish_round_input(
+    return root_workspace.publish_round_input(
         base=base_bundle(),
-        plan_id=plan_id,
+        owner_plan_id=plan_id,
         process_id=plan_id,
         server_nf_instance_id=ROOT,
         round_indicator=0,
@@ -129,15 +131,14 @@ def metadata(artifact) -> ArtifactMetadata:
 
 def test_round_input_and_hierarchy_aggregate_preserve_training_contract(tmp_path) -> None:
     branch_workspace = workspace(tmp_path / "branch", "http://branch.example")
-    service = HierarchyArtifactService(branch_workspace)
     upper = base_bundle()
-    lower_input = service.publish_round_input(
-        plan_id=PLAN,
-        base=upper,
+    lower_input = branch_workspace.publish_round_input(
         process_id="lower-process",
         server_nf_instance_id=BRANCH,
         round_indicator=4,
+        base=upper,
         epochs=7,
+        owner_plan_id=PLAN,
     )
     assert isinstance(lower_input.contract, RoundInputArtifact)
     assert lower_input.contract.fl_metadata.client_training.epochs == 7
@@ -149,34 +150,25 @@ def test_round_input_and_hierarchy_aggregate_preserve_training_contract(tmp_path
         role="ROUND_GLOBAL",
         base=upper,
         model=upper.model,
-        metadata={
-            "artifact_role": "ROUND_GLOBAL",
-            "fl_metadata": {
-                "ml_corre_id": "lower-process",
-                "round_ind": 4,
-                "participants": [
-                    {
-                        "participant_nf_instance_id": LEAF_A,
-                        "training_sample_count": 12,
-                    },
-                    {
-                        "participant_nf_instance_id": LEAF_B,
-                        "training_sample_count": 8,
-                    },
-                ],
-                "aggregated_training_sample_count": 20,
-            },
-        },
+        metadata=round_global_metadata("lower-process", 4, {LEAF_A: 12, LEAF_B: 8}),
     )
-    upper_result = service.publish_hierarchy_aggregate(
-        upper_input=upper,
-        lower_global=lower_global,
-        plan_id=PLAN,
-        upper_process_id="upper-process",
-        branch_nf_instance_id=BRANCH,
-        upper_round_indicator=2,
-        upper_training_scope=TrainingScopeDescriptor(
-            eventSubscription={"mLEvent": "UE_COMMUNICATION"}
+    assert isinstance(lower_global.contract, RoundGlobalArtifact)
+    upper_result = branch_workspace.publish(
+        process_id="upper-process",
+        participant_id=BRANCH,
+        round_indicator=2,
+        role="ROUND_LOCAL",
+        base=upper,
+        model=upper.model,
+        owner_plan_id=PLAN,
+        metadata=hierarchy_aggregate_metadata(
+            ml_correlation_id="upper-process",
+            round_indicator=2,
+            branch_nf_instance_id=BRANCH,
+            training_scope=TrainingScopeDescriptor(
+                eventSubscription={"mLEvent": "UE_COMMUNICATION"}
+            ),
+            lower_global=lower_global.contract.fl_metadata,
         ),
     )
     assert isinstance(upper_result.contract, RoundLocalArtifact)
@@ -186,20 +178,6 @@ def test_round_input_and_hierarchy_aggregate_preserve_training_contract(tmp_path
         item.participant_nf_instance_id
         for item in upper_result.contract.fl_metadata.subordinate_participants
     ) == (LEAF_A, LEAF_B)
-
-    with torch.no_grad():
-        upper.model.linear.weight.add_(1.0)
-    service.publish_hierarchy_aggregate(
-        upper_input=upper,
-        lower_global=lower_global,
-        plan_id=PLAN,
-        upper_process_id="upper-process",
-        branch_nf_instance_id=BRANCH,
-        upper_round_indicator=3,
-        upper_training_scope=TrainingScopeDescriptor(
-            eventSubscription={"mLEvent": "UE_COMMUNICATION"}
-        ),
-    )
 
 
 def test_release_plan_is_exact_and_idempotent(tmp_path) -> None:
@@ -347,38 +325,6 @@ def test_cleanup_expired_removes_stale_staging_but_keeps_active_plan(tmp_path) -
 
     assert active.path.exists()
     assert not staged_file.exists()
-
-
-def test_failed_plan_deletion_is_retried_by_later_workspace_operation(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    root_workspace = workspace(tmp_path / "root", "http://root.example")
-    artifact = publish_owned_round_input(root_workspace, PLAN)
-    original_delete = root_workspace._delete_direct_child
-    failed_once = False
-
-    def fail_once(path):
-        nonlocal failed_once
-        if not failed_once:
-            failed_once = True
-            raise OSError("busy")
-        original_delete(path)
-
-    monkeypatch.setattr(root_workspace, "_delete_direct_child", fail_once)
-    with pytest.raises(FLWorkspaceError, match="release failed"):
-        root_workspace.release_plan(PLAN)
-    assert artifact.path.exists()
-    with root_workspace._lock:
-        for path in root_workspace._cleanup_failures:
-            root_workspace._cleanup_failures[path] = (
-                time.time() - root_workspace._settings.workspace_ttl_seconds - 1
-            )
-
-    root_workspace.cleanup_expired()
-
-    assert not artifact.path.exists()
-    assert root_workspace._cleanup_failures == {}
 
 
 def test_open_reader_finishes_after_plan_release_and_new_resolve_is_not_found(tmp_path) -> None:

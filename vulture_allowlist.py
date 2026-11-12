@@ -71,6 +71,10 @@ _.retrieval_window_seconds  # unused variable
 _.level  # unused variable
 _.cutover  # unused variable
 
+# config.py: server.cleanup, a settings section validated on load and never read in src/; dropped
+#  in U5 with the key reduction
+_.cleanup  # unused variable
+
 # config.py: server.cleanup.max_attempts and notification.max_attempts, validated on load and
 #  never read in src/; server.cleanup is dropped in U5 with the key reduction, and no slice
 #  removes notification.max_attempts yet
@@ -112,15 +116,6 @@ _.wait_for_state  # unused method
 
 # core/fl_root.py: no callers; removed by U5
 _._active_branch_groups  # unused method
-
-# core/fl_round_model_distribution.py: called only from tests (O-03); removed by U4
-_.update_consumers  # unused method
-
-# core/fl_server.py: field written but never read in src/; removed by U4
-_.termination_cleanup_failure  # unused variable
-
-# core/fl_server.py: no callers; removed by U4
-_._set_hierarchy_state  # unused method
 
 # core/image_classification.py: permanent, called and read from tools/evaluate_image_model.py,
 #  outside the scanned src/

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
@@ -14,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.core.validation_evidence import (
@@ -382,6 +384,98 @@ def validate_model_compatibility(base: LoadedBundle, candidate: LoadedBundle) ->
         other = candidate_state[name]
         if value.shape != other.shape or value.dtype != other.dtype:
             raise FLArtifactContractError("FL artifact parameter shape or dtype is incompatible")
+
+
+def manifest_projection(manifest: Mapping[str, object]) -> dict[str, object]:
+    """The role-aware fields of a bundle manifest that the artifact contract validates."""
+
+    keys = {"artifact_role", "fl_metadata"}
+    if "result_type" in manifest:
+        keys.add("result_type")
+    return {key: manifest[key] for key in keys}
+
+
+@dataclass(frozen=True)
+class LocalResultExpectation:
+    """What the Server assigned to one participant for a round."""
+
+    participant_nf_instance_id: str
+    result_type: RoundLocalResultType
+    training_scope: TrainingScopeDescriptor | None
+    # A Branch result must list exactly the children its last topology report confirmed.
+    subordinates: tuple[str, ...] | None = None
+
+
+def check_round_input(base: LoadedBundle, ml_correlation_id: str, round_indicator: int) -> None:
+    contract = validate_fl_artifact(manifest_projection(base.manifest))
+    if not isinstance(contract, RoundInputArtifact):
+        raise RuntimeError("Server aggregation input is not a ROUND_INPUT artifact")
+    if (
+        contract.fl_metadata.ml_corre_id != ml_correlation_id
+        or contract.fl_metadata.round_ind != round_indicator
+    ):
+        raise RuntimeError("Server aggregation input identity does not match round")
+
+
+def accepted_sample_count(
+    base: LoadedBundle,
+    result: LoadedBundle,
+    expected: LocalResultExpectation,
+    *,
+    ml_correlation_id: str,
+    round_indicator: int,
+) -> int:
+    """Check one downloaded local result against its assignment; return its sample count."""
+
+    contract = validate_fl_artifact(manifest_projection(result.manifest))
+    if not isinstance(contract, RoundLocalArtifact):
+        raise RuntimeError("participant returned a non-local FL artifact")
+    if contract.result_type is not expected.result_type:
+        raise RuntimeError("participant returned an unexpected local artifact type")
+    metadata = contract.fl_metadata
+    validate_model_compatibility(base, result)
+    if expected.result_type is RoundLocalResultType.HIERARCHY_AGGREGATE:
+        if not isinstance(metadata, RoundLocalHierarchyAggregateMetadata):
+            raise RuntimeError("Branch result lacks hierarchy aggregate metadata")
+        actual = tuple(
+            item.participant_nf_instance_id for item in metadata.subordinate_participants
+        )
+        if expected.subordinates is None or actual != expected.subordinates:
+            raise RuntimeError(
+                "Branch hierarchy aggregate subordinate set does not match admission"
+            )
+    if (
+        metadata.ml_corre_id != ml_correlation_id
+        or metadata.round_ind != round_indicator
+        or metadata.participant_nf_instance_id != expected.participant_nf_instance_id
+        or metadata.training_scope != expected.training_scope
+    ):
+        raise RuntimeError("participant local artifact identity does not match assignment")
+    return metadata.training_sample_count
+
+
+def weighted_aggregate(base: LoadedBundle, results: Sequence[tuple[LoadedBundle, int]]):
+    """Sample-count weighted average of the local models over the round input."""
+
+    return FederatedTrainer.aggregate(base, tuple(results))
+
+
+def round_global_metadata(
+    ml_correlation_id: str, round_indicator: int, sample_counts: Mapping[str, int]
+) -> dict[str, object]:
+    participants = [
+        {"participant_nf_instance_id": nf_id, "training_sample_count": count}
+        for nf_id, count in sorted(sample_counts.items())
+    ]
+    return {
+        "artifact_role": "ROUND_GLOBAL",
+        "fl_metadata": {
+            "ml_corre_id": ml_correlation_id,
+            "round_ind": round_indicator,
+            "participants": participants,
+            "aggregated_training_sample_count": sum(sample_counts.values()),
+        },
+    }
 
 
 def hierarchy_aggregate_metadata(

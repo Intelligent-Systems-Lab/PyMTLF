@@ -42,16 +42,15 @@ from py_mtlf.core.fl.client import FLClientEngine
 from py_mtlf.core.fl.client_notify import ParentNotifier
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
+from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_flat import FlatFLCoordinator
-from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
 from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
 from py_mtlf.core.fl_root import FLRootCoordinator
-from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
-from py_mtlf.core.fl_server import FLClientResolver, FLServerEngine
+from py_mtlf.core.fl_server import ClosedLoop, FLClientResolver, FLServerEngine
 from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.core.model_records import (
     CompletedRevision,
@@ -139,11 +138,12 @@ def create_app(
     adrf_resolver = AdrfResolver(
         settings.adrf, NrfClient(go, settings.adrf.discovery_timeout_seconds)
     )
-    round_model_distribution = RoundModelDistribution(
+    adrf_models = AdrfModelTransport(
         adrf_resolver,
         nwdaf_context,
         AdrfModelClient(go, settings.adrf.request_timeout_seconds),
     )
+    round_transports = RoundModelTransports(adrf_resolver, adrf_models)
     fl_workspace = FLWorkspace(
         settings.federated_learning,
         settings.artifact,
@@ -215,20 +215,28 @@ def create_app(
     fl_client_resolver = (
         FLClientResolver(nwdaf_context, fl_nrf) if fl_server_settings is not None else None
     )
+    fl_procedures = (
+        FLProcedureTable(
+            server_settings=fl_server_settings,
+            nwdaf_context=nwdaf_context,
+            workspace=fl_workspace,
+            training=fl_training,
+            experiments=fl_experiments,
+            recorder=experiment_recorder,
+        )
+        if fl_server_settings is not None
+        else None
+    )
     fl_server = (
         FLServerEngine(
-            settings.federated_learning,
             fl_server_settings,
             nwdaf_context,
-            accuracy_policy,
-            seed_catalog,
+            ClosedLoop(accuracy_policy, seed_catalog, publication, provision_notifications),
             fl_workspace,
             fl_client_resolver,
-            fl_training,
-            publication=publication,
-            provision_notifications=provision_notifications,
+            fl_procedures,
+            round_transports,
             experiments=fl_experiments,
-            experiment_recorder=experiment_recorder,
         )
         if fl_server_settings is not None and fl_client_resolver is not None
         else None
@@ -237,17 +245,25 @@ def create_app(
         fl_server_holder["server"] = fl_server
     fl_branch = None
     orchestration_settings = settings.federated_learning.orchestration
-    if fl_client_settings is not None and fl_server is not None and orchestration_settings is None:
-        fl_branch = FLBranchPreparationCoordinator(
+    if (
+        fl_client_settings is not None
+        and fl_server_settings is not None
+        and fl_procedures is not None
+        and orchestration_settings is None
+    ):
+        fl_branch = BranchWork(
             resolver=HierarchyNodeResolver(fl_nrf),
             nwdaf_context=nwdaf_context,
-            artifact_service=HierarchyArtifactService(fl_workspace),
-            server=fl_server,
+            workspace=fl_workspace,
+            procedures=fl_procedures,
+            experiments=fl_experiments,
+            server_settings=fl_server_settings,
+            callback_margin_seconds=fl_client_settings.callback_deadline_margin_seconds,
             experiment_recorder=experiment_recorder,
         )
     fl_client = None
     if fl_client_settings is not None:
-        fl_models = ModelFetcher(fl_workspace, round_model_distribution, nwdaf_context)
+        fl_models = ModelFetcher(fl_workspace, adrf_models, nwdaf_context)
         fl_client = FLClientEngine(
             fl_client_settings,
             nwdaf_context,
@@ -267,21 +283,13 @@ def create_app(
                 nwdaf_context,
                 experiment_recorder,
             ),
-            (
-                BranchWork(
-                    fl_branch,
-                    fl_experiments,
-                    fl_client_settings.callback_deadline_margin_seconds,
-                )
-                if fl_branch is not None
-                else None
-            ),
+            fl_branch,
         )
     topology_settings = settings.federated_learning.topology
     fl_coordinator = None
     fl_root = None
     if orchestration_settings is not None:
-        if fl_server is None or fl_server_settings is None:
+        if fl_server is None or fl_server_settings is None or fl_procedures is None:
             raise RuntimeError("validated orchestration configuration is incomplete")
         if orchestration_settings.mode == "hierarchical":
             if topology_settings is None:
@@ -294,11 +302,10 @@ def create_app(
                 resolver=hierarchy_resolver,
                 nwdaf_context=nwdaf_context,
                 catalog=seed_catalog,
-                artifact_service=HierarchyArtifactService(fl_workspace),
                 workspace=fl_workspace,
-                server=fl_server,
+                procedures=fl_procedures,
                 experiments=fl_experiments,
-                round_model_distribution=round_model_distribution,
+                transports=round_transports,
                 experiment_recorder=experiment_recorder,
                 terminal_status_ttl_seconds=(
                     settings.federated_learning.lifecycle.terminal_status_ttl_seconds
@@ -379,6 +386,7 @@ def create_app(
     app.state.fl_workspace = fl_workspace
     app.state.fl_client = fl_client
     app.state.fl_server = fl_server
+    app.state.fl_procedures = fl_procedures
     app.state.fl_branch = fl_branch
     app.state.fl_root = fl_root
     app.state.fl_coordinator = fl_coordinator
@@ -388,7 +396,6 @@ def create_app(
     app.state.fl_experiments = fl_experiments
     app.state.experiment_recorder = experiment_recorder
     app.state.publication = publication
-    app.state.round_model_distribution = round_model_distribution
     app.state.state_lock = state_lock
     app.include_router(health.router)
     if fl_server is not None:

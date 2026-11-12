@@ -1,11 +1,11 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from py_mtlf.config import FederatedLearningSettings, FLServerSettings, OrchestrationSettings
+from py_mtlf.config import FLServerSettings, OrchestrationSettings
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_flat import FlatFLCoordinator
-from py_mtlf.core.fl_server import FLProcess, FLServerEngine, FLServerState
+from py_mtlf.core.fl_server import ClosedLoop, FLProcess, FLServerEngine, FLServerState
 
 SERVER_ID = "00000000-0000-4000-8000-000000000001"
 CLIENT_A_ID = "00000000-0000-4000-8000-000000000301"
@@ -50,14 +50,6 @@ def intent_for(*scopes: ScopeReference) -> RetrainIntent:
         active_scope_keys=tuple(scope.scope_key for scope in scopes),
         active_scopes=scopes,
         created_at=Mock(),
-    )
-
-
-def process_for(execution):
-    return FLProcess(
-        process_id="process-1",
-        intent=None,
-        execution=execution,
     )
 
 
@@ -108,7 +100,9 @@ def test_monitor_degradation_preserves_cutover_and_trigger_scope_separately():
     policy = Mock()
     policy.take_intents.return_value = (intent,)
     server = Mock()
-    server.start_flat.side_effect = process_for
+    server.start_flat.side_effect = lambda execution: FLProcess(
+        process_id="process-1", execution=execution
+    )
     coordinator = FlatFLCoordinator(
         orchestration=OrchestrationSettings(
             mode="flat",
@@ -136,7 +130,7 @@ def test_monitor_degradation_preserves_cutover_and_trigger_scope_separately():
     policy.take_intents.assert_not_called()
 
 
-def test_degradation_admission_failure_releases_policy_ownership_once(tmp_path):
+def test_degradation_admission_failure_releases_policy_ownership_once():
     participant = ScopeReference(
         scope_key="scope-a",
         consumer_id=CLIENT_A_ID,
@@ -166,14 +160,13 @@ def test_degradation_admission_failure_releases_policy_ownership_once(tmp_path):
     registry = FLExperimentRegistry()
     registry.reserve_client("upper-subscription", "upper-correlation")
     server = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
         context(),
-        policy,
-        catalog(),
+        ClosedLoop(policy, catalog()),
         Mock(),
         Mock(),
-        training=Mock(),
+        Mock(),
+        Mock(),
         experiments=registry,
     )
     coordinator = FlatFLCoordinator(
@@ -196,7 +189,7 @@ def test_degradation_admission_failure_releases_policy_ownership_once(tmp_path):
 
 def test_failed_process_latches_later_degradation_intents():
     server = Mock()
-    process = FLProcess(process_id="process-1", intent=None)
+    process = FLProcess(process_id="process-1", execution=Mock())
     server.start_flat.return_value = process
     policy = Mock()
     policy.take_intents.return_value = (intent_for(monitor_scope("scope-a", CLIENT_A_ID)),)

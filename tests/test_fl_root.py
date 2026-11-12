@@ -1,5 +1,6 @@
 import json
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,20 +15,15 @@ from py_mtlf.clients.nwdaf_context import (
 )
 from py_mtlf.config import ExperimentRecordingSettings, FLServerSettings
 from py_mtlf.core.experiment_recording import ExperimentRecorder
+from py_mtlf.core.fl.participant import PreparationOutcome, RoundOutcome
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyDiscoveryError,
     ResolvedHierarchyNode,
 )
 from py_mtlf.core.fl_root import FLRootCoordinator, RootRequestState
-from py_mtlf.core.fl_server import (
-    HierarchyParticipantPreparationOutcome,
-    HierarchyPreparationCollection,
-    HierarchyRoundOutcome,
-)
 from py_mtlf.core.fl_topology import StaticTopologyPlanner
 from py_mtlf.wire.fl_topology import FlTopologyReport
-from py_mtlf.wire.ml_model import MLModelAdrf
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 from py_mtlf.wire.private import SelectedTarget
 
@@ -194,20 +190,128 @@ branch_groups:
     )
 
 
-def test_protocol_root_requires_round_model_distribution_owner():
-    with pytest.raises(ValueError, match="requires round model distribution"):
-        FLRootCoordinator(
-            server_settings=Mock(),
-            planner=Mock(),
-            resolver=Mock(),
-            nwdaf_context=Mock(),
-            catalog=Mock(),
-            artifact_service=Mock(),
-            workspace=Mock(),
-            server=Mock(),
-            experiments=Mock(),
-            round_model_distribution=None,
+@dataclass(frozen=True)
+class HierarchyParticipantPreparationOutcome:
+    participant_nf_instance_id: str
+    resource_location: str
+    notification: NwdafMLModelTrainNotif | None
+    failure: str
+    delay_extensions: int
+    granted_extension_seconds: int
+
+
+@dataclass(frozen=True)
+class HierarchyPreparationCollection:
+    process_id: str
+    plan_id: str
+    participants: tuple
+    timed_out_participant_nf_instance_ids: tuple
+
+
+@dataclass(frozen=True)
+class HierarchyRoundOutcome:
+    aggregate: object
+    accepted: bool
+    selected_participant_nf_instance_ids: tuple
+    successful_participant_nf_instance_ids: tuple
+    failed_participant_nf_instance_ids: tuple
+
+
+def _prepared(old) -> PreparationOutcome:
+    return PreparationOutcome(
+        nf_instance_id=old.participant_nf_instance_id,
+        resource_location=old.resource_location,
+        notification=old.notification,
+        failure=old.failure,
+    )
+
+
+class ProcedureStub:
+    """The Root's FLProcedure, answered by the `server` mock each test scripts."""
+
+    def __init__(self, server, spec, registry, reservation_id):
+        self.server = server
+        self.spec = spec
+        self.ml_correlation_id = spec.ml_correlation_id
+        self.started = False
+
+    def add_participants(self, targets):
+        common = {
+            "ml_event": self.spec.ml_event,
+            "ml_event_filter": self.spec.ml_event_filter,
+            "model_interoperability": self.spec.model_interoperability,
+        }
+        if not self.started:
+            self.started = True
+            self.server.start_protocol_preparation(
+                ml_correlation_id=self.ml_correlation_id,
+                base_model=self.spec.base_model,
+                targets=tuple(targets),
+                **common,
+            )
+        else:
+            self.server.add_protocol_preparation_targets(
+                process_id=self.ml_correlation_id, targets=tuple(targets), **common
+            )
+
+    def collect_preparation(self):
+        collection = self.server.collect_hierarchy_preparation(self.ml_correlation_id)
+        return tuple(_prepared(item) for item in collection.participants)
+
+    def prepare_replacement(self, target):
+        return _prepared(
+            self.server.prepare_protocol_replacement_target(
+                process_id=self.ml_correlation_id,
+                ml_event=self.spec.ml_event,
+                ml_event_filter=self.spec.ml_event_filter,
+                model_interoperability=self.spec.model_interoperability,
+                target=target,
+            )
         )
+
+    def remove_participant(self, nf_instance_id):
+        return self.server.remove_protocol_participant(self.ml_correlation_id, nf_instance_id)
+
+    def run_round(self, *, round_indicator, round_input, selected, policy, observer=None, **_):
+        old = self.server.execute_hierarchy_round(
+            process_id=self.ml_correlation_id,
+            round_indicator=round_indicator,
+            round_input_artifact=round_input,
+            selected_participant_nf_instance_ids=tuple(selected),
+            accept_failures=policy.accept_failures,
+            minimum_completion_rate=policy.minimum_completion_rate,
+            state_observer=observer,
+        )
+        return RoundOutcome(
+            aggregate=old.aggregate,
+            accepted=old.accepted,
+            selected=old.selected_participant_nf_instance_ids,
+            successful=old.successful_participant_nf_instance_ids,
+            failed=old.failed_participant_nf_instance_ids,
+            notifications={},
+        )
+
+    def cancel(self, reason):
+        self.server.cancel_hierarchy_preparation(self.ml_correlation_id, reason)
+
+    def close(self):
+        self.server.close_hierarchy_training(self.ml_correlation_id)
+
+
+class ProcedureTableStub:
+    def __init__(self, server, registry):
+        self.server = server
+        self.registry = registry
+        self.procedure = None
+
+    def start(self, spec, *, transport, reservation_id=""):
+        self.registry.attach_server(reservation_id, spec.ml_correlation_id, "server-process")
+        self.procedure = ProcedureStub(self.server, spec, self.registry, reservation_id)
+        return self.procedure
+
+    def get(self, ml_correlation_id):
+        assert ml_correlation_id == self.procedure.ml_correlation_id
+        return self.procedure
 
 
 def root_coordinator(
@@ -218,7 +322,6 @@ def root_coordinator(
     terminal_status_ttl_seconds: int = 3600,
     clock=None,
     workspace_override=None,
-    round_model_distribution=None,
     ml_event: str = "X_IMAGE_CLASSIFICATION",
     model_interoperability: str = "pymtlf-image-classification-mnist",
     topology_text: str | None = None,
@@ -270,21 +373,11 @@ def root_coordinator(
     catalog.current.side_effect = lambda family: (
         model if family == "ue-communication-default" else None
     )
-    artifact_service = Mock()
     workspace = workspace_override or Mock()
+    artifact_service = workspace
     registry = FLExperimentRegistry()
     server = Mock()
 
-    def start_protocol_preparation(**kwargs):
-        plan_id = kwargs.get("plan_id", kwargs.get("ml_correlation_id"))
-        registry.attach_server(
-            kwargs["reservation_id"],
-            plan_id,
-            "server-process",
-        )
-        return SimpleNamespace(process_id="server-process")
-
-    server.start_protocol_preparation.side_effect = start_protocol_preparation
     collection_cancelled = threading.Event()
 
     def collect_hierarchy_preparation(_process_id):
@@ -310,12 +403,11 @@ def root_coordinator(
         resolver=resolver,
         nwdaf_context=context,
         catalog=catalog,
-        artifact_service=artifact_service,
         workspace=workspace,
-        server=server,
+        procedures=ProcedureTableStub(server, registry),
         experiments=registry,
         loader=loader,
-        round_model_distribution=round_model_distribution or Mock(),
+        transports=Mock(),
         terminal_status_ttl_seconds=terminal_status_ttl_seconds,
         experiment_recorder=experiment_recorder,
         **root_kwargs,
@@ -401,7 +493,6 @@ def two_group_preparation_collection(server, process_id):
 
 
 def test_protocol_root_dispatches_recursive_preparation_with_base_model(tmp_path):
-    distribution = Mock()
     (
         coordinator,
         _resolver,
@@ -413,7 +504,6 @@ def test_protocol_root_dispatches_recursive_preparation_with_base_model(tmp_path
         _model,
     ) = root_coordinator(
         tmp_path,
-        round_model_distribution=distribution,
         ml_event="X_IMAGE_CLASSIFICATION",
         model_interoperability="pymtlf-image-classification-mnist",
     )
@@ -450,7 +540,6 @@ def test_protocol_root_dispatches_recursive_preparation_with_base_model(tmp_path
         assert branch.report_after.unit == "round"
         assert all(child.report_after.unit == "epoch" for child in branch.children)
         artifacts.publish_branch_assignment.assert_not_called()
-        distribution.store.assert_not_called()
     finally:
         coordinator.close()
 
@@ -471,7 +560,6 @@ def test_protocol_root_dispatches_two_explicit_branch_subtrees(tmp_path):
         _model,
     ) = root_coordinator(
         tmp_path,
-        round_model_distribution=Mock(),
         ml_event="X_IMAGE_CLASSIFICATION",
         model_interoperability="pymtlf-image-classification-mnist",
         topology_text=topology_text,
@@ -490,7 +578,7 @@ def test_protocol_root_dispatches_two_explicit_branch_subtrees(tmp_path):
 
         assert waiting.state is RootRequestState.PREPARATION_WAITING
         targets = server.start_protocol_preparation.call_args.kwargs["targets"]
-        assert tuple(target.participant_nf_instance_id for target in targets) == (
+        assert tuple(target.nf_instance_id for target in targets) == (
             BRANCH_ID,
             BRANCH_B_ID,
         )
@@ -523,7 +611,6 @@ def test_protocol_root_initial_discovery_uses_the_next_branch_candidate(tmp_path
     ) = root_coordinator(
         tmp_path,
         resolver_side_effect=fail_primary,
-        round_model_distribution=Mock(),
         topology_text=branch_replacement_topology(),
     )
 
@@ -545,7 +632,7 @@ def test_protocol_root_initial_discovery_uses_the_next_branch_candidate(tmp_path
             BRANCH_B_ID,
         ]
         assert tuple(
-            target.participant_nf_instance_id
+            target.nf_instance_id
             for target in server.start_protocol_preparation.call_args.kwargs["targets"]
         ) == (BRANCH_REPLACEMENT_ID, BRANCH_B_ID)
     finally:
@@ -555,14 +642,6 @@ def test_protocol_root_initial_discovery_uses_the_next_branch_candidate(tmp_path
 def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
     tmp_path,
 ):
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     (
         coordinator,
         resolver,
@@ -574,7 +653,6 @@ def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
         _model,
     ) = root_coordinator(
         tmp_path,
-        round_model_distribution=distribution,
         topology_text=branch_replacement_topology(),
     )
     round_path = tmp_path / "fallback-round.tar.gz"
@@ -664,7 +742,7 @@ def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
     assert (
         server.add_protocol_preparation_targets.call_args.kwargs["targets"][
             0
-        ].participant_nf_instance_id
+        ].nf_instance_id
         == BRANCH_REPLACEMENT_ID
     )
     assert server.remove_protocol_participant.call_args_list[0].args[1] == BRANCH_ID
@@ -675,188 +753,7 @@ def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
     coordinator.close()
 
 
-def test_protocol_root_stores_before_round_dispatch_and_cleans_record(tmp_path):
-    topology_text = hierarchy_topology(
-        (BRANCH_ID, (LEAF_A_ID, LEAF_B_ID)),
-        (BRANCH_B_ID, (LEAF_C_ID, LEAF_D_ID)),
-    )
-    distribution = Mock()
-    stored = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
-    distribution.store.return_value = stored
-    recorder = experiment_recorder(tmp_path, validation=True)
-    (
-        coordinator,
-        _resolver,
-        artifacts,
-        workspace,
-        server,
-        _registry,
-        _catalog,
-        _model,
-    ) = root_coordinator(
-        tmp_path,
-        round_model_distribution=distribution,
-        ml_event="X_IMAGE_CLASSIFICATION",
-        model_interoperability="pymtlf-image-classification-mnist",
-        topology_text=topology_text,
-        experiment_recorder=recorder,
-        loaded_bundle=image_loaded_bundle(),
-    )
-    round_path = tmp_path / "round.tar.gz"
-    round_path.write_bytes(b"round")
-    aggregate_path = tmp_path / "aggregate.tar.gz"
-    aggregate_path.write_bytes(b"aggregate")
-    round_input = SimpleNamespace(
-        digest="b" * 64,
-        path=round_path,
-        url="http://root.example/round",
-    )
-    aggregate = SimpleNamespace(
-        digest="c" * 64,
-        path=aggregate_path,
-        url="http://branch.example/aggregate",
-    )
-    artifacts.publish_round_input.return_value = round_input
-    process_id = None
-
-    def collect_protocol(process):
-        nonlocal process_id
-        process_id = process
-        reports = {
-            BRANCH_ID: (LEAF_A_ID, LEAF_B_ID),
-            BRANCH_B_ID: (LEAF_C_ID, LEAF_D_ID),
-        }
-        return HierarchyPreparationCollection(
-            process_id=process,
-            plan_id=server.start_protocol_preparation.call_args.kwargs["ml_correlation_id"],
-            participants=tuple(
-                HierarchyParticipantPreparationOutcome(
-                    participant_nf_instance_id=branch_id,
-                    resource_location=f"http://{branch_id}.example/subscriptions/1",
-                    notification=NwdafMLModelTrainNotif(
-                        notifCorreId=f"branch-callback-{index}",
-                        mlCorreId=server.start_protocol_preparation.call_args.kwargs[
-                            "ml_correlation_id"
-                        ],
-                        **{
-                            "flTopologyReport": FlTopologyReport.model_validate(
-                                {
-                                    "nfInstanceId": branch_id,
-                                    "children": [
-                                        {
-                                            "nfInstanceId": leaf_id,
-                                            "status": "ACTIVE",
-                                            "statusTimestamp": "2026-09-05T12:00:00Z",
-                                        }
-                                        for leaf_id in leaf_ids
-                                    ],
-                                }
-                            )
-                        },
-                    ),
-                    failure="",
-                    delay_extensions=0,
-                    granted_extension_seconds=0,
-                )
-                for index, (branch_id, leaf_ids) in enumerate(
-                    reports.items(),
-                    start=1,
-                )
-            ),
-            timed_out_participant_nf_instance_ids=(),
-        )
-
-    server.collect_hierarchy_preparation.side_effect = collect_protocol
-
-    def execute_round(**_kwargs):
-        assert distribution.store.called
-        return HierarchyRoundOutcome(
-            aggregate=aggregate,
-            accepted=True,
-            selected_participant_nf_instance_ids=(BRANCH_ID, BRANCH_B_ID),
-            successful_participant_nf_instance_ids=(BRANCH_ID, BRANCH_B_ID),
-            failed_participant_nf_instance_ids=(),
-        )
-
-    server.execute_hierarchy_round.side_effect = execute_round
-    coordinator.submit_manual(
-        request_id=REQUEST_A_ID,
-        model_family_id="ue-communication-default",
-    )
-    completed = coordinator.wait_for_state(
-        REQUEST_A_ID,
-        {RootRequestState.COMPLETE, RootRequestState.FAILED},
-        timeout=2,
-    )
-
-    assert completed.state is RootRequestState.COMPLETE
-    assert completed.candidate_url == aggregate.url
-    assert completed.candidate_digest == aggregate.digest
-    assert process_id is not None
-    store_kwargs = distribution.store.call_args.kwargs
-    assert store_kwargs["ml_correlation_id"] == completed.plan_id
-    assert store_kwargs["round_indicator"] == 0
-    assert store_kwargs["allowed_consumer_ids"] == (
-        BRANCH_ID,
-        BRANCH_B_ID,
-        LEAF_A_ID,
-        LEAF_B_ID,
-        LEAF_C_ID,
-        LEAF_D_ID,
-    )
-    round_kwargs = server.execute_hierarchy_round.call_args.kwargs
-    assert round_kwargs["expected_subordinates"] == {
-        BRANCH_ID: (LEAF_A_ID, LEAF_B_ID),
-        BRANCH_B_ID: (LEAF_C_ID, LEAF_D_ID),
-    }
-    assert round_kwargs["round_input_model"].model_unique_id == 77
-    assert round_kwargs["round_input_model"].model_adrf == stored.wire_reference
-    distribution.cleanup.assert_called_once_with(completed.plan_id, 0)
-    server.close_hierarchy_training.assert_called_once_with(process_id)
-    workspace.release_plan.assert_not_called()
-    coordinator.close()
-    recorder.close()
-    records = recorded_observations(tmp_path, completed.plan_id)
-    assert [
-        record["recordType"]
-        for record in records
-        if record["recordType"] in {"MODEL_EVALUATION", "ROUND_AGGREGATION", "MODEL_ARTIFACT_SAVED"}
-    ] == [
-        "MODEL_EVALUATION",
-        "ROUND_AGGREGATION",
-        "MODEL_EVALUATION",
-        "MODEL_ARTIFACT_SAVED",
-    ]
-    assert any(
-        record["recordType"] == "TOPOLOGY_ACCEPTANCE" and record["accepted"] for record in records
-    )
-    assert [
-        record.get("evaluationStage")
-        for record in records
-        if record["recordType"] == "MODEL_EVALUATION"
-    ] == ["ROOT_INITIAL", "ROOT_GLOBAL"]
-    final_model = tmp_path / "experiment-records" / completed.plan_id / "final-model.tar.gz"
-    assert final_model.read_bytes() == aggregate_path.read_bytes()
-    assert records[-1]["roundInd"] == 0
-    assert records[-1]["artifactFile"] == "final-model.tar.gz"
-    workspace.release_plan.assert_called_once_with(completed.plan_id)
-
-
 def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     (
         coordinator,
         resolver,
@@ -869,7 +766,6 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
     ) = root_coordinator(
         tmp_path,
         round_count=2,
-        round_model_distribution=distribution,
         topology_text=branch_replacement_topology(),
     )
     round_paths = [tmp_path / f"round-{index}.tar.gz" for index in range(2)]
@@ -990,8 +886,8 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
     assert completed.state is RootRequestState.COMPLETE
     assert completed.completed_rounds == 2
     replacement_call = server.prepare_protocol_replacement_target.call_args.kwargs
-    assert replacement_call["process_id"] == "server-process"
-    assert replacement_call["target"].participant_nf_instance_id == (
+    assert replacement_call["process_id"] == completed.plan_id
+    assert replacement_call["target"].nf_instance_id == (
         BRANCH_REPLACEMENT_ID
     )
     assert replacement_call["target"].topology.retained_result_request is None
@@ -1003,21 +899,12 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
         "selected_participant_nf_instance_ids"
     ] == (BRANCH_REPLACEMENT_ID, BRANCH_B_ID)
     assert resolver.resolve.call_args_list[-1].kwargs["nf_instance_id"] == (BRANCH_REPLACEMENT_ID)
-    assert distribution.cleanup.call_count == 2
     coordinator.close()
 
 
 def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_aggregate(
     tmp_path,
 ):
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     recorder = experiment_recorder(tmp_path, validation=True)
     (
         coordinator,
@@ -1031,7 +918,6 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
     ) = root_coordinator(
         tmp_path,
         round_count=1,
-        round_model_distribution=distribution,
         topology_text=branch_replacement_topology(),
         experiment_recorder=recorder,
         loaded_bundle=image_loaded_bundle(),
@@ -1158,7 +1044,6 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
     first_source = artifacts.publish_round_input.call_args_list[0].kwargs["base"]
     second_source = artifacts.publish_round_input.call_args_list[1].kwargs["base"]
     assert second_source is first_source
-    assert [call.args[1] for call in distribution.cleanup.call_args_list] == [0, 1]
     coordinator.close()
     recorder.close()
     records = recorded_observations(tmp_path, completed.plan_id)
@@ -1176,14 +1061,6 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
 def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_cohort(
     tmp_path,
 ):
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     recorder = experiment_recorder(tmp_path, validation=False)
     (
         coordinator,
@@ -1197,7 +1074,6 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
     ) = root_coordinator(
         tmp_path,
         round_count=3,
-        round_model_distribution=distribution,
         topology_text=branch_replacement_topology(root_minimum=1),
         experiment_recorder=recorder,
     )
@@ -1403,14 +1279,6 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
 def test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges(
     tmp_path, a2_available
 ):
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     topology = branch_replacement_topology(root_minimum=1).replace(
         "on_branch_failure: replace_branch",
         "on_branch_failure: reparent_leaves_to_root",
@@ -1419,7 +1287,6 @@ def test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges
     coordinator, resolver, artifacts, workspace, server, *_ = root_coordinator(
         tmp_path,
         round_count=4,
-        round_model_distribution=distribution,
         topology_text=topology,
         experiment_recorder=recorder,
     )
@@ -1462,7 +1329,7 @@ def test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges
 
     def prepare_leaf(**kwargs):
         target = kwargs["target"]
-        leaf_id = target.participant_nf_instance_id
+        leaf_id = target.nf_instance_id
         assert target.topology.children is None
         assert target.topology.report_after.unit == "epoch"
         with started_lock:
@@ -1597,14 +1464,6 @@ def test_protocol_root_candidate_exhaustion_follows_remaining_readiness(
         if nf_instance_id == BRANCH_REPLACEMENT_ID:
             raise HierarchyDiscoveryError("replacement Branch is unavailable")
 
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     (
         coordinator,
         resolver,
@@ -1618,7 +1477,6 @@ def test_protocol_root_candidate_exhaustion_follows_remaining_readiness(
         tmp_path,
         resolver_side_effect=fail_replacement,
         round_count=2,
-        round_model_distribution=distribution,
         topology_text=branch_replacement_topology(root_minimum=root_minimum),
     )
     round_inputs = []
@@ -1694,14 +1552,6 @@ def test_protocol_root_candidate_exhaustion_follows_remaining_readiness(
 
 
 def test_protocol_root_simultaneous_branch_failures_are_terminal(tmp_path):
-    distribution = Mock()
-    distribution.store.return_value = SimpleNamespace(
-        model_unique_id=77,
-        wire_reference=MLModelAdrf(
-            adrfId="00000000-0000-4000-8000-000000000900",
-            storTransId="round-store",
-        ),
-    )
     (
         coordinator,
         _resolver,
@@ -1714,7 +1564,6 @@ def test_protocol_root_simultaneous_branch_failures_are_terminal(tmp_path):
     ) = root_coordinator(
         tmp_path,
         round_count=2,
-        round_model_distribution=distribution,
         topology_text=branch_replacement_topology(),
     )
     round_path = tmp_path / "simultaneous-round.tar.gz"
@@ -1749,5 +1598,4 @@ def test_protocol_root_simultaneous_branch_failures_are_terminal(tmp_path):
     assert failed.failure_cause == "ROUND_FAILED"
     assert server.remove_protocol_participant.call_count == 0
     assert server.prepare_protocol_replacement_target.call_count == 0
-    distribution.cleanup.assert_called_once_with(failed.plan_id, 0)
     coordinator.close()

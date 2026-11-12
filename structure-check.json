@@ -12,22 +12,10 @@
       "reason": "1857 lines now: FLRootCoordinator is replaced by FLCoordinator with two planners; removed by U5"
     },
     {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "file-lines",
-      "max": 2671,
-      "reason": "2671 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
       "path": "tests/test_fl_root.py",
       "rule": "file-lines",
       "max": 1983,
       "reason": "1983 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "file-lines",
-      "max": 3882,
-      "reason": "3882 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
     },
     {
       "path": "src/py_mtlf/app.py",
@@ -42,20 +30,6 @@
       "function": "FederatedTrainer.train",
       "max": 89,
       "reason": "89 lines now: trainer moves to core/fl/trainer.py unchanged in behavior; split during the final cleanup; removed by U6"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_branch.py",
-      "rule": "function-lines",
-      "function": "FLBranchPreparationCoordinator.prepare_protocol",
-      "max": 180,
-      "reason": "180 lines now: flat/hierarchical preparation and rounds are written twice; BranchWork reuses FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_branch.py",
-      "rule": "function-lines",
-      "function": "FLBranchPreparationCoordinator.execute_protocol_round",
-      "max": 130,
-      "reason": "130 lines now: flat/hierarchical preparation and rounds are written twice; BranchWork reuses FLProcedure; removed by U4"
     },
     {
       "path": "src/py_mtlf/core/fl_candidate_orchestration.py",
@@ -88,23 +62,9 @@
     {
       "path": "src/py_mtlf/core/fl_root.py",
       "rule": "function-lines",
-      "function": "FLRootCoordinator._replace_branch_group",
-      "max": 81,
-      "reason": "81 lines now: FLRootCoordinator is replaced by FLCoordinator with two planners; removed by U5"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_root.py",
-      "rule": "function-lines",
       "function": "FLRootCoordinator._reparent_leaf",
       "max": 90,
       "reason": "90 lines now: FLRootCoordinator is replaced by FLCoordinator with two planners; removed by U5"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_round_model_distribution.py",
-      "rule": "function-lines",
-      "function": "RoundModelDistribution.store",
-      "max": 92,
-      "reason": "92 lines now: round-model transport becomes the ModelTransport ADRF implementation; removed by U4"
     },
     {
       "path": "src/py_mtlf/core/fl_server.py",
@@ -112,55 +72,6 @@
       "function": "FLClientResolver.discover",
       "max": 86,
       "reason": "86 lines now: client discovery becomes MonitorScopePlanner; removed by U5"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine.receive_notification",
-      "max": 184,
-      "reason": "184 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine.collect_hierarchy_preparation",
-      "max": 93,
-      "reason": "93 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine.execute_hierarchy_round",
-      "max": 185,
-      "reason": "185 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine._run",
-      "max": 245,
-      "reason": "245 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine._create_protocol_preparation",
-      "max": 107,
-      "reason": "107 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine._aggregate_round",
-      "max": 122,
-      "reason": "122 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_server.py",
-      "rule": "function-lines",
-      "function": "FLServerEngine._evaluate_final_validation",
-      "max": 112,
-      "reason": "112 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
     },
     {
       "path": "src/py_mtlf/core/fl/workspace.py",
@@ -191,13 +102,6 @@
       "reason": "92 lines now: dataset builder is outside the unification; split during the final cleanup; removed by U6"
     },
     {
-      "path": "tests/test_fl_branch.py",
-      "rule": "function-lines",
-      "function": "test_protocol_branch_forwards_upper_model_reference_to_one_lower_round",
-      "max": 166,
-      "reason": "166 lines now: covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure; removed by U4"
-    },
-    {
       "path": "tests/test_fl_root.py",
       "rule": "function-lines",
       "function": "root_coordinator",
@@ -210,13 +114,6 @@
       "function": "test_protocol_root_initial_preparation_failure_uses_next_branch_candidate",
       "max": 126,
       "reason": "126 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
-    },
-    {
-      "path": "tests/test_fl_root.py",
-      "rule": "function-lines",
-      "function": "test_protocol_root_stores_before_round_dispatch_and_cleans_record",
-      "max": 175,
-      "reason": "175 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
     },
     {
       "path": "tests/test_fl_root.py",
@@ -254,109 +151,11 @@
       "reason": "104 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
     },
     {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_protocol_preparation_carries_base_model_and_accepts_its_echo",
-      "max": 159,
-      "reason": "159 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_protocol_process_adds_and_removes_participants_after_admission",
-      "max": 126,
-      "reason": "126 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_protocol_replacement_prepares_independently_of_ready_process_cohort",
-      "max": 125,
-      "reason": "125 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_flat_server_publishes_round_input_with_server_owned_epochs",
-      "max": 130,
-      "reason": "130 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_final_validation_uses_owned_candidate_and_applies_trigger_semantics",
-      "max": 142,
-      "reason": "142 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_hierarchy_collection_waits_for_every_leaf_after_first_failure",
-      "max": 93,
-      "reason": "93 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_hierarchy_stage_waits_for_every_terminal_outcome_before_failure",
-      "max": 110,
-      "reason": "110 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_results",
-      "max": 124,
-      "reason": "124 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure",
-      "max": 93,
-      "reason": "93 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_hierarchy_round_completion_gate_rejects_without_aggregating",
-      "max": 105,
-      "reason": "105 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_hierarchy_round_timeout_can_accept_completed_selected_subset",
-      "max": 109,
-      "reason": "109 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_root_aggregation_weights_two_branch_results_by_effective_sample_count",
-      "max": 241,
-      "reason": "241 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_server.py",
-      "rule": "function-lines",
-      "function": "test_aggregation_rejects_local_artifact_with_different_model_contract",
-      "max": 128,
-      "reason": "128 lines now: covers FLServerEngine, replaced by FLProcedure; removed by U4"
-    },
-    {
       "path": "tests/test_fl_topology.py",
       "rule": "function-lines",
       "function": "test_static_topology_planner_canonicalizes_and_freezes_snapshot",
       "max": 109,
       "reason": "109 lines now: covers topology planning that moves to core/fl/topology_planner.py; removed by U5"
-    },
-    {
-      "path": "tests/test_image_classification.py",
-      "rule": "function-lines",
-      "function": "test_two_client_image_training_aggregation_and_held_out_evaluation",
-      "max": 179,
-      "reason": "179 lines now: drives Client and Server engines directly; rewritten with FLProcedure; removed by U4"
     },
     {
       "path": "tests/test_publication.py",

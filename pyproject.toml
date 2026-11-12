@@ -87,25 +87,12 @@ max-public-methods = 20
 "src/py_mtlf/core/federated_trainer.py" = [
     "PLR0915",  # too many statements (train); U6
 ]
-# flat/hierarchical preparation and rounds are written twice; BranchWork reuses FLProcedure (U4)
-"src/py_mtlf/core/fl_branch.py" = [
-    "C901",  # too complex (prepare_protocol); U4
-    "PLR0915",  # too many statements (prepare_protocol); U4
-    "PLR0913",  # too many parameters (execute_protocol_round); U4
-]
 # FLRootCoordinator is replaced by FLCoordinator with two planners (U5)
 "src/py_mtlf/core/fl_root.py" = [
     "C901",  # too complex (_run, _run_protocol_hierarchy); U5
     "PLR0915",  # too many statements (_run, _run_protocol_hierarchy); U5
     "PLR0913",  # too many parameters (__init__, _reparent_leaf); U5
     "BLE001",  # 1 broad catch outside a boundary (_replace_branch_group); U5
-]
-# flat _run and hierarchy methods are replaced by FLProcedure (U4)
-"src/py_mtlf/core/fl_server.py" = [
-    "C901",  # too complex (_run, execute_hierarchy_round, receive_notification); U4
-    "PLR0915",  # too many statements (_evaluate_final_validation, _run, execute_hierarchy_round, receive_notification); U4
-    "PLR0913",  # too many parameters (__init__, _aggregate_round, execute_hierarchy_round); U4
-    "BLE001",  # 3 broad catch outside a boundary (_attempt_protocol_preparation, _wait_for_protocol_participant_preparation, collect_hierarchy_preparation); U4
 ]
 # workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup (U6)
 "src/py_mtlf/core/fl/workspace.py" = [
@@ -120,24 +107,11 @@ max-public-methods = 20
 "src/py_mtlf/core/training_data.py" = [
     "C901",  # too complex (_observations); U6
 ]
-# covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure (U4)
-"tests/test_fl_branch.py" = [
-    "SLF001",  # 2 private-member accesses; U4
-]
-# covers hierarchy artifacts that move into core/fl/artifacts.py (U4)
-"tests/test_fl_hierarchy_artifacts.py" = [
-    "SLF001",  # 6 private-member accesses; U4
-]
 # covers FLRootCoordinator, replaced by FLCoordinator (U5)
 "tests/test_fl_root.py" = [
     "PLR0915",  # too many statements (test_protocol_root_continues_while_replacement_prepares_and_adopts_next_cohort, test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges, test_protocol_root_stores_before_round_dispatch_and_cleans_record); U5
     "PLR0913",  # too many parameters (root_coordinator); U5
     "SLF001",  # 7 private-member accesses; U5
-]
-# covers FLServerEngine, replaced by FLProcedure (U4)
-"tests/test_fl_server.py" = [
-    "PLR0915",  # too many statements (test_flat_server_publishes_round_input_with_server_owned_epochs, test_protocol_preparation_is_model_free_and_accepts_topology_only_callback, test_root_aggregation_weights_two_branch_results_by_effective_sample_count); U4
-    "SLF001",  # 114 private-member accesses; U4
 ]
 # covers workspace internals; rewritten against the public interface during the final cleanup (U6)
 "tests/test_fl_workspace.py" = [
@@ -146,10 +120,6 @@ max-public-methods = 20
 # reaches into app internals; rewritten during the final cleanup (U6)
 "tests/test_health_and_artifact_api.py" = [
     "SLF001",  # 1 private-member accesses; U6
-]
-# drives Client and Server engines directly; rewritten with FLProcedure (U4)
-"tests/test_image_classification.py" = [
-    "SLF001",  # 1 private-member accesses; U4
 ]
 # reaches into app internals; rewritten during the final cleanup (U6)
 "tests/test_ml_model_monitor_api.py" = [
@@ -212,7 +182,10 @@ layers = [
     "branch | local_training",
     "workloads",
     "client",
-    "admission | client_notify | model_fetch",
+    "admission | client_notify | model_fetch | procedure_table",
+    "procedure",
+    "training_ops",
+    "participant | round_model_adrf",
     "workspace",
     "artifacts",
 ]
@@ -222,8 +195,7 @@ ignore_imports = []
 name = "No cycles among core modules"
 type = "acyclic_siblings"
 ancestors = ["py_mtlf.core"]
-# BranchWork still wraps the old Branch coordinator, which imports FL modules; removed with it
-ignore_imports = ["py_mtlf.core.fl.branch -> py_mtlf.core.fl_branch"]
+ignore_imports = []
 
 [tool.vulture]
 paths = ["src", "run.py", "vulture_allowlist.py"]

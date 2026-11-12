@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import random
 import threading
 import time
@@ -12,11 +11,22 @@ from enum import StrEnum
 from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
+from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.nrf import DiscoveryError
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import FLServerSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl.artifacts import RoundLocalResultType
+from py_mtlf.core.fl.participant import (
+    FLProcedureState,
+    ParticipantTarget,
+    PreparationOutcome,
+    ProcedureSpec,
+    artifact_metadata,
+)
+from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy, select_round
+from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.round_model_adrf import ModelTransport, RoundModelTransports
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.fl_candidate_orchestration import (
     CandidatePool,
@@ -30,7 +40,6 @@ from py_mtlf.core.fl_experiment import (
     ExperimentLifecycle,
     FLExperimentRegistry,
 )
-from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
 from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyDiscoveryError,
     HierarchyNodeResolver,
@@ -41,16 +50,6 @@ from py_mtlf.core.fl_orchestration import (
     TopLevelCoordinatorUnavailableError,
     TopLevelModelFamilyNotFoundError,
     TopLevelRequestConflictError,
-)
-from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
-from py_mtlf.core.fl_server import (
-    FLClientCandidate,
-    FLProcess,
-    FLServerEngine,
-    FLServerState,
-    HierarchyParticipantPreparationOutcome,
-    HierarchyPreparationCollection,
-    ProtocolPreparationTarget,
 )
 from py_mtlf.core.fl_topology import TopologyBranchGroupAssignment, TopologyPlanner
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
@@ -63,6 +62,7 @@ from py_mtlf.wire.fl_topology import (
     FlTopologyReport,
 )
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
+from py_mtlf.wire.ml_model_training import DCCFEvent
 
 logger = logging.getLogger(__name__)
 
@@ -221,12 +221,11 @@ class FLRootCoordinator:
         resolver: HierarchyNodeResolver,
         nwdaf_context: NwdafContextClient,
         catalog: ModelCatalog,
-        artifact_service: HierarchyArtifactService,
         workspace: FLWorkspace,
-        server: FLServerEngine,
+        procedures: FLProcedureTable,
         experiments: FLExperimentRegistry,
+        transports: RoundModelTransports,
         loader: TrustedBundleLoader | None = None,
-        round_model_distribution: RoundModelDistribution | None = None,
         experiment_recorder: ExperimentRecorder | None = None,
         terminal_status_ttl_seconds: int = 3600,
         clock=time.monotonic,
@@ -234,19 +233,16 @@ class FLRootCoordinator:
     ) -> None:
         if terminal_status_ttl_seconds <= 0:
             raise ValueError("terminal_status_ttl_seconds must be positive")
-        if round_model_distribution is None:
-            raise ValueError("protocol hierarchy requires round model distribution")
         self._server_settings = server_settings
         self._planner = planner
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._catalog = catalog
-        self._artifact_service = artifact_service
         self._workspace = workspace
-        self._server = server
+        self._procedures = procedures
         self._experiments = experiments
         self._loader = loader or TrustedBundleLoader()
-        self._round_model_distribution = round_model_distribution
+        self._transports = transports
         self._experiment_recorder = experiment_recorder
         self._terminal_status_ttl_seconds = terminal_status_ttl_seconds
         self._clock = clock
@@ -319,10 +315,7 @@ class FLRootCoordinator:
             )
         if active is not None and active.server_process_id:
             try:
-                self._server.cancel_hierarchy_preparation(
-                    active.server_process_id,
-                    "Root coordinator is closing",
-                )
+                self._cancel_procedure(active.server_process_id, "Root coordinator is closing")
             except (KeyError, RuntimeError):
                 logger.exception(
                     "Failed to wake hierarchy Server process %s during shutdown",
@@ -452,6 +445,7 @@ class FLRootCoordinator:
             with self._condition:
                 record.branch_groups = branch_groups
                 self._condition.notify_all()
+            transport = self._select_transport()
             resolved_branches = []
             for group in branch_groups:
                 resolved_branches.append(
@@ -479,6 +473,7 @@ class FLRootCoordinator:
                 context=context,
                 topology=topology,
                 resolved_branches=tuple(resolved_branches),
+                transport=transport,
             )
         except Exception as error:
             if isinstance(error, HierarchyDiscoveryError):
@@ -517,58 +512,52 @@ class FLRootCoordinator:
         context,
         topology,
         resolved_branches,
-    ) -> FLProcess:
-        distribution = self._round_model_distribution
-        if distribution is None:
-            raise RuntimeError("protocol hierarchy has no round model distribution owner")
+        transport,
+    ) -> FLProcedure:
         self._set_state(record, RootRequestState.DISPATCHING)
         targets = tuple(target for _group, _intent, target in resolved_branches)
-        process = self._server.start_protocol_preparation(
-            ml_correlation_id=record.initiation.plan_id,
-            reservation_id=record.reservation_id,
-            ml_event=descriptor.event,
-            ml_event_filter=descriptor.event_filter,
-            model_interoperability=descriptor.model_interoperability,
-            base_model=MLEventNotification(
-                event=descriptor.event, mLFileAddr=MLModelAddress(mLModelUrl=current.artifact.url)
+        procedure = self._procedures.start(
+            ProcedureSpec(
+                ml_correlation_id=record.initiation.plan_id,
+                ml_event=descriptor.event,
+                ml_event_filter=descriptor.event_filter,
+                model_interoperability=descriptor.model_interoperability,
+                base_model=MLEventNotification(
+                    event=descriptor.event,
+                    mLFileAddr=MLModelAddress(mLModelUrl=current.artifact.url),
+                ),
+                data_event=DCCFEvent(nwdafEvent=descriptor.event),
+                owner_plan_id=record.initiation.plan_id,
             ),
-            targets=targets,
+            transport=transport,
+            reservation_id=record.reservation_id,
         )
+        procedure.add_participants(targets)
+        process_id = procedure.ml_correlation_id
         with self._condition:
             if self._active_request_id != record.initiation.request_id:
                 raise RuntimeError("Root request became stale during protocol dispatch")
-            record.server_process_id = process.process_id
+            record.server_process_id = process_id
             record.state = RootRequestState.PREPARATION_WAITING
             self._condition.notify_all()
-        collection = self._server.collect_hierarchy_preparation(process.process_id)
+        collection = procedure.collect_preparation()
         self._set_state(record, RootRequestState.PREPARATION_EVALUATING)
-        self._validate_preparation_collection(record, process, collection)
         for group, intent, target in resolved_branches:
-            outcome = self._preparation_outcome(collection, target.participant_nf_instance_id)
+            outcome = self._preparation_outcome(collection, target.nf_instance_id)
             while not self._apply_group_preparation(
                 group, intent, outcome, record.initiation.plan_id
             ):
                 if outcome.resource_location:
-                    self._server.remove_protocol_participant(
-                        process.process_id, outcome.participant_nf_instance_id
-                    )
+                    procedure.remove_participant(outcome.nf_instance_id)
                 intent, target = self._resolve_next_branch_target(
                     group,
                     descriptor.event,
                     descriptor.model_interoperability,
                     record.initiation.plan_id,
                 )
-                self._server.add_protocol_preparation_targets(
-                    process_id=process.process_id,
-                    ml_event=descriptor.event,
-                    ml_event_filter=descriptor.event_filter,
-                    model_interoperability=descriptor.model_interoperability,
-                    targets=(target,),
-                )
-                collection = self._server.collect_hierarchy_preparation(process.process_id)
-                self._validate_preparation_collection(record, process, collection)
-                outcome = self._preparation_outcome(collection, target.participant_nf_instance_id)
-        self._server.admit_hierarchy_preparation(process.process_id)
+                procedure.add_participants((target,))
+                collection = procedure.collect_preparation()
+                outcome = self._preparation_outcome(collection, target.nf_instance_id)
         with self._condition:
             if self._active_request_id != record.initiation.request_id:
                 raise RuntimeError("Root request became stale during protocol admission")
@@ -577,12 +566,20 @@ class FLRootCoordinator:
             self._condition.notify_all()
         self._record_accepted_topology(record)
 
+        round_policy = RoundPolicy(
+            selection_method=topology.policy.selection_method,
+            minimum_available_nodes=topology.policy.minimum_available_nodes,
+            fraction_train=topology.policy.fraction_train,
+            minimum_train_nodes=topology.policy.minimum_train_nodes,
+            accept_failures=topology.policy.accept_failures,
+            minimum_completion_rate=topology.policy.minimum_completion_rate,
+        )
         source = base
         aggregate = None
         final_accepted_round_indicator: int | None = None
         round_indicator = 0
         while record.completed_rounds < self._server_settings.round_count:
-            self._remove_pending_direct_leaves(record, process.process_id)
+            self._remove_pending_direct_leaves(record, process_id)
             self._wait_for_root_readiness(record, topology)
             active_groups, direct_leaves = self._direct_children_snapshot(record)
             expected_subordinates = {
@@ -601,113 +598,45 @@ class FLRootCoordinator:
             direct_priorities.update(
                 {leaf.nf_instance_id: leaf.priority for leaf in direct_leaves}
             )
-            direct_ids = tuple(sorted(direct_priorities))
-            selected_count = min(
-                len(direct_ids),
-                max(
-                    math.floor(
-                        len(direct_ids) * topology.policy.fraction_train
-                    ),
-                    topology.policy.minimum_train_nodes,
-                ),
-            )
-            ordered = list(direct_ids)
-            if topology.policy.selection_method == "priority":
-                ordered.sort(key=lambda value: (-direct_priorities[value], value))
-            else:
-                self._random.shuffle(ordered)
-            selected_ids = tuple(sorted(ordered[:selected_count]))
-            selected_types = {
-                nf_id: (
-                    RoundLocalResultType.HIERARCHY_AGGREGATE
-                    if nf_id in expected_subordinates
-                    else RoundLocalResultType.TRAINING
-                )
-                for nf_id in selected_ids
-            }
-            allowed_consumers = tuple(
-                sorted(
-                    set(selected_ids)
-                    | {
-                        participant_id
-                        for group in active_groups
-                        if group.active_branch_nf_instance_id in selected_ids
-                        for participant_id in _active_report_descendants(group.active_report)
-                    }
-                )
-            )
+            selected_ids = select_round(direct_priorities, round_policy, self._random)
             self._set_round_state(record, RootRequestState.ROUND_DISPATCH, round_indicator)
-            round_input = self._artifact_service.publish_round_input(
-                plan_id=record.initiation.plan_id,
-                base=source,
-                process_id=process.process_id,
+            round_input = self._workspace.publish_round_input(
+                process_id=process_id,
                 server_nf_instance_id=context.nf_instance_id,
                 round_indicator=round_indicator,
+                base=source,
                 epochs=self._server_settings.client_training.epochs,
+                owner_plan_id=record.initiation.plan_id,
             )
-            round_metadata = ArtifactMetadata(
-                key=round_input.digest,
-                size_bytes=round_input.path.stat().st_size,
-                path=round_input.path,
-                url=round_input.url,
-            )
-            stored = distribution.store(
-                ml_correlation_id=record.initiation.plan_id,
+            outcome = procedure.run_round(
                 round_indicator=round_indicator,
-                artifact=round_metadata,
-                allowed_consumer_ids=allowed_consumers,
+                round_input=artifact_metadata(round_input),
+                selected=selected_ids,
+                policy=round_policy,
+                observer=lambda state, current_round=round_indicator: (
+                    self._observe_server_round_state(record, current_round, state)
+                ),
             )
-            try:
-                round_model = MLEventNotification(
-                    event=descriptor.event,
-                    modelUniqueId=stored.model_unique_id,
-                    mLModelAdrf=stored.wire_reference,
-                )
-                outcome = self._server.execute_hierarchy_round(
-                    process_id=process.process_id,
+            outcome_recorded_at = datetime.now(UTC)
+            if self._experiment_recorder is not None:
+                self._experiment_recorder.record_root_round_outcome(
+                    ml_correlation_id=record.initiation.plan_id,
                     round_indicator=round_indicator,
-                    round_input_url=round_input.url,
-                    round_input_artifact=round_input,
-                    round_input_model=round_model,
-                    input_round_indicator=round_indicator,
-                    expected_result_type=RoundLocalResultType.HIERARCHY_AGGREGATE,
-                    expected_result_types=selected_types,
-                    expected_subordinates=expected_subordinates,
-                    selected_participant_nf_instance_ids=selected_ids,
-                    accept_failures=topology.policy.accept_failures,
-                    minimum_completion_rate=topology.policy.minimum_completion_rate,
-                    state_observer=lambda state, current_round=round_indicator: (
-                        self._observe_server_round_state(record, current_round, state)
-                    ),
+                    accepted=outcome.accepted,
+                    selected_nf_instance_ids=outcome.selected,
+                    successful_nf_instance_ids=outcome.successful,
+                    failed_nf_instance_ids=outcome.failed,
+                    recorded_at=outcome_recorded_at,
                 )
-                outcome_recorded_at = datetime.now(UTC)
-                if self._experiment_recorder is not None:
-                    self._experiment_recorder.record_root_round_outcome(
-                        ml_correlation_id=record.initiation.plan_id,
-                        round_indicator=round_indicator,
-                        accepted=outcome.accepted,
-                        selected_nf_instance_ids=(
-                            outcome.selected_participant_nf_instance_ids
-                        ),
-                        successful_nf_instance_ids=(
-                            outcome.successful_participant_nf_instance_ids
-                        ),
-                        failed_nf_instance_ids=(
-                            outcome.failed_participant_nf_instance_ids
-                        ),
-                        recorded_at=outcome_recorded_at,
-                    )
-            finally:
-                distribution.cleanup(record.initiation.plan_id, round_indicator)
             self._ensure_active_request(record)
             failed_branches = tuple(
-                nf_id for nf_id in outcome.failed_participant_nf_instance_ids
+                nf_id for nf_id in outcome.failed
                 if nf_id in expected_subordinates
             )
             if len(failed_branches) > 1:
                 raise RuntimeError("multiple direct Branch failures are not recoverable")
             completed_after_attempt = record.completed_rounds + int(outcome.accepted)
-            for failed_leaf_id in outcome.failed_participant_nf_instance_ids:
+            for failed_leaf_id in outcome.failed:
                 if failed_leaf_id not in expected_subordinates:
                     self._retire_failed_direct_leaf(record, topology, failed_leaf_id)
             for failed_branch_id in failed_branches:
@@ -729,7 +658,7 @@ class FLRootCoordinator:
                     )
                 self._retire_failed_branch(
                     record=record,
-                    process=process,
+                    procedure=procedure,
                     descriptor=descriptor,
                     topology=topology,
                     failed_branch_nf_instance_id=failed_branch_id,
@@ -777,9 +706,9 @@ class FLRootCoordinator:
                 record.initiation.plan_id,
                 round_indicator,
                 outcome.accepted,
-                ",".join(outcome.selected_participant_nf_instance_ids),
-                ",".join(outcome.successful_participant_nf_instance_ids),
-                ",".join(outcome.failed_participant_nf_instance_ids),
+                ",".join(outcome.selected),
+                ",".join(outcome.successful),
+                ",".join(outcome.failed),
                 record.completed_rounds,
             )
             round_indicator += 1
@@ -791,11 +720,11 @@ class FLRootCoordinator:
         self._ensure_active_request(record)
         self._complete_protocol_training(
             record,
-            process.process_id,
+            process_id,
             final_aggregate=aggregate,
             final_round_indicator=final_accepted_round_indicator,
         )
-        return process
+        return procedure
 
     def _protocol_branch_node(self, group, branch) -> FlTopologyNode:
         strategy = FlStrategy.model_validate(
@@ -867,7 +796,7 @@ class FLRootCoordinator:
         ml_event: str,
         model_interoperability: str,
         ml_correlation_id: str,
-    ) -> tuple[object, ProtocolPreparationTarget]:
+    ) -> tuple[object, ParticipantTarget]:
         while True:
             intents = group.candidate_pool.next_establishment_intents(1)
             if not intents:
@@ -904,36 +833,19 @@ class FLRootCoordinator:
             )
             return (
                 resolved_intent,
-                ProtocolPreparationTarget(
-                    participant_nf_instance_id=resolved_intent.nf_instance_id,
-                    candidate=FLClientCandidate(
-                        target=resolved.target,
-                        tracking_areas=(),
-                    ),
+                ParticipantTarget(
+                    nf_instance_id=resolved_intent.nf_instance_id,
+                    target=resolved.target,
                     topology=resolved_intent.instruction,
                 ),
             )
 
     @staticmethod
     def _preparation_outcome(
-        collection: HierarchyPreparationCollection,
-        participant_nf_instance_id: str,
-    ) -> HierarchyParticipantPreparationOutcome:
-        for outcome in collection.participants:
-            if outcome.participant_nf_instance_id == participant_nf_instance_id:
-                if (
-                    participant_nf_instance_id
-                    in collection.timed_out_participant_nf_instance_ids
-                    and not outcome.failure
-                ):
-                    return HierarchyParticipantPreparationOutcome(
-                        participant_nf_instance_id=outcome.participant_nf_instance_id,
-                        resource_location=outcome.resource_location,
-                        notification=outcome.notification,
-                        failure=CandidateStatusCause.RESPONSE_TIMEOUT.value,
-                        delay_extensions=outcome.delay_extensions,
-                        granted_extension_seconds=outcome.granted_extension_seconds,
-                    )
+        outcomes: tuple[PreparationOutcome, ...], nf_instance_id: str
+    ) -> PreparationOutcome:
+        for outcome in outcomes:
+            if outcome.nf_instance_id == nf_instance_id:
                 return outcome
         raise RootPreparationError(
             RootFailureCause.RESULT_VALIDATION_FAILED,
@@ -944,10 +856,10 @@ class FLRootCoordinator:
         self,
         group: _RootBranchGroup,
         intent,
-        outcome: HierarchyParticipantPreparationOutcome,
+        outcome: PreparationOutcome,
         ml_correlation_id: str,
     ) -> bool:
-        if outcome.participant_nf_instance_id != intent.nf_instance_id:
+        if outcome.nf_instance_id != intent.nf_instance_id:
             raise RootPreparationError(
                 RootFailureCause.RESULT_VALIDATION_FAILED,
                 "Branch preparation outcome identity does not match the attempt",
@@ -1047,7 +959,7 @@ class FLRootCoordinator:
             record.pending_leaf_removals.clear()
         for nf_id in pending:
             try:
-                self._server.remove_protocol_participant(process_id, nf_id)
+                self._procedures.get(process_id).remove_participant(nf_id)
             except KeyError:
                 continue
 
@@ -1088,7 +1000,7 @@ class FLRootCoordinator:
         self,
         *,
         record: _RootRequestRecord,
-        process: FLProcess,
+        procedure: FLProcedure,
         descriptor,
         topology,
         failed_branch_nf_instance_id: str,
@@ -1110,10 +1022,7 @@ class FLRootCoordinator:
             for leaf in group.assignment.leaves
             if leaf.enabled
         }
-        cleanup_failure = self._server.remove_protocol_participant(
-            process.process_id,
-            failed_branch_nf_instance_id,
-        )
+        cleanup_failure = procedure.remove_participant(failed_branch_nf_instance_id)
         if cleanup_failure:
             logger.warning(
                 "Failed Branch remote cleanup remains pending nf=%s error=%s",
@@ -1148,7 +1057,7 @@ class FLRootCoordinator:
                 future = self._replacement_executor.submit(
                     self._reparent_leaf,
                     record,
-                    process.process_id,
+                    procedure.ml_correlation_id,
                     topology,
                     group,
                     group_index,
@@ -1170,7 +1079,7 @@ class FLRootCoordinator:
             future = self._replacement_executor.submit(
                 self._replace_branch_group,
                 record,
-                process.process_id,
+                procedure.ml_correlation_id,
                 group,
                 failed_branch_nf_instance_id,
                 descriptor.event,
@@ -1224,26 +1133,17 @@ class FLRootCoordinator:
                         ],
                         selectedNfInstanceIds=[intent.nf_instance_id],
                     )
-                outcome = self._server.prepare_protocol_replacement_target(
-                    process_id=process_id,
-                    ml_event=ml_event,
-                    ml_event_filter=ml_event_filter,
-                    model_interoperability=model_interoperability,
-                    target=target,
-                )
+                outcome = self._procedures.get(process_id).prepare_replacement(target)
                 try:
                     self._ensure_active_request(record)
                 except RootCoordinatorError:
                     if outcome.resource_location:
                         try:
-                            self._server.remove_protocol_participant(
-                                process_id,
-                                outcome.participant_nf_instance_id,
-                            )
+                            self._procedures.get(process_id).remove_participant(outcome.nf_instance_id,)
                         except (KeyError, RuntimeError):
                             logger.info(
                                 "Replacement resource was already removed during Root reset nf=%s",
-                                outcome.participant_nf_instance_id,
+                                outcome.nf_instance_id,
                             )
                     raise
                 if self._apply_group_preparation(group, intent, outcome, record.initiation.plan_id):
@@ -1253,16 +1153,13 @@ class FLRootCoordinator:
                     logger.info(
                         "Root Branch replacement ready plan_id=%s replacement_nf=%s",
                         record.initiation.plan_id,
-                        outcome.participant_nf_instance_id,
+                        outcome.nf_instance_id,
                     )
                     if self._experiment_recorder is not None:
                         self._record_accepted_topology(record)
                     return
                 if outcome.resource_location:
-                    self._server.remove_protocol_participant(
-                        process_id,
-                        outcome.participant_nf_instance_id,
-                    )
+                    self._procedures.get(process_id).remove_participant(outcome.nf_instance_id,)
         except Exception as error:
             with self._condition:
                 group.replacement_error = error
@@ -1301,9 +1198,9 @@ class FLRootCoordinator:
             strategy = FlStrategy.model_validate(
                 group.assignment.strategy.model_dump(by_alias=True, mode="json")
             )
-            target = ProtocolPreparationTarget(
-                participant_nf_instance_id=leaf_id,
-                candidate=FLClientCandidate(target=resolved.target, tracking_areas=()),
+            target = ParticipantTarget(
+                nf_instance_id=leaf_id,
+                target=resolved.target,
                 topology=FlTopologyNode(
                     nfInstanceId=leaf_id,
                     enabled=True,
@@ -1314,13 +1211,7 @@ class FLRootCoordinator:
                     ),
                 ),
             )
-            outcome = self._server.prepare_protocol_replacement_target(
-                process_id=process_id,
-                ml_event=ml_event,
-                ml_event_filter=ml_event_filter,
-                model_interoperability=model_interoperability,
-                target=target,
-            )
+            outcome = self._procedures.get(process_id).prepare_replacement(target)
             self._ensure_active_request(record)
             report = outcome.notification.fl_topology_report if outcome.notification else None
             if (
@@ -1433,23 +1324,6 @@ class FLRootCoordinator:
             "children": children,
         }
 
-    def _validate_preparation_collection(
-        self,
-        record: _RootRequestRecord,
-        process: FLProcess,
-        collection: HierarchyPreparationCollection,
-    ) -> None:
-        if collection.plan_id != record.initiation.plan_id:
-            raise RootPreparationError(
-                RootFailureCause.RESULT_VALIDATION_FAILED,
-                "protocol preparation collection mlCorreId does not match",
-            )
-        if collection.process_id != process.process_id:
-            raise RootPreparationError(
-                RootFailureCause.RESULT_VALIDATION_FAILED,
-                "protocol preparation collection process does not match",
-            )
-
     def _set_state(self, record: _RootRequestRecord, state: RootRequestState) -> None:
         with self._condition:
             if self._closing:
@@ -1485,13 +1359,12 @@ class FLRootCoordinator:
         self,
         record: _RootRequestRecord,
         round_indicator: int,
-        state: FLServerState,
+        state: FLProcedureState,
     ) -> None:
         projected = {
-            FLServerState.ROUND_DISPATCH: RootRequestState.ROUND_DISPATCH,
-            FLServerState.ROUND_WAITING: RootRequestState.ROUND_WAITING,
-            FLServerState.ROUND_EVALUATING: RootRequestState.ROUND_WAITING,
-            FLServerState.AGGREGATING: RootRequestState.AGGREGATING,
+            FLProcedureState.ROUND_DISPATCH: RootRequestState.ROUND_DISPATCH,
+            FLProcedureState.ROUND_WAITING: RootRequestState.ROUND_WAITING,
+            FLProcedureState.AGGREGATING: RootRequestState.AGGREGATING,
         }.get(state)
         if projected is not None:
             self._set_round_state(record, projected, round_indicator)
@@ -1504,7 +1377,7 @@ class FLRootCoordinator:
         final_aggregate: FLWorkspaceArtifact,
         final_round_indicator: int,
     ) -> None:
-        self._server.close_hierarchy_training(process_id)
+        self._procedures.get(process_id).close()
         if self._experiment_recorder is not None:
             self._experiment_recorder.save_final_model(
                 ml_correlation_id=record.initiation.plan_id,
@@ -1525,6 +1398,19 @@ class FLRootCoordinator:
             self._retain_terminal_record_locked(record)
             self._condition.notify_all()
 
+    def _select_transport(self) -> ModelTransport:
+        try:
+            return self._transports.select()
+        except (DiscoveryError, TransportError) as error:
+            raise HierarchyDiscoveryError(f"ADRF discovery failed: {error}") from error
+
+    def _cancel_procedure(self, process_id: str, reason: str) -> None:
+        try:
+            procedure = self._procedures.get(process_id)
+        except KeyError:
+            return
+        procedure.cancel(reason)
+
     def _cleanup_attempt(
         self,
         record: _RootRequestRecord,
@@ -1538,7 +1424,7 @@ class FLRootCoordinator:
             process_id = active.server_process_id or ""
         if cancel_server and process_id:
             try:
-                self._server.cancel_hierarchy_preparation(process_id, reason)
+                self._cancel_procedure(process_id, reason)
             except (KeyError, RuntimeError):
                 logger.exception("Failed to clean hierarchy Server process %s", process_id)
         try:
@@ -1677,19 +1563,6 @@ def _realized_report(report: FlTopologyReport) -> dict[str, object]:
         "nfInstanceId": report.nf_instance_id,
         "children": confirmed_children(report.children or ()),
     }
-
-
-def _active_report_descendants(report: FlTopologyReport | None) -> tuple[str, ...]:
-    if report is None:
-        return ()
-    active = []
-    pending = list(report.children or ())
-    while pending:
-        node = pending.pop()
-        if node.status == "ACTIVE":
-            active.append(node.nf_instance_id)
-            pending.extend(node.children or ())
-    return tuple(sorted(active))
 
 
 def _branch_priority(group: _RootBranchGroup, nf_instance_id: str) -> int:

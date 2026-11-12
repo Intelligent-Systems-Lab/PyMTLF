@@ -43,10 +43,10 @@ def _received_identity(request: Request, operation: str, arguments: dict):
             None,
         )
     if operation == "NOTIFY":
-        server = getattr(request.app.state, "fl_server", None)
+        procedures = getattr(request.app.state, "fl_procedures", None)
         context = (
-            server.notification_record_context(payload.notification_correlation_id)
-            if server is not None
+            procedures.notification_record_context(payload.notification_correlation_id)
+            if procedures is not None
             else None
         )
         return context if context is not None else (None, None, None)
@@ -278,12 +278,12 @@ def receive_training_notification(
     payload: NwdafMLModelTrainNotif,
     request: Request,
 ) -> Response:
-    if request.app.state.fl_server is None:
+    if request.app.state.fl_procedures is None:
         return _role_unavailable("FL Server")
     if notif_corre_id != payload.notification_correlation_id:
         return _callback_not_found()
     try:
-        request.app.state.fl_server.receive_notification(payload)
+        request.app.state.fl_procedures.receive_notification(payload)
     except KeyError:
         return _callback_not_found()
     except InvalidMessageError as error:

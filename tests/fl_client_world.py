@@ -42,14 +42,12 @@ from py_mtlf.core.fl.client import FLClientEngine, FLClientResource, FLClientSta
 from py_mtlf.core.fl.client_notify import ParentNotifier
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
+from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
-from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
-from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
 from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
-from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
-from py_mtlf.core.fl_server import FLClientResolver, FLServerEngine
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.wire.internal_api import (
@@ -306,7 +304,7 @@ def client_engine(
     context = context_client(nf_instance_id=wiring.node_id)
     workspace = wiring.workspace or client_workspace(tmp_path, artifacts)
     local_go = go_api(go.handle)
-    round_models = RoundModelDistribution(
+    round_models = AdrfModelTransport(
         AdrfResolver(AdrfSettings(), NrfClient(local_go, 30)),
         context,
         AdrfModelClient(local_go, 30),
@@ -371,7 +369,7 @@ class Leaf:
         self._artifacts = artifacts
         self.go = Go(answer=self._deliver)
         self.engine = client_engine(root, self.go, artifacts, image_settings(root), node_id=LEAF_ID)
-        self.server: FLServerEngine | None = None
+        self.server: FLProcedureTable | None = None
         self.requests: list[str] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -430,32 +428,32 @@ class BranchGo(Go):
 
 def branch_engine(
     tmp_path: Path, go: BranchGo, leaf: Leaf, artifacts: Artifacts
-) -> tuple[FLClientEngine, FLExperimentRegistry, FLServerEngine]:
+) -> tuple[FLClientEngine, FLExperimentRegistry, FLProcedureTable]:
     """A Branch wired as app.py wires it: BranchWork over the lower FL Server process."""
     settings = image_settings(tmp_path)
     context = context_client(nf_instance_id=NODE_ID)
     local_go = go_api(go.handle)
     workspace = client_workspace(tmp_path, artifacts)
     experiments = FLExperimentRegistry()
-    server = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path / "client-workspace"),
-        FLServerSettings(),
-        context,
-        None,  # accuracy policy and model catalog: a Branch's lower process reads neither
-        None,
-        workspace,
-        FLClientResolver(context, NrfClient(local_go, 30)),
-        ModelTrainingClient(local_go, 30),
+    server_settings = FLServerSettings()
+    server = FLProcedureTable(
+        server_settings=server_settings,
+        nwdaf_context=context,
+        workspace=workspace,
+        training=ModelTrainingClient(local_go, 30),
         experiments=experiments,
+        recorder=None,
     )
     leaf.server = server
-    coordinator = FLBranchPreparationCoordinator(
+    work = BranchWork(
         resolver=HierarchyNodeResolver(NrfClient(local_go, 30)),
         nwdaf_context=context,
-        artifact_service=HierarchyArtifactService(workspace),
-        server=server,
+        workspace=workspace,
+        procedures=server,
+        experiments=experiments,
+        server_settings=server_settings,
+        callback_margin_seconds=settings.callback_deadline_margin_seconds,
     )
-    work = BranchWork(coordinator, experiments, settings.callback_deadline_margin_seconds)
     engine = client_engine(
         tmp_path,
         go,
