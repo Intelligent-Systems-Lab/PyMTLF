@@ -10,7 +10,6 @@ from py_mtlf.core.fl_candidate_orchestration import (
     CandidateRelationshipStatus,
     LocalContractDefaults,
     LocalExecutionRole,
-    client_local_work,
     resolve_effective_node_contract,
 )
 from py_mtlf.core.fl_hierarchy_discovery import (
@@ -150,26 +149,6 @@ def test_effective_contract_detaches_explicit_children_from_mutable_wire_value()
     value.children[0].priority = 9
 
     assert effective.explicit_children[0].priority == 3
-
-
-def test_leaf_effective_contract_maps_report_after_and_strategy_to_local_work():
-    value = FlTopologyNode.model_validate(
-        {
-            "nfInstanceId": ROOT,
-            "policy": policy().model_dump(by_alias=True),
-            "strategy": strategy().model_dump(by_alias=True),
-            "reportAfter": {"count": 4, "unit": "epoch"},
-        }
-    )
-    effective = resolve_effective_node_contract(
-        value,
-        role=LocalExecutionRole.LEAF,
-        defaults=LocalContractDefaults(),
-    )
-
-    work = client_local_work(effective)
-    assert work.epochs == 4
-    assert work.proximal_mu == 0
 
 
 @pytest.mark.parametrize(

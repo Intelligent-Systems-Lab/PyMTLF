@@ -101,9 +101,6 @@ _.local_artifact_digest  # unused variable
 _.lower_round_ind  # unused variable
 _.lower_global_artifact_digest  # unused variable
 
-# core/fl_client.py: field written but never read in src/; removed by U3
-_.protocol_image_dataset  # unused variable
-
 # core/fl_experiment.py: called only from tests (O-03); removed by U5
 _.is_retired  # unused method
 _.retired_plan_ids  # unused method

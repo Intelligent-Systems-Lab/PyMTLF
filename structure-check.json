@@ -6,12 +6,6 @@
   },
   "exceptions": [
     {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "file-lines",
-      "max": 2185,
-      "reason": "2185 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
       "path": "src/py_mtlf/core/fl_root.py",
       "rule": "file-lines",
       "max": 1857,
@@ -22,12 +16,6 @@
       "rule": "file-lines",
       "max": 2671,
       "reason": "2671 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_client.py",
-      "rule": "file-lines",
-      "max": 2333,
-      "reason": "2333 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
     },
     {
       "path": "tests/test_fl_root.py",
@@ -75,55 +63,6 @@
       "function": "resolve_effective_node_contract",
       "max": 124,
       "reason": "124 lines now: node-contract resolution moves into the topology planner; removed by U5"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine.create",
-      "max": 87,
-      "reason": "87 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine.delete",
-      "max": 117,
-      "reason": "117 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine._run_preparation",
-      "max": 98,
-      "reason": "98 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine._run_protocol_preparation",
-      "max": 146,
-      "reason": "146 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine._run_round",
-      "max": 225,
-      "reason": "225 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine._run_validation",
-      "max": 148,
-      "reason": "148 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_client.py",
-      "rule": "function-lines",
-      "function": "FLClientEngine._deliver_until_ack",
-      "max": 95,
-      "reason": "95 lines now: two Client engines merge into one FLClientEngine with LocalWork and Workload; removed by U3"
     },
     {
       "path": "src/py_mtlf/core/fl_root.py",
@@ -257,27 +196,6 @@
       "function": "test_protocol_branch_forwards_upper_model_reference_to_one_lower_round",
       "max": 166,
       "reason": "166 lines now: covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_fl_client.py",
-      "rule": "function-lines",
-      "function": "test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete",
-      "max": 129,
-      "reason": "129 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
-    },
-    {
-      "path": "tests/test_fl_client.py",
-      "rule": "function-lines",
-      "function": "test_protocol_leaf_rebind_handles_termination_delivery_failure",
-      "max": 96,
-      "reason": "96 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
-    },
-    {
-      "path": "tests/test_fl_client.py",
-      "rule": "function-lines",
-      "function": "test_flat_round_and_final_validation_reuse_the_prepared_snapshot",
-      "max": 98,
-      "reason": "98 lines now: covers the two Client engines, merged into FLClientEngine; removed by U3"
     },
     {
       "path": "tests/test_fl_root.py",
@@ -439,13 +357,6 @@
       "function": "test_two_client_image_training_aggregation_and_held_out_evaluation",
       "max": 179,
       "reason": "179 lines now: drives Client and Server engines directly; rewritten with FLProcedure; removed by U4"
-    },
-    {
-      "path": "tests/test_image_classification.py",
-      "rule": "function-lines",
-      "function": "test_fl_client_round_uses_local_image_shard_and_publishes_real_result",
-      "max": 151,
-      "reason": "151 lines now: drives Client and Server engines directly; rewritten with FLProcedure; removed by U4"
     },
     {
       "path": "tests/test_publication.py",

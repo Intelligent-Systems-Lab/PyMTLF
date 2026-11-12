@@ -30,14 +30,20 @@ from py_mtlf.clients.model_training import ModelTrainingClient
 from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.clients.udm import UdmGroupClient
-from py_mtlf.config import Settings
+from py_mtlf.config import FLClientSettings, ImageClassificationWorkloadSettings, Settings
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
 from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactRepository
 from py_mtlf.core.dataset import DatasetCoordinator
 from py_mtlf.core.experiment_recording import ExperimentRecorder
+from py_mtlf.core.federated_trainer import FederatedTrainer
+from py_mtlf.core.fl.branch import BranchWork
+from py_mtlf.core.fl.client import FLClientEngine
+from py_mtlf.core.fl.client_notify import ParentNotifier
+from py_mtlf.core.fl.local_training import LocalTraining
+from py_mtlf.core.fl.model_fetch import ModelFetcher
+from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
-from py_mtlf.core.fl_client import FLClientEngine
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_flat import FlatFLCoordinator
 from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
@@ -239,23 +245,38 @@ def create_app(
             server=fl_server,
             experiment_recorder=experiment_recorder,
         )
-    fl_client = (
-        FLClientEngine(
-            settings.federated_learning,
+    fl_client = None
+    if fl_client_settings is not None:
+        fl_models = ModelFetcher(fl_workspace, round_model_distribution, nwdaf_context)
+        fl_client = FLClientEngine(
             fl_client_settings,
-            settings.notification,
             nwdaf_context,
-            dataset_coordinator,
+            fl_models,
+            ParentNotifier(
+                fl_training,
+                settings.notification,
+                experiment_recorder,
+                min(2, fl_client_settings.max_concurrent_jobs),
+            ),
+            fl_experiments,
             fl_workspace,
-            fl_training,
-            experiments=fl_experiments,
-            branch_coordinator=fl_branch,
-            round_model_distribution=round_model_distribution,
-            experiment_recorder=experiment_recorder,
+            LocalTraining(
+                _workload(fl_client_settings, dataset_coordinator, fl_models),
+                FederatedTrainer(fl_client_settings.training),
+                fl_workspace,
+                nwdaf_context,
+                experiment_recorder,
+            ),
+            (
+                BranchWork(
+                    fl_branch,
+                    fl_experiments,
+                    fl_client_settings.callback_deadline_margin_seconds,
+                )
+                if fl_branch is not None
+                else None
+            ),
         )
-        if fl_client_settings is not None
-        else None
-    )
     topology_settings = settings.federated_learning.topology
     fl_coordinator = None
     fl_root = None
@@ -324,11 +345,12 @@ def create_app(
             if fl_branch is not None:
                 fl_branch.close()
             fl_experiments.shutdown()
+            # A preparing Client waits for its ADRF retrieval, which shutdown completes.
+            dataset_coordinator.shutdown()
             if fl_client is not None:
                 fl_client.close()
             if fl_server is not None:
                 fl_server.close()
-            dataset_coordinator.shutdown()
             if fl_server is not None:
                 monitor_reconciler.shutdown()
                 provision_notifications.shutdown()
@@ -379,6 +401,14 @@ def create_app(
         app.include_router(ml_model_training.callback_router)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
     return app
+
+
+def _workload(
+    settings: FLClientSettings, datasets: DatasetCoordinator, models: ModelFetcher
+) -> ImageWorkload | TrafficWorkload:
+    if isinstance(settings.workload, ImageClassificationWorkloadSettings):
+        return ImageWorkload(settings)
+    return TrafficWorkload(settings, datasets, models)
 
 
 def create_external_app(app: FastAPI) -> FastAPI:

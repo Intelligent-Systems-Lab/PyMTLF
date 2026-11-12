@@ -86,22 +86,6 @@ class EffectiveReportAfter:
 
 
 @dataclass(frozen=True)
-class ClientLocalWork:
-    epochs: int
-    proximal_mu: float
-
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.epochs, int)
-            or isinstance(self.epochs, bool)
-            or self.epochs <= 0
-        ):
-            raise ValueError("epochs must be a positive integer")
-        if not math.isfinite(self.proximal_mu) or self.proximal_mu < 0:
-            raise ValueError("proximal_mu must be finite and non-negative")
-
-
-@dataclass(frozen=True)
 class LocalContractDefaults:
     policy: FlPolicy | None = None
     strategy: FlStrategy | None = None
@@ -140,15 +124,6 @@ class EstablishmentIntent:
 @dataclass(frozen=True)
 class RoundSelection:
     participant_nf_instance_ids: tuple[str, ...]
-
-
-def client_local_work(contract: EffectiveNodeContract) -> ClientLocalWork:
-    if contract.report_after.unit != "epoch":
-        raise ValueError("client local work requires reportAfter unit epoch")
-    return ClientLocalWork(
-        epochs=contract.report_after.count,
-        proximal_mu=contract.strategy.proximal_mu,
-    )
 
 
 def resolve_effective_node_contract(

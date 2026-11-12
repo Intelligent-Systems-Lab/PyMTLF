@@ -97,13 +97,6 @@ max-public-methods = 20
     "PLR0915",  # too many statements (prepare_protocol); U4
     "PLR0913",  # too many parameters (execute_protocol_round); U4
 ]
-# two Client engines merge into one FLClientEngine with LocalWork and Workload (U3)
-"src/py_mtlf/core/fl_client.py" = [
-    "C901",  # too complex (_run_protocol_preparation, _run_round, delete); U3
-    "PLR0915",  # too many statements (_deliver_until_ack, _run_preparation, _run_protocol_preparation, _run_round, ...); U3
-    "PLR0913",  # too many parameters (__init__, execute_protocol_round); U3
-    "BLE001",  # 1 broad catch outside a boundary (_preparation_complete); U3
-]
 # FLRootCoordinator is replaced by FLCoordinator with two planners (U5)
 "src/py_mtlf/core/fl_root.py" = [
     "C901",  # too complex (_run, _run_protocol_hierarchy); U5
@@ -135,11 +128,6 @@ max-public-methods = 20
 "tests/test_fl_branch.py" = [
     "SLF001",  # 2 private-member accesses; U4
 ]
-# covers the two Client engines, merged into FLClientEngine (U3)
-"tests/test_fl_client.py" = [
-    "PLR0915",  # too many statements (test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete); U3
-    "SLF001",  # 109 private-member accesses; U3
-]
 # covers hierarchy artifacts that move into core/fl/artifacts.py (U4)
 "tests/test_fl_hierarchy_artifacts.py" = [
     "SLF001",  # 6 private-member accesses; U4
@@ -165,8 +153,7 @@ max-public-methods = 20
 ]
 # drives Client and Server engines directly; rewritten with FLProcedure (U4)
 "tests/test_image_classification.py" = [
-    "PLR0915",  # too many statements (test_fl_client_round_uses_local_image_shard_and_publishes_real_result); U4
-    "SLF001",  # 6 private-member accesses; U4
+    "SLF001",  # 1 private-member accesses; U4
 ]
 # reaches into app internals; rewritten during the final cleanup (U6)
 "tests/test_ml_model_monitor_api.py" = [
@@ -182,7 +169,7 @@ max-public-methods = 20
 ]
 # reaches into app wiring internals; rewritten during the final cleanup (U6)
 "tests/test_runtime_modes.py" = [
-    "SLF001",  # 9 private-member accesses; U6
+    "SLF001",  # 7 private-member accesses; U6
 ]
 # covers the dataset builder; rewritten during the final cleanup (U6)
 "tests/test_training_data.py" = [
@@ -215,6 +202,21 @@ layers = [
     "py_mtlf.core",
     "(py_mtlf.clients)",
     "py_mtlf.wire : py_mtlf.models : py_mtlf.config",
+]
+ignore_imports = []
+
+# Code Structure, Layers: the FL sub-package of core/. The Client engine does not import the
+# two LocalWork implementations; app.py injects them (unification design section 2.5).
+[[tool.importlinter.contracts]]
+name = "FL package layers"
+type = "layers"
+containers = ["py_mtlf.core.fl"]
+exhaustive = true
+layers = [
+    "branch | local_training",
+    "workloads",
+    "client",
+    "admission | client_notify | model_fetch",
 ]
 ignore_imports = []
 

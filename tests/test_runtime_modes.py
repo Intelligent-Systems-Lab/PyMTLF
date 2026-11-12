@@ -202,8 +202,6 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
         assert app.state.fl_client is not None
         assert app.state.fl_branch is not None
         assert app.state.fl_coordinator is None
-        assert app.state.fl_client._branch_coordinator is app.state.fl_branch
-        assert app.state.fl_client._experiments is app.state.fl_experiments
         assert app.state.fl_server._experiments is app.state.fl_experiments
         paths = app.openapi()["paths"]
         assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths

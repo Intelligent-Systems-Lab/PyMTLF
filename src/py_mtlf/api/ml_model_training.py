@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
 from py_mtlf.api.problems import context_unavailable_response, problem_response
-from py_mtlf.core.fl_client import FLClientCapacityError, FLClientResource
+from py_mtlf.core.fl.client import FLClientCapacityError, FLClientResource
 from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH, TRAINING_CALLBACK_PATH
 from py_mtlf.wire.ml_model_training import (
     NwdafMLModelTrainNotif,

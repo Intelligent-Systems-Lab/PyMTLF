@@ -7,23 +7,16 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import torch
-from nwdaf_context import unreachable_training
 
 from py_mtlf.config import (
     ArtifactSettings,
-    ExperimentRecordingSettings,
     FederatedLearningSettings,
     FittingSettings,
-    FLClientSettings,
     FLServerSettings,
-    NotificationSettings,
 )
 from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
-from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.federated_trainer import FederatedTrainer
-from py_mtlf.core.fl_artifacts import RoundLocalArtifact, validate_fl_artifact_manifest
-from py_mtlf.core.fl_client import FLClientEngine, FLClientResource, FLClientState
 from py_mtlf.core.fl_server import (
     FLClientCandidate,
     FLParticipant,
@@ -503,158 +496,6 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
     assert second.training_sample_count == 6
     assert evaluation.test_sample_count == 5
     assert 0 <= evaluation.accuracy <= 1
-
-
-def test_fl_client_round_uses_local_image_shard_and_publishes_real_result(tmp_path):
-    shard_path = tmp_path / "client-a.npz"
-    write_shard(shard_path, channels=1, size=28, sample_count=4, seed=21)
-    source = Path("seed_models/image_classification/mnist")
-    seed_path = tmp_path / "mnist-seed.tar.gz"
-    build_seed_bundle(
-        source,
-        seed_path,
-        model_id=1,
-        event=None,
-        model_interoperability="image-classification-pytorch",
-    )
-    repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings(), BASE_URL)
-    repository.open()
-    preparation_artifact = repository.publish(seed_path)
-    base = TrustedBundleLoader().load(preparation_artifact)
-
-    fl_settings = FederatedLearningSettings(
-        workspace_root=tmp_path / "workspace",
-    )
-    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://client.example", Mock())
-    workspace.open()
-    plan_id = "550e8400-e29b-41d4-a716-446655440000"
-    round_input = workspace.publish_round_input(
-        process_id=plan_id,
-        server_nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        round_indicator=0,
-        base=base,
-        epochs=1,
-    )
-    round_metadata = ArtifactMetadata(
-        key=round_input.digest,
-        size_bytes=round_input.path.stat().st_size,
-        path=round_input.path,
-        url=round_input.url,
-    )
-    published_results = []
-    transport = Mock(wraps=workspace)
-    transport.download.return_value = round_metadata
-
-    def publish_result(**kwargs):
-        result = workspace.publish(**kwargs)
-        published_results.append(result)
-        return result
-
-    transport.publish.side_effect = publish_result
-    client_settings = FLClientSettings.model_validate(
-        {
-            "workload": {"profile": "image_classification"},
-            "training_data": {
-                "collection_trigger": "local",
-                "dataset": "mnist",
-                "shard_path": str(shard_path),
-            },
-            "model_interoperability_ids": ["image-classification-pytorch"],
-            "training": {
-                "device": "cpu",
-                "batch_size": 2,
-                "learning_rate": 0.001,
-                "random_seed": 7,
-            },
-        }
-    )
-    context = Mock()
-    context.get.return_value.nf_instance_id = (
-        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-    )
-    validation_path = tmp_path / "validation.npz"
-    write_shard(validation_path, channels=1, size=28, sample_count=3, seed=22)
-    recorder = ExperimentRecorder(
-        ExperimentRecordingSettings.model_validate(
-            {
-                "directory": tmp_path / "experiment-records",
-                "validation": {
-                    "dataset": "mnist",
-                    "path": validation_path,
-                    "batch_size": 2,
-                },
-            }
-        )
-    )
-    recorder.open(context.get.return_value.nf_instance_id)
-    service = FLClientEngine(
-        fl_settings,
-        client_settings,
-        NotificationSettings(),
-        context,
-        Mock(),
-        transport,
-        experiment_recorder=recorder,
-        training=unreachable_training(),
-    )
-    service._enqueue_delivery = Mock()
-    value = image_round_request(round_input.url, ml_correlation_id=plan_id)
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.ROUND_RUNNING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-        preparation_base_artifact=preparation_artifact,
-    )
-    service._resources[resource.subscription_id] = resource
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._run_round(resource.subscription_id, resource)
-
-        assert len(published_results) == 1
-        published = published_results[0]
-        contract = validate_fl_artifact_manifest(published.manifest)
-        assert isinstance(contract, RoundLocalArtifact)
-        assert contract.fl_metadata.training_sample_count == 4
-        assert contract.fl_metadata.dataset_evidence.workload_profile == (
-            "image_classification"
-        )
-        assert contract.fl_metadata.dataset_evidence.dataset == "mnist"
-        trained = TrustedBundleLoader().load(
-            ArtifactMetadata(
-                key=published.digest,
-                size_bytes=published.path.stat().st_size,
-                path=published.path,
-                url=published.url,
-            )
-        )
-        assert any(
-            not torch.equal(trained_value, base_value)
-            for trained_value, base_value in zip(
-                trained.model.state_dict().values(),
-                base.model.state_dict().values(),
-                strict=True,
-            )
-        )
-        transport.download.assert_called_once()
-        service._enqueue_delivery.assert_called_once()
-        records = [
-            json.loads(line)
-            for line in (
-                tmp_path
-                / "experiment-records"
-                / plan_id
-                / "observations.jsonl"
-            )
-            .read_text(encoding="utf-8")
-            .splitlines()
-        ]
-        assert len(records) == 1
-        assert records[0]["evaluationStage"] == "LEAF_LOCAL"
-        assert records[0]["roundInd"] == 0
-    finally:
-        service.close()
-        recorder.close()
 
 
 def test_image_round_artifact_preserves_profile_without_scaler(tmp_path):

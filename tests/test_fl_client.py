@@ -1,91 +1,69 @@
+"""The FL Client resource (TS 29.520 Nnwdaf_MLModelTraining) through FLClientEngine.
+
+Peers are behind httpx.MockTransport (fl_client_world.py); bundles are real seed models.
+"""
+
 import json
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
-from uuid import uuid4
 
-import httpx
-import numpy as np
 import pytest
-import torch
 from adrf_fake import RETRIEVAL, FakeGo, new_coordinator
-from nwdaf_context import context_client, go_api, unreachable_training
+from fl_client_world import (
+    IMAGE_EVENT,
+    MNIST_INTEROPERABILITY,
+    NODE_ID,
+    TRAFFIC_INTEROPERABILITY,
+    Artifacts,
+    Go,
+    Server,
+    client_engine,
+    image_settings,
+    mnist_shard,
+    published_manifest,
+    recorder,
+    traffic_settings,
+    wait_state,
+)
+from harness_log_lines import assert_logged
 
-from py_mtlf.clients.model_training import ModelTrainingClient
-from py_mtlf.clients.nwdaf_context import (
-    NwdafContext,
-)
-from py_mtlf.config import (
-    ExperimentRecordingSettings,
-    FederatedLearningSettings,
-    FLClientSettings,
-    NotificationSettings,
-)
-from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.dataset import DatasetJobState
-from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl_client import (
-    FLClientCapacityError,
-    FLClientEngine,
-    FLClientResource,
-    FLClientState,
-    _termination,
-)
-from py_mtlf.core.fl_experiment import (
-    ExperimentLifecycle,
-    ExperimentRole,
-    FLExperimentRegistry,
-)
-from py_mtlf.core.fl_workspace import (
-    DownloadedArchive,
-    ValidatedArchive,
-)
-from py_mtlf.core.trainer import LocalTrainer
-from py_mtlf.core.training_data import FEATURE_ORDER, ScopeTrainingData, TrainingDataset
-from py_mtlf.core.training_scope import TrainingScopeDescriptor
-from py_mtlf.core.workloads import WorkloadProfile
+from py_mtlf.config import NotificationSettings
+from py_mtlf.core.fl.client import FLClientCapacityError, FLClientState
 from py_mtlf.wire.fl_topology import FlTopologyReport
-from py_mtlf.wire.ml_model_training import (
-    NwdafMLModelTrainNotif,
-    NwdafMLModelTrainSubsc,
-    NwdafMLModelTrainSubscPatch,
-)
-from py_mtlf.wire.training_errors import (
-    InvalidMessageError,
-    RequirementsError,
-)
+from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc, NwdafMLModelTrainSubscPatch
+from py_mtlf.wire.training_errors import InvalidMessageError, RequirementsError
+
+CIFAR_INTEROPERABILITY = "pymtlf-image-classification-cifar10"
+PROCESS = "99999999-9999-4999-8999-999999999999"
+OTHER_PROCESS = "88888888-8888-4888-8888-888888888888"
+PARENT = "http://parent-a.example/callbacks/training/prep-a"
+AREA = {"tais": [{"plmnId": {"mcc": "466", "mnc": "92"}, "tac": "000001"}]}
+LEAF_TOPOLOGY = {
+    "nfInstanceId": NODE_ID,
+    "strategy": {
+        "method": "fedProx",
+        "aggregation": "sampleWeighted",
+        "methodParameters": {"proximalMu": 0.01},
+    },
+    "reportAfter": {"count": 1, "unit": "epoch"},
+}
 
 
-def preparation_payload() -> dict:
-    return {
+def preparation(base_url: str, event: str, interoperability: str, **values) -> dict:
+    payload = {
         "mLEventSubscs": [
             {
-                "mLEvent": "UE_COMMUNICATION",
-                "mLEventFilter": {
-                    "networkArea": {
-                        "tais": [
-                            {
-                                "plmnId": {"mcc": "466", "mnc": "92"},
-                                "tac": "000001",
-                            }
-                        ]
-                    }
-                },
-                "modelInterInfo": "001122",
+                "mLEvent": event,
+                "mLEventFilter": {"networkArea": AREA},
+                "modelInterInfo": interoperability,
             }
         ],
-        "notifUri": "http://go.internal/training/callback",
-        "notifCorreId": "prep-client-a",
-        "mlCorreId": "fl-process-001",
+        "notifUri": PARENT,
+        "notifCorreId": "prep-a",
+        "mlCorreId": PROCESS,
         "mLPreFlag": True,
-        "mLModelInfos": [
-            {
-                "event": "UE_COMMUNICATION",
-                "mLFileAddr": {"mLModelUrl": "http://server.example/base.tar.gz"},
-            }
-        ],
-        "eventReq": {"notifMethod": "ON_EVENT_DETECTION"},
+        "mLModelInfos": [{"event": event, "mLFileAddr": {"mLModelUrl": base_url}}],
         "tgtRepUe": {"intGroupIds": ["group-G"]},
         "mLModelTrainInfos": [
             {
@@ -93,1357 +71,95 @@ def preparation_payload() -> dict:
                     "inpEvents": [{"upfEvent": "USER_DATA_USAGE_TRENDS"}],
                     "minNumSamples": 1,
                     "timeWindows": [
-                        {
-                            "startTime": "2026-07-01T00:00:00Z",
-                            "stopTime": "2026-07-27T00:00:00Z",
-                        }
+                        {"startTime": "2026-07-01T00:00:00Z", "stopTime": "2026-07-27T00:00:00Z"}
                     ],
                 },
                 "timeAvReq": "PT5M",
             }
         ],
-        "mLTrainRepInfo": {"maxResTime": 300},
+        "mLTrainRepInfo": {"maxResTime": 60},
     }
-
-
-def candidate_preparation_payload() -> dict:
-    payload = preparation_payload()
-    payload["suppFeats"] = "4"
-    payload["flTopology"] = {
-        "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        "children": [
-            {
-                "nfInstanceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-                "priority": 100,
-            }
-        ],
-        "policy": {
-            "selectionMethod": "priority",
-            "minAvailableNodes": 1,
-            "minTrainNodes": 1,
-        },
-    }
+    payload.update(values)
     return payload
 
 
-# Contract section 7: the Root's base model reference that Branch and Leaf echo back.
-ROOT_BASE_MODEL = {
-    "event": "X_IMAGE_CLASSIFICATION",
-    "mLFileAddr": {"mLModelUrl": "http://127.0.0.1:9194/internal/v1/artifacts/base"},
-}
+def traffic_preparation(base_url: str, **values) -> NwdafMLModelTrainSubsc:
+    payload = preparation(base_url, "UE_COMMUNICATION", TRAFFIC_INTEROPERABILITY, **values)
+    return NwdafMLModelTrainSubsc.model_validate(payload)
 
 
-def protocol_leaf_preparation_payload() -> dict:
-    payload = candidate_preparation_payload()
-    payload["mlCorreId"] = "99999999-9999-4999-8999-999999999999"
-    payload["mLEventSubscs"] = [
+def leaf_preparation(base_url: str = "http://server.example/base", **values) -> dict:
+    values = {"suppFeats": "4", "flTopology": LEAF_TOPOLOGY, **values}
+    return preparation(base_url, IMAGE_EVENT, MNIST_INTEROPERABILITY, **values)
+
+
+def round_patch(model: dict, round_ind: int, **values) -> NwdafMLModelTrainSubscPatch:
+    return NwdafMLModelTrainSubscPatch.model_validate(
         {
-            "mLEvent": "X_IMAGE_CLASSIFICATION",
-            "mLEventFilter": {},
-            "modelInterInfo": "pymtlf-image-classification-mnist",
+            "mLPreFlag": False,
+            "roundInd": round_ind,
+            "mLModelInfos": [model],
+            "mLTrainRepInfo": {"maxResTime": 60},
+            **values,
         }
-    ]
-    payload["mLModelInfos"] = [ROOT_BASE_MODEL]
-    payload["flTopology"] = {
-        "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        "strategy": {
-            "method": "fedProx",
-            "aggregation": "sampleWeighted",
-            "methodParameters": {"proximalMu": 0.01},
-        },
-        "reportAfter": {"count": 2, "unit": "epoch"},
-    }
-    return payload
-
-
-def protocol_branch_preparation_payload() -> dict:
-    payload = protocol_leaf_preparation_payload()
-    payload["flTopology"] = {
-        "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        "policy": {
-            "allowAdditionalCandidates": False,
-            "additionalCandidatePriority": 0,
-            "selectionMethod": "priority",
-            "minAvailableNodes": 1,
-            "fractionTrain": 1.0,
-            "minTrainNodes": 1,
-            "acceptFailures": False,
-            "minCompletionRate": 1.0,
-        },
-        "strategy": {
-            "method": "fedProx",
-            "aggregation": "sampleWeighted",
-            "methodParameters": {"proximalMu": 0.01},
-        },
-        "reportAfter": {"count": 1, "unit": "round"},
-        "children": [
-            {
-                "nfInstanceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-                "priority": 100,
-            }
-        ],
-    }
-    return payload
-
-
-def round_training_dataset(sample_count: int = 10) -> TrainingDataset:
-    observation_count = sample_count + 2
-    observations = np.arange(observation_count * len(FEATURE_ORDER), dtype=float).reshape(
-        observation_count,
-        len(FEATURE_ORDER),
-    )
-    scope = ScopeTrainingData(
-        scope_key="scope-a",
-        observation_count=observation_count,
-        observation_timestamps=tuple(
-            datetime(2026, 8, 26, tzinfo=UTC) + timedelta(seconds=index)
-            for index in range(observation_count)
-        ),
-        observations=observations,
-        training_inputs=np.zeros((sample_count, 1, len(FEATURE_ORDER))),
-        training_targets=np.zeros((sample_count, 2)),
-        validation_inputs=np.zeros((1, 1, len(FEATURE_ORDER))),
-        validation_targets=np.zeros((1, 2)),
-        training_observations=observations,
-        training_eligible=True,
-        evaluation_eligible=True,
-        exclusion_reason="",
-    )
-    return TrainingDataset(
-        feature_order=FEATURE_ORDER,
-        output_fields=("ul_vol", "dl_vol"),
-        output_indices=(1, 2),
-        seq_length=1,
-        out_seq_len=1,
-        triggering_scope_key="scope-a",
-        scopes=(scope,),
     )
 
 
-def fl_settings(tmp_path) -> FederatedLearningSettings:
-    return FederatedLearningSettings(workspace_root=tmp_path)
-
-
-def client_settings() -> FLClientSettings:
-    return FLClientSettings(
-        training_data={"collection_trigger": "consumer_subscription"},
-        model_interoperability_ids=("001122",),
-    )
-
-
-def round_input_bundle(*, epochs: int = 7):
-    model = torch.nn.Linear(2, 1)
-    manifest = {
-        "artifact_role": "ROUND_INPUT",
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-        "runtime_compatibility": {"framework": "torch"},
-        "model": {"input_size": 2, "output_size": 1},
-        "inference": {"feature_order": ["uplink", "downlink"]},
-    }
-    manifest["fl_metadata"] = {
-        "ml_corre_id": "fl-process-001",
-        "round_ind": 2,
-        "client_training": {"epochs": epochs},
-    }
-    return Mock(manifest=manifest, model=model)
-
-
-def image_round_input_bundle():
-    return Mock(
-        workload_profile=WorkloadProfile.IMAGE_CLASSIFICATION,
-        manifest={
-            "artifact_role": "ROUND_INPUT",
-            "analytics_event": "X_IMAGE_CLASSIFICATION",
-            "model_interoperability": "pymtlf-image-classification-mnist",
-            "workload_profile": "image_classification",
-            "dataset": "mnist",
-            "runtime_compatibility": {"framework": "torch"},
-            "model": {"input_channels": 1, "num_classes": 10},
-            "inference": {
-                "input_shape": [1, 28, 28],
-                "class_count": 10,
-                "normalization": "uint8_to_float32_div_255",
-            },
-            "fl_metadata": {
-                "ml_corre_id": "99999999-9999-4999-8999-999999999999",
-                "round_ind": 1,
-                "client_training": {"epochs": 1},
-            },
-        },
-    )
-
-
-def round_global_bundle():
-    model = torch.nn.Linear(2, 1)
-    manifest = {
-        "artifact_role": "ROUND_GLOBAL",
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-        "runtime_compatibility": {"framework": "torch"},
-        "model": {"input_size": 2, "output_size": 1},
-        "inference": {"feature_order": ["uplink", "downlink"]},
-    }
-    manifest["fl_metadata"] = {
-        "ml_corre_id": "fl-process-001",
-        "round_ind": 1,
-        "participants": [
-            {
-                "participant_nf_instance_id": ("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
-                "training_sample_count": 10,
-                "local_artifact_digest": "4" * 64,
-            }
-        ],
-        "aggregated_training_sample_count": 10,
-    }
-    return Mock(manifest=manifest, model=model)
-
-
-def test_create_admits_before_async_adrf_preparation(tmp_path):
-    datasets = Mock()
-    datasets.submit_external.return_value = "dataset-job-1"
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        Mock(),
-        training=unreachable_training(),
-    )
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-    }
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-        assert resource.state is FLClientState.PREPARING
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not datasets.submit_external.called:
-            time.sleep(0.01)
-        datasets.submit_external.assert_called_once()
-        # TS 29.520: the 201 representation carries suppFeats even when nothing was negotiated.
-        assert resource.representation.supported_features == "0"
-    finally:
-        service.close()
-
-
-def test_candidate_create_rejects_retained_instruction_before_resource_creation(
-    tmp_path,
-):
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        payload = candidate_preparation_payload()
-        payload["retainedResultReq"] = True
-        payload["flTopology"]["children"][0]["retainedResultReq"] = True
-        with pytest.raises(RequirementsError) as captured:
-            service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
-
-        assert [item.parameter for item in captured.value.violations] == [
-            "retainedResultReq",
-            "flTopology",
-        ]
-        assert service._resources == {}
-        assert service._capacity.acquire(blocking=False)
-        assert service._outbox_capacity.acquire(blocking=False)
-        service._capacity.release()
-        service._outbox_capacity.release()
-    finally:
-        service.close()
-
-
-def test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read(tmp_path):
-    delivered = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        delivered.append(json.loads(request.content))
-        return httpx.Response(204, request=request)
-
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    datasets = Mock()
-    workspace = Mock()
-    training = ModelTrainingClient(go_api(handler), 30)
-    branch = Mock()
-    settings = FLClientSettings(
-        workload={"profile": "image_classification"},
-        training_data={
-            "collection_trigger": "local",
-            "dataset": "mnist",
-            "shard_path": str(tmp_path / "leaf.npz"),
-        },
-        model_interoperability_ids=("pymtlf-image-classification-mnist",),
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        settings,
-        NotificationSettings(),
-        context,
-        datasets,
-        workspace,
-        training=training,
-        branch_coordinator=branch,
-        round_model_distribution=Mock(),
-    )
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(protocol_leaf_preparation_payload())
-        )
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            resource = service.get(resource.subscription_id)
-            if resource.state is FLClientState.PREPARED:
-                break
-            time.sleep(0.01)
-
-        assert resource.state is FLClientState.PREPARED
-        assert resource.representation.supported_features == "4"
-        assert resource.protocol_image_dataset.value == "mnist"
-        assert delivered == [
-            {
-                "mlCorreId": "99999999-9999-4999-8999-999999999999",
-                "notifCorreId": "prep-client-a",
-                "mLModelInfos": [ROOT_BASE_MODEL],
-                "flTopologyReport": {
-                    "nfInstanceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                    "strategy": {
-                        "method": "fedProx",
-                        "aggregation": "sampleWeighted",
-                        "methodParameters": {"proximalMu": 0.01},
-                    },
-                    "reportAfter": {"count": 2, "unit": "epoch"},
-                },
-            }
-        ]
-        workspace.assert_not_called()
-        assert not workspace.method_calls
-        datasets.assert_not_called()
-        assert not datasets.method_calls
-        branch.prepare_protocol.assert_not_called()
-    finally:
-        service.close()
-
-
-def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_path):
-    callbacks = []
-    second_prepared = threading.Event()
-    termination_delivered = threading.Event()
-    supersede_entered = threading.Event()
-    allow_supersede = threading.Event()
-
-    class BlockingRegistry(FLExperimentRegistry):
-        def supersede_clients(self, *args, **kwargs):
-            supersede_entered.set()
-            assert allow_supersede.wait(2)
-            return super().supersede_clients(*args, **kwargs)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "POST"
-        payload = json.loads(request.content)
-        callbacks.append(payload)
-        if payload["notifCorreId"] == "prep-client-replacement":
-            second_prepared.set()
-        if payload.get("termTrainReq") == "NOT_AVAILABLE_ML_TRAIN":
-            termination_delivered.set()
-        return httpx.Response(204, request=request)
-
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    registry = BlockingRegistry()
-    training = ModelTrainingClient(go_api(handler), 30)
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        FLClientSettings(
-            workload={"profile": "image_classification"},
-            training_data={
-                "collection_trigger": "local",
-                "dataset": "mnist",
-                "shard_path": str(tmp_path / "leaf.npz"),
-            },
-            model_interoperability_ids=("pymtlf-image-classification-mnist",),
-        ),
-        NotificationSettings(
-            max_attempts=2,
-            initial_backoff_seconds=0,
-            max_backoff_seconds=0,
-        ),
-        context,
-        Mock(),
-        Mock(),
-        training=training,
-        experiments=registry,
-        round_model_distribution=Mock(),
-    )
-    try:
-        first = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(protocol_leaf_preparation_payload())
-        )
-        deadline = time.monotonic() + 2
-        while service.get(first.subscription_id).state is not FLClientState.PREPARED:
-            if time.monotonic() >= deadline:
-                raise AssertionError("initial Leaf preparation did not complete")
-            time.sleep(0.001)
-        with service._lock:
-            first_resource = service._resources[first.subscription_id]
-            first_resource.dataset_snapshot = Mock()
-            first_resource.prepared_training_sample_count = 64
-            first_resource.preparation_base_artifact = Mock()
-            first_resource.client_local_work = Mock()
-
-        replacement_payload = protocol_leaf_preparation_payload()
-        replacement_payload["notifCorreId"] = "prep-client-replacement"
-        second = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(replacement_payload)
-        )
-
-        assert second_prepared.wait(2)
-        assert supersede_entered.wait(2)
-        allow_supersede.set()
-        assert termination_delivered.wait(2)
-        deadline = time.monotonic() + 2
-        while service.get(second.subscription_id).state is not FLClientState.PREPARED:
-            if time.monotonic() >= deadline:
-                raise AssertionError("replacement Leaf preparation did not complete")
-            time.sleep(0.001)
-
-        old = service.get(first.subscription_id)
-        assert old.state is FLClientState.TERMINATING
-        assert old.dataset_snapshot is None
-        assert old.prepared_training_sample_count == 0
-        assert old.preparation_base_artifact is None
-        assert old.experiment_reservation_id == ""
-        assert old.protocol_image_dataset is None
-        assert old.client_local_work is None
-        assert old.intermediate_role is False
-        service.delete(first.subscription_id)
-        with pytest.raises(KeyError):
-            service.get(first.subscription_id)
-        with pytest.raises(KeyError):
-            service.patch(
-                first.subscription_id,
-                NwdafMLModelTrainSubscPatch.model_validate({"mLTrainRepInfo": {"maxResTime": 300}}),
-            )
-        active = registry.active()
-        assert active is not None
-        assert active.lifecycle is ExperimentLifecycle.ACTIVE
-        assert active.upper_client_subscription_ids == frozenset({second.subscription_id})
-        assert [item["notifCorreId"] for item in callbacks] == [
-            "prep-client-a",
-            "prep-client-replacement",
-            "prep-client-a",
-        ]
-        assert callbacks[-1]["mlCorreId"] == callbacks[0]["mlCorreId"]
-        assert callbacks[-1]["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
-    finally:
-        allow_supersede.set()
-        service.close()
-
-
-@pytest.mark.parametrize(
-    ("failure_mode", "expected_attempts", "old_resource_retained"),
-    (
-        ("explicit-response", 1, False),
-        # A-S9: the old parent is told once; an undelivered termination is not retried.
-        ("transport-error", 1, True),
-    ),
-)
-def test_protocol_leaf_rebind_handles_termination_delivery_failure(
-    tmp_path,
-    failure_mode,
-    expected_attempts,
-    old_resource_retained,
-):
-    termination_attempts = 0
-    termination_attempted = threading.Event()
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal termination_attempts
-        payload = json.loads(request.content)
-        if payload.get("termTrainReq") != "NOT_AVAILABLE_ML_TRAIN":
-            return httpx.Response(204, request=request)
-        termination_attempts += 1
-        if termination_attempts >= expected_attempts:
-            termination_attempted.set()
-        if failure_mode == "transport-error":
-            raise httpx.ConnectError("local Go is unavailable", request=request)
-        return httpx.Response(502, request=request)
-
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    registry = FLExperimentRegistry()
-    training = ModelTrainingClient(go_api(handler), 30)
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        FLClientSettings(
-            workload={"profile": "image_classification"},
-            training_data={
-                "collection_trigger": "local",
-                "dataset": "mnist",
-                "shard_path": str(tmp_path / "leaf.npz"),
-            },
-            model_interoperability_ids=("pymtlf-image-classification-mnist",),
-        ),
-        NotificationSettings(
-            max_attempts=2,
-            initial_backoff_seconds=0,
-            max_backoff_seconds=0,
-        ),
-        context,
-        Mock(),
-        Mock(),
-        training=training,
-        experiments=registry,
-        round_model_distribution=Mock(),
-    )
-    try:
-        first = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(protocol_leaf_preparation_payload())
-        )
-        deadline = time.monotonic() + 2
-        while service.get(first.subscription_id).state is not FLClientState.PREPARED:
-            if time.monotonic() >= deadline:
-                raise AssertionError("initial Leaf preparation did not complete")
-            time.sleep(0.001)
-
-        replacement_payload = protocol_leaf_preparation_payload()
-        replacement_payload["notifCorreId"] = "prep-client-replacement"
-        second = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(replacement_payload)
-        )
-
-        assert termination_attempted.wait(2)
-        deadline = time.monotonic() + 2
-        while service.get(second.subscription_id).state is not FLClientState.PREPARED:
-            if time.monotonic() >= deadline:
-                raise AssertionError("replacement Leaf preparation did not complete")
-            time.sleep(0.001)
-
-        assert termination_attempts == expected_attempts
-        if old_resource_retained:
-            old = service.get(first.subscription_id)
-            assert old.state is FLClientState.TERMINATING
-            assert "local Go is unavailable" in old.last_error
-        else:
-            with pytest.raises(KeyError):
-                service.get(first.subscription_id)
-            with pytest.raises(KeyError):
-                service.delete(first.subscription_id)
-    finally:
-        service.close()
-
-
-def test_protocol_preparation_without_base_model_reference_is_rejected(tmp_path):
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    settings = FLClientSettings(
-        workload={"profile": "image_classification"},
-        training_data={
-            "collection_trigger": "local",
-            "dataset": "mnist",
-            "shard_path": str(tmp_path / "leaf.npz"),
-        },
-        model_interoperability_ids=("pymtlf-image-classification-mnist",),
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        settings,
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-        branch_coordinator=Mock(),
-        round_model_distribution=Mock(),
-    )
-    payload = protocol_leaf_preparation_payload()
-    payload.pop("mLModelInfos")
-    try:
-        with pytest.raises(RequirementsError) as captured:
-            service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
-
-        assert [item.parameter for item in captured.value.violations] == ["mLModelInfos"]
-    finally:
-        service.close()
-
-
-def test_protocol_intermediate_accepts_image_round_without_local_training_config(
-    tmp_path,
-):
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        service._validate_protocol_intermediate_bundle(
-            image_round_input_bundle(),
-            "X_IMAGE_CLASSIFICATION",
-            "pymtlf-image-classification-mnist",
-        )
-    finally:
-        service.close()
-
-
-@pytest.mark.parametrize(
-    ("model_interoperability", "local_dataset"),
-    (
-        ("pymtlf-image-classification-unknown", "mnist"),
-        ("pymtlf-image-classification-mnist", "cifar10"),
-    ),
-    ids=("unknown-contract", "incompatible-local-dataset"),
-)
-def test_protocol_leaf_refuses_feature_for_unsupported_image_contract(
-    tmp_path,
-    model_interoperability,
-    local_dataset,
-):
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    settings = FLClientSettings(
-        workload={"profile": "image_classification"},
-        training_data={
-            "collection_trigger": "local",
-            "dataset": local_dataset,
-            "shard_path": str(tmp_path / "leaf.npz"),
-        },
-        model_interoperability_ids=(model_interoperability,),
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        settings,
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        round_model_distribution=Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        payload = protocol_leaf_preparation_payload()
-        payload["mLEventSubscs"][0]["modelInterInfo"] = model_interoperability
-        resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
-
-        assert resource.representation.supported_features == "0"
-        assert resource.state is FLClientState.READY
-        assert resource.protocol_image_dataset is None
-    finally:
-        service.close()
-
-
-def test_protocol_leaf_rejects_first_round_bundle_with_incompatible_dataset(
-    tmp_path,
-):
-    settings = FLClientSettings(
-        workload={"profile": "image_classification"},
-        training_data={
-            "collection_trigger": "local",
-            "dataset": "mnist",
-            "shard_path": str(tmp_path / "leaf.npz"),
-        },
-        model_interoperability_ids=("pymtlf-image-classification-mnist",),
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        settings,
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    bundle = image_round_input_bundle()
-    bundle.manifest["dataset"] = "cifar10"
-    bundle.manifest["model"]["input_channels"] = 3
-    bundle.manifest["inference"]["input_shape"] = [3, 32, 32]
-    try:
-        with pytest.raises(RuntimeError, match="image dataset is incompatible"):
-            service._validate_workload_bundle(
-                bundle,
-                "X_IMAGE_CLASSIFICATION",
-                "pymtlf-image-classification-mnist",
-            )
-    finally:
-        service.close()
-
-
-def test_topology_update_during_training_is_rejected(
-    tmp_path,
-):
-    """D21: a PUT or PATCH that carries flTopology gets 403 and leaves the Branch as prepared."""
-    delivered = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        delivered.append(json.loads(request.content))
-        return httpx.Response(204, request=request)
-
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    datasets = Mock()
-    workspace = Mock()
-    branch = Mock()
-    branch.prepare_protocol.return_value = FlTopologyReport(
-        nfInstanceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    )
-    training = ModelTrainingClient(go_api(handler), 30)
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        FLClientSettings(
-            workload={"profile": "image_classification"},
-            training_data={
-                "collection_trigger": "local",
-                "dataset": "mnist",
-                "shard_path": str(tmp_path / "branch.npz"),
-            },
-            model_interoperability_ids=("pymtlf-image-classification-mnist",),
-        ),
-        NotificationSettings(),
-        context,
-        datasets,
-        workspace,
-        training=training,
-        branch_coordinator=branch,
-        round_model_distribution=Mock(),
-    )
-    try:
-        created = service.create(
-            str(uuid4()),
-            NwdafMLModelTrainSubsc.model_validate(protocol_branch_preparation_payload()),
-        )
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            if service.get(created.subscription_id).state is FLClientState.PREPARED:
-                break
-            time.sleep(0.01)
-
-        topology = protocol_branch_preparation_payload()["flTopology"]
-        topology["children"][0]["enabled"] = False
-        with pytest.raises(RequirementsError) as patched:
-            service.patch(
-                created.subscription_id,
-                NwdafMLModelTrainSubscPatch.model_validate({"flTopology": topology}),
-            )
-        with pytest.raises(RequirementsError) as replaced:
-            service.replace(
-                created.subscription_id,
-                NwdafMLModelTrainSubsc.model_validate(protocol_branch_preparation_payload()),
-            )
-
-        assert patched.value.violations[0].parameter == "flTopology"
-        assert replaced.value.violations[0].parameter == "flTopology"
-        assert service.get(created.subscription_id).state is FLClientState.PREPARED
-        assert branch.prepare_protocol.call_count == 1
-        assert len(delivered) == 1
-    finally:
-        service.close()
-
-
-def test_candidate_create_validates_containing_nwdaf_identity(tmp_path):
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        with pytest.raises(InvalidMessageError) as captured:
-            service.create(
-                str(uuid4()), NwdafMLModelTrainSubsc.model_validate(candidate_preparation_payload())
-            )
-        assert captured.value.violations[0].parameter == "flTopology.nfInstanceId"
-    finally:
-        service.close()
-
-
-def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutation(
-    tmp_path,
-):
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        created = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(candidate_preparation_payload())
-        )
-        updated = service.patch(
-            created.subscription_id,
-            NwdafMLModelTrainSubscPatch.model_validate(
-                {
-                    "eventReq": {
-                        "notifMethod": "ON_EVENT_DETECTION",
-                        "maxReportNbr": 1,
-                    }
-                }
-            ),
-        )
-        assert updated.state is FLClientState.READY
-        assert updated.representation.fl_topology is not None
-        assert updated.representation.event_request.maximum_report_count == 1
-
-        before_rejected_patch = service.get(created.subscription_id)
-        with pytest.raises(RequirementsError) as captured:
-            service.patch(
-                created.subscription_id,
-                NwdafMLModelTrainSubscPatch.model_validate(
-                    {"flTopology": {"policy": {"minTrainNodes": 1}}}
-                ),
-            )
-        assert captured.value.violations[0].parameter == "suppFeats"
-        after_rejected_patch = service.get(created.subscription_id)
-        assert after_rejected_patch.representation == before_rejected_patch.representation
-
-        replacement_payload = candidate_preparation_payload()
-        replacement_payload["flTopology"]["children"][0]["priority"] = 80
-        with pytest.raises(RequirementsError):
-            service.replace(
-                created.subscription_id,
-                NwdafMLModelTrainSubsc.model_validate(replacement_payload),
-            )
-        after_rejected_put = service.get(created.subscription_id)
-        assert after_rejected_put.representation == before_rejected_patch.representation
-        assert service._capacity.acquire(blocking=False)
-        assert service._outbox_capacity.acquire(blocking=False)
-        service._capacity.release()
-        service._outbox_capacity.release()
-    finally:
-        service.close()
-
-
-def test_candidate_resource_delete_removes_contract(tmp_path):
-    context = Mock()
-    context.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    registry = FLExperimentRegistry()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        experiments=registry,
-        training=unreachable_training(),
-    )
-    try:
-        first = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(candidate_preparation_payload())
-        )
-        service.delete(first.subscription_id)
-        with pytest.raises(KeyError):
-            service.get(first.subscription_id)
-        assert registry.active() is None
-
-        assert service._capacity.acquire(blocking=False)
-        assert service._outbox_capacity.acquire(blocking=False)
-        service._capacity.release()
-        service._outbox_capacity.release()
-    finally:
-        service.close()
-
-
-def test_unnegotiated_candidate_put_is_gated_before_context_lookup(tmp_path):
-    context = Mock()
-    context.get.side_effect = [
-        NwdafContext(
-            nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            api_root="http://nwdaf.example",
-            mtlf_endpoint="http://127.0.0.1:9292",
-        ),
-        RuntimeError("containing NWDAF context is unavailable"),
-    ]
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context,
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(candidate_preparation_payload())
-        )
-        with pytest.raises(RequirementsError):
-            service.replace(
-                resource.subscription_id,
-                NwdafMLModelTrainSubsc.model_validate(candidate_preparation_payload()),
-            )
-        assert context.get.call_count == 1
-    finally:
-        service.close()
-
-
-def test_create_defers_training_scope_resolution_to_preparation_worker(tmp_path, monkeypatch):
-    datasets = Mock()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        Mock(),
-        training=unreachable_training(),
-    )
-    submit = Mock()
-    monkeypatch.setattr(service, "_submit", submit)
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-
-        assert resource.state is FLClientState.PREPARING
-        submit.assert_called_once()
-    finally:
-        service.close()
-
-
-def test_create_reserves_same_correlation_group_and_rejects_another(tmp_path, monkeypatch):
-    registry = FLExperimentRegistry()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        FLClientSettings(
-            training_data={"collection_trigger": "consumer_subscription"},
-            model_interoperability_ids=("001122",),
-            max_concurrent_jobs=3,
-        ),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        experiments=registry,
-        training=unreachable_training(),
-    )
-    monkeypatch.setattr(service, "_start_operation", Mock())
-    first_payload = preparation_payload()
-    second_payload = preparation_payload()
-    second_payload["notifCorreId"] = "prep-client-b"
-    conflict_payload = preparation_payload()
-    conflict_payload["notifCorreId"] = "prep-client-c"
-    conflict_payload["mlCorreId"] = "fl-process-002"
-
-    try:
-        first = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(first_payload))
-        second = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(second_payload))
-
-        active = registry.active()
-        assert active is not None
-        assert active.upper_client_subscription_ids == frozenset(
-            {first.subscription_id, second.subscription_id}
-        )
-        with pytest.raises(FLClientCapacityError, match="top-level experiment"):
-            service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(conflict_payload))
-    finally:
-        service.close()
-
-
-def test_create_failure_rolls_back_experiment_reservation(tmp_path, monkeypatch):
-    registry = FLExperimentRegistry()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        experiments=registry,
-        training=unreachable_training(),
-    )
-    monkeypatch.setattr(
-        service,
-        "_start_operation",
-        Mock(side_effect=RuntimeError("start failed")),
-    )
-
-    try:
-        with pytest.raises(RuntimeError, match="start failed"):
-            service.create(
-                str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-            )
-        assert registry.active() is None
-    finally:
-        service.close()
-
-
-def test_delete_rolls_back_unbound_client_reservation(tmp_path, monkeypatch):
-    registry = FLExperimentRegistry()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        experiments=registry,
-        training=unreachable_training(),
-    )
-    monkeypatch.setattr(service, "_start_operation", Mock())
-
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-        service.delete(resource.subscription_id)
-        assert registry.active() is None
-    finally:
-        service.close()
-
-
-def test_delete_cancels_bound_leaf_and_releases_plan(tmp_path, monkeypatch):
-    registry = FLExperimentRegistry()
-    workspace = Mock()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        workspace,
-        experiments=registry,
-        training=unreachable_training(),
-    )
-    monkeypatch.setattr(service, "_start_operation", Mock())
-
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-        active = registry.active()
-        plan_id = "11111111-1111-4111-8111-111111111111"
-        registry.bind_plan(active.reservation_id, plan_id, ExperimentRole.LEAF)
-
-        service.delete(resource.subscription_id)
-
-        with pytest.raises(KeyError):
-            service.get(resource.subscription_id)
-        with pytest.raises(KeyError):
-            service.delete(resource.subscription_id)
-        assert registry.active() is None
-        assert registry.is_retired(plan_id)
-        workspace.release_plan.assert_called_once_with(plan_id)
-    finally:
-        service.close()
-
-
-def test_delete_still_rejects_in_progress_flat_preparation(tmp_path, monkeypatch):
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    monkeypatch.setattr(service, "_start_operation", Mock())
-
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-        service._resources[resource.subscription_id].state = FLClientState.PREPARING
-
-        with pytest.raises(RuntimeError, match="ML_TRAINING_NOT_COMPLETE"):
-            service.delete(resource.subscription_id)
-        assert service.get(resource.subscription_id).state is FLClientState.PREPARING
-    finally:
-        service.close()
-
-
-def test_duplicate_notification_correlation_is_rejected(tmp_path):
-    datasets = Mock()
-    datasets.submit_external.return_value = "dataset-job-1"
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        Mock(),
-        training=unreachable_training(),
-    )
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-    }
-    value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    try:
-        service.create(str(uuid4()), value)
-        try:
-            service.create(str(uuid4()), value)
-        except ValueError as error:
-            assert "notifCorreId" in str(error)
-        else:
-            raise AssertionError("duplicate notifCorreId was accepted")
-    finally:
-        service.close()
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "parameter"),
-    [
-        ("modelInterInfo", "unsupported", "mLEventSubscs[0].modelInterInfo"),
-        ("timeAvReq", "five minutes", "mLModelTrainInfos[0].timeAvReq"),
-        ("timeAvReq", "PT0S", "mLModelTrainInfos[0].timeAvReq"),
-    ],
-)
-def test_preparation_rejects_unsupported_contract_requirements(
-    tmp_path,
-    field,
-    value,
-    parameter,
-):
-    payload = preparation_payload()
-    if field == "modelInterInfo":
-        payload["mLEventSubscs"][0][field] = value
-    else:
-        payload["mLModelTrainInfos"][0][field] = value
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    try:
-        with pytest.raises(RequirementsError) as captured:
-            service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(payload))
-        assert [item.parameter for item in captured.value.violations] == [parameter]
-    finally:
-        service.close()
-
-
-def test_preparation_uses_trainable_samples_instead_of_raw_records(tmp_path, caplog):
-    caplog.set_level("INFO")
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.PREPARING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-    )
-    service._resources[resource.subscription_id] = resource
-    service._dataset_builder = Mock()
-    service._dataset_builder.build.return_value.training_scopes = ()
-    service._enqueue_delivery = Mock()
-    snapshot = Mock()
-    snapshot.records = [Mock()] * 100
-    job = Mock(
-        state=DatasetJobState.READY,
-        snapshot=snapshot,
-        failure="",
-    )
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._preparation_complete(
-            resource.subscription_id,
-            resource,
-            job,
-            {"analytics_event": "UE_COMMUNICATION"},
-        )
-
-        updated = service.get(resource.subscription_id)
-        assert updated.state is FLClientState.FAILED
-        assert "minNumSamples" in updated.last_error
-        assert "prepared training dataset does not meet minNumSamples" in caplog.text
-        service._enqueue_delivery.assert_called_once()
-    finally:
-        service.close()
-
-
-def test_preparation_success_returns_validated_input_model_url(tmp_path, caplog):
-    caplog.set_level("INFO")
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.PREPARING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-    )
-    service._resources[resource.subscription_id] = resource
-    service._dataset_builder = Mock()
-    service._dataset_builder.build.return_value.training_scopes = (Mock(training_sample_count=1),)
-    service._enqueue_delivery = Mock()
-    snapshot = Mock(records=[Mock()])
-    job = Mock(state=DatasetJobState.READY, snapshot=snapshot, failure="")
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._preparation_complete(
-            resource.subscription_id,
-            resource,
-            job,
-            {"analytics_event": "UE_COMMUNICATION"},
-        )
-
-        notification = service._enqueue_delivery.call_args.args[1]
-        assert notification.round_indicator is None
-        assert notification.status_report is None
-        assert len(notification.ml_model_infos or ()) == 1
-        address = notification.ml_model_infos[0].model_file_address
-        assert address is not None
-        assert str(address.model_url) == "http://server.example/base.tar.gz"
-        assert "state=PREPARED records=1 samples=1" in caplog.text
-    finally:
-        service.close()
+def file_model(event: str, url: str) -> dict:
+    return {"event": event, "mLFileAddr": {"mLModelUrl": url}}
 
 
 def upf_notifications(fetch_id: str) -> list[dict]:
     """One UPF notification with 100 per-second observations of the UE behind the fetch ID."""
-    address = f"10.0.0.{fetch_id.split('/')[0][-1]}"
     start = datetime(2026, 7, 20, tzinfo=UTC)
-    measurement = {
-        "volumeMeasurement": {
-            "totalVolume": 1,
-            "ulVolume": 2,
-            "dlVolume": 3,
-            "totalNbOfPackets": 4,
-            "ulNbOfPackets": 5,
-            "dlNbOfPackets": 6,
-        },
-        "throughputMeasurement": {
-            "ulThroughput": "1 Mbps",
-            "dlThroughput": "2 Mbps",
-            "ulPacketThroughput": "3 kpps",
-            "dlPacketThroughput": "4 kpps",
-        },
+    volume = {
+        "totalVolume": 1,
+        "ulVolume": 2,
+        "dlVolume": 3,
+        "totalNbOfPackets": 4,
+        "ulNbOfPackets": 5,
+        "dlNbOfPackets": 6,
+    }
+    throughput = {
+        "ulThroughput": "1 Mbps",
+        "dlThroughput": "2 Mbps",
+        "ulPacketThroughput": "3 kpps",
+        "dlPacketThroughput": "4 kpps",
     }
     items = [
         {
             "eventType": "USER_DATA_USAGE_MEASURES",
-            "ueIpv4Addr": address,
-            "timeStamp": (start + timedelta(seconds=index)).isoformat(),
-            "userDataUsageMeasurements": [measurement],
+            "ueIpv4Addr": f"10.0.0.{fetch_id.split('/')[0][-1]}",
+            "timeStamp": (start + timedelta(seconds=index, milliseconds=index % 7)).isoformat(),
+            "userDataUsageMeasurements": [
+                {"volumeMeasurement": volume, "throughputMeasurement": throughput}
+            ],
         }
         for index in range(100)
     ]
     return [{"correlationId": "upf-flat", "notificationItems": items}]
 
 
-BASE_MANIFEST = {
-    "analytics_event": "UE_COMMUNICATION",
-    "model_interoperability": "001122",
-    "runtime_compatibility": {"framework": "torch"},
-    "model": {"input_size": 10, "output_size": 2},
-    "inference": {
-        "seq_length": 30,
-        "out_seq_len": 1,
-        "feature_order": list(FEATURE_ORDER),
-        "output_fields": ["ul_vol", "dl_vol"],
-        "preprocessing": "log1p_standard_scaler",
-    },
-}
+def adrf_go(*, adrf: bool = True) -> FakeGo:
+    return FakeGo(
+        {"group-G": ["imsi-1", "imsi-2", "imsi-3"]},
+        {"imsi-1": AREA, "imsi-2": AREA, "imsi-3": {"tais": []}},
+        adrf=adrf,
+        records_per_ue=1,
+        notifications=upf_notifications,
+    )
 
 
-def workspace_with_base_archive(tmp_path) -> Mock:
-    workspace = Mock()
-    artifact_path = tmp_path / "base.tar.gz"
-    artifact_path.write_bytes(b"base")
-    artifact = ArtifactMetadata(
-        key="a" * 64,
-        size_bytes=artifact_path.stat().st_size,
-        path=artifact_path,
-        url="http://server.example/base.tar.gz",
-    )
-    workspace.download_archive.return_value = DownloadedArchive(
-        metadata=artifact,
-        validated=ValidatedArchive(manifest={}, contract=None),
-    )
-    return workspace
+@pytest.fixture
+def world(tmp_path):
+    go, artifacts = Go(), Artifacts()
+    return go, artifacts, Server(tmp_path, artifacts, go)
 
 
 @pytest.mark.parametrize(
     ("minimum_samples", "adrf_available", "expected_state", "expected_error"),
     [
-        (1, True, FLClientState.PREPARED, ""),
+        (1, True, FLClientState.PREPARED, "none"),
         (10_000, True, FLClientState.FAILED, "minNumSamples"),
         (1, False, FLClientState.FAILED, "ADRF"),
     ],
@@ -1451,662 +167,597 @@ def workspace_with_base_archive(tmp_path) -> Mock:
 )
 @pytest.mark.harness_logs("client_preparation_terminal")
 def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
-    tmp_path,
-    minimum_samples,
-    adrf_available,
-    expected_state,
-    expected_error,
+    tmp_path, world, caplog, minimum_samples, adrf_available, expected_state, expected_error
 ):
-    payload = preparation_payload()
-    payload["mLModelTrainInfos"][0]["dataAvReq"]["minNumSamples"] = minimum_samples
-    request = NwdafMLModelTrainSubsc.model_validate(payload)
-    area = request.ml_event_subscriptions[0].ml_event_filter["networkArea"]
-    fake = FakeGo(
-        {"group-G": ["imsi-1", "imsi-2", "imsi-3"]},
-        {"imsi-1": area, "imsi-2": area, "imsi-3": {"tais": []}},
-        adrf=adrf_available,
-        records_per_ue=1,
-        notifications=upf_notifications,
-    )
+    caplog.set_level("INFO")
+    go, artifacts, server = world
+    base_url, _base = server.base("initial", None, TRAFFIC_INTEROPERABILITY)
+    fake = adrf_go(adrf=adrf_available)
     datasets = new_coordinator(fake)
-    workspace = workspace_with_base_archive(tmp_path)
-    delivered = []
-
-    def deliver(http_request: httpx.Request) -> httpx.Response:
-        delivered.append(json.loads(http_request.content))
-        return httpx.Response(204, request=http_request)
-
-    delivery_training = ModelTrainingClient(go_api(deliver), 30)
-    service = FLClientEngine(
-        fl_settings(tmp_path / "workspaces"),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        workspace,
-        training=delivery_training,
-    )
-    service._loader = Mock()
-    service._loader.load.return_value = Mock(manifest=BASE_MANIFEST)
+    engine = client_engine(tmp_path, go, artifacts, traffic_settings(), datasets=datasets)
+    request = traffic_preparation(base_url)
+    request.ml_model_training_infos[
+        0
+    ].data_availability_requirement.minimum_sample_count = minimum_samples
     try:
-        created = service.create(str(uuid4()), request)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            resource = service.get(created.subscription_id)
-            if delivered and resource.state in {FLClientState.PREPARED, FLClientState.FAILED}:
-                break
-            time.sleep(0.01)
-
-        assert resource.state is expected_state
-        subscriptions = fake.requests_to("POST", RETRIEVAL)
-        if adrf_available:
-            assert sorted(
-                json.loads(item.content)["dataSub"]["smfDataSub"]["supi"] for item in subscriptions
-            ) == ["imsi-1", "imsi-2", "imsi-3"]
-            assert json.loads(subscriptions[0].content)["timePeriod"] == {
-                "startTime": "2026-07-01T00:00:00Z",
-                "stopTime": "2026-07-27T00:00:00Z",
-            }
-        else:
-            assert subscriptions == []
-        if expected_state is FLClientState.PREPARED:
-            assert resource.dataset_snapshot is not None
-            assert resource.dataset_snapshot.source == "adrf"
-            identities = sorted(record.identity for record in resource.dataset_snapshot.records)
-            assert identities == ["imsi-1/0", "imsi-2/0"]
-            assert "termTrainReq" not in delivered[0]
-        else:
-            assert resource.dataset_snapshot is None
-            assert expected_error in resource.last_error
-            assert delivered[0]["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
+        created = engine.create("sub-a", request)
+        # TS 29.520: the 201 representation carries suppFeats even when nothing was negotiated.
+        assert created.representation.supported_features == "0"
+        notification = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
+        resource = wait_state(engine, "sub-a", expected_state)
     finally:
-        service.close()
+        engine.close()
         datasets.shutdown()
+    subscriptions = fake.requests_to("POST", RETRIEVAL)
+    if adrf_available:
+        # D21: training data is requested for tgtRepUe, expanded through UDM.
+        assert sorted(
+            json.loads(item.content)["dataSub"]["smfDataSub"]["supi"] for item in subscriptions
+        ) == ["imsi-1", "imsi-2", "imsi-3"]
+        assert json.loads(subscriptions[0].content)["timePeriod"] == {
+            "startTime": "2026-07-01T00:00:00Z",
+            "stopTime": "2026-07-27T00:00:00Z",
+        }
+    else:
+        assert subscriptions == []
+    if expected_state is FLClientState.PREPARED:
+        # D19: the preparation notification echoes the base model reference.
+        assert notification["mLModelInfos"] == [file_model("UE_COMMUNICATION", base_url)]
+        assert "state=PREPARED records=2 " in caplog.text
+    else:
+        assert notification["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
+        assert expected_error in resource.last_error
+    assert expected_error in caplog.text
+    assert_logged(caplog.text, "client_preparation_terminal")
 
 
-def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_path):
-    datasets = Mock()
-    workspace = Mock()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        workspace,
-        training=unreachable_training(),
+def prepared_traffic_client(tmp_path, world):
+    go, artifacts, server = world
+    base_url, base = server.base("initial", None, TRAFFIC_INTEROPERABILITY)
+    datasets = new_coordinator(adrf_go())
+    engine = client_engine(tmp_path, go, artifacts, traffic_settings(), datasets=datasets)
+    engine.create("sub-a", traffic_preparation(base_url))
+    wait_state(engine, "sub-a", FLClientState.PREPARED)
+    return engine, datasets, base
+
+
+@pytest.mark.parametrize("transport", ["mLFileAddr", "mLModelAdrf"])
+@pytest.mark.harness_logs("client_local_result_ready", "client_final_validation_ready")
+def test_flat_round_and_final_validation_use_the_prepared_data(tmp_path, world, caplog, transport):
+    caplog.set_level("INFO")
+    go, _artifacts, server = world
+    engine, datasets, base = prepared_traffic_client(tmp_path, world)
+
+    def delivered(url: str) -> dict:
+        model = file_model("UE_COMMUNICATION", url)
+        return server.through_adrf(url, "UE_COMMUNICATION") if transport == "mLModelAdrf" else model
+
+    try:
+        engine.patch("sub-a", round_patch(delivered(server.round_input(PROCESS, base, 0)), 0))
+        result = go.wait_for(lambda item: item.get("roundInd") == 0)
+        wait_state(engine, "sub-a", FLClientState.READY)
+        candidate = delivered(server.round_global(PROCESS, base, 0))
+        engine.patch(
+            "sub-a",
+            round_patch(candidate, 1, mLAccChkFlg=True, skipFlInd=True),
+        )
+        validation = go.wait_for(lambda item: item.get("roundInd") == 1)
+    finally:
+        engine.close()
+        datasets.shutdown()
+    local = published_manifest(tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
+    assert local["result_type"] == "TRAINING"
+    assert local["fl_metadata"]["round_ind"] == 0
+    assert local["fl_metadata"]["dataset_evidence"]["workload_profile"] == (
+        "ue_communication_forecasting"
     )
-    value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.PREPARING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-    )
-    service._resources[resource.subscription_id] = resource
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "different-contract",
+    samples = local["fl_metadata"]["training_sample_count"]
+    assert f"samples={samples} " in caplog.text  # the count frozen at preparation
+    check = published_manifest(tmp_path, validation["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
+    assert check["result_type"] == "ACCURACY_CHECK"
+    assert check["fl_metadata"]["evaluation"]["evaluation_stage"] == "FINAL_VALIDATION"
+    assert check["fl_metadata"]["evaluation"]["start_time"] == "2026-07-01T00:00:00+00:00"
+    assert_logged(caplog.text, "client_local_result_ready", "client_final_validation_ready")
+
+
+def test_leaf_preparation_echoes_base_reference_without_reading_model_or_data(tmp_path, world):
+    go, artifacts, _server = world
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    try:
+        created = engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        notification = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+    finally:
+        engine.close()
+    assert created.representation.supported_features == "4"
+    # D19, D21: Leaf echoes mLModelInfos[0] and reports itself without children.
+    assert notification == {
+        "mlCorreId": PROCESS,
+        "notifCorreId": "prep-a",
+        "mLModelInfos": [file_model(IMAGE_EVENT, "http://server.example/base")],
+        "flTopologyReport": {
+            "nfInstanceId": NODE_ID,
+            "strategy": LEAF_TOPOLOGY["strategy"],
+            "reportAfter": LEAF_TOPOLOGY["reportAfter"],
+        },
     }
-    service._enqueue_delivery = Mock()
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._run_preparation(
-            resource.subscription_id,
-            resource,
-            Mock(),
-            Mock(),
-        )
-
-        updated = service.get(resource.subscription_id)
-        assert updated.state is FLClientState.FAILED
-        assert "interoperability" in updated.last_error
-        datasets.submit_external.assert_not_called()
-    finally:
-        service.close()
+    assert artifacts.requested == []
 
 
-def test_deadline_extension_patch_does_not_restart_preparation(tmp_path):
-    datasets = Mock()
-    datasets.submit_external.return_value = "dataset-job-1"
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        datasets,
-        Mock(),
-        training=unreachable_training(),
+def test_leaf_round_trains_the_local_shard_on_an_adrf_delivered_model(tmp_path, world):
+    go, artifacts, server = world
+    _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    # A's harness evaluates every Leaf's local model on held-out data (LEAF_LOCAL).
+    held_out = mnist_shard(tmp_path / "held-out.npz", 3)
+    records = recorder(tmp_path, validation={"dataset": "mnist", "path": held_out, "batch_size": 2})
+    engine = client_engine(
+        tmp_path, go, artifacts, image_settings(tmp_path), experiment_recorder=records
     )
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+        model = server.through_adrf(server.round_input(PROCESS, base, 3), IMAGE_EVENT)
+        # A Branch forwards the Root's round model, so the Leaf's roundInd may differ (A-S5).
+        engine.patch("sub-a", round_patch(model, 0))
+        result = go.wait_for(lambda item: item.get("roundInd") == 0)
+    finally:
+        engine.close()
+        records.close()
+    assert "termTrainReq" not in result
+    local = published_manifest(tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
+    assert local["fl_metadata"]["training_sample_count"] == 4
+    assert local["fl_metadata"]["dataset_evidence"] == {
+        "workload_profile": "image_classification",
+        "dataset": "mnist",
+        "training_sample_count": 4,
     }
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-        updated = service.patch(
-            resource.subscription_id,
-            NwdafMLModelTrainSubscPatch.model_validate({"mLTrainRepInfo": {"maxResTime": 600}}),
-        )
-        assert updated.state is FLClientState.PREPARING
-        assert updated.representation.ml_training_report_info.maximum_response_time == 600
-        datasets.submit_external.assert_called_once()
-    finally:
-        service.close()
+    observations = (tmp_path / "records" / PROCESS / "observations.jsonl").read_text()
+    sent = [json.loads(line) for line in observations.splitlines()]
+    assert [item.get("operation") for item in sent] == ["NOTIFY", None, "NOTIFY"]
+    assert sent[1]["evaluationStage"] == "LEAF_LOCAL"
+    assert sent[1]["roundInd"] == 0
 
 
-def test_accuracy_check_patch_enters_validation_without_training(tmp_path):
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    payload = preparation_payload()
-    payload.update(
-        {
-            "mLPreFlag": False,
-            "roundInd": 1,
-        }
-    )
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=NwdafMLModelTrainSubsc.model_validate(payload),
-        state=FLClientState.READY,
-        scope=TrainingScopeDescriptor.from_training_request(
-            NwdafMLModelTrainSubsc.model_validate(payload),
-            0,
-        ),
-        dataset_snapshot=Mock(),
-        prepared_training_sample_count=10,
-        preparation_base_artifact=Mock(),
-    )
-    service._resources[resource.subscription_id] = resource
-    service._submit = Mock()
-    service._trainer = Mock()
-    try:
-        updated = service.patch(
-            resource.subscription_id,
-            NwdafMLModelTrainSubscPatch.model_validate(
-                {
-                    "mLAccChkFlg": True,
-                    "skipFlInd": True,
-                    "roundInd": 2,
-                    "mLModelInfos": [
-                        {
-                            "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {
-                                "mLModelUrl": "http://server.example/final-candidate.tar.gz"
-                            },
-                        }
-                    ],
-                }
-            ),
-        )
-
-        assert updated.state is FLClientState.VALIDATION_RUNNING
-        submitted = service._submit.call_args.args
-        assert submitted[0].__name__ == "_run_validation"
-        service._trainer.train.assert_not_called()
-    finally:
-        service.close()
-
-
-@pytest.mark.harness_logs("client_final_validation_ready")
-def test_final_validation_uses_configured_training_device(
-    tmp_path,
-    monkeypatch,
-):
-    nwdaf_context = Mock()
-    nwdaf_context.get.return_value.nf_instance_id = "participant-a"
-    workspace = Mock()
-    workspace.download.return_value = Mock()
-    workspace.publish.return_value.url = "http://client.example/validation.tar.gz"
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        nwdaf_context,
-        Mock(),
-        workspace,
-        training=unreachable_training(),
-    )
-    payload = preparation_payload()
-    payload.update(
-        {
-            "mLPreFlag": False,
-            "mLAccChkFlg": True,
-            "skipFlInd": True,
-            "roundInd": 2,
-            "mLModelInfos": [
-                {
-                    "event": "UE_COMMUNICATION",
-                    "mLFileAddr": {"mLModelUrl": "http://server.example/final-candidate.tar.gz"},
-                }
-            ],
-        }
-    )
-    value = NwdafMLModelTrainSubsc.model_validate(payload)
-    snapshot = Mock()
-    snapshot.time_window.start_time = datetime(2026, 7, 1, tzinfo=UTC)
-    snapshot.time_window.stop_time = datetime(2026, 7, 2, tzinfo=UTC)
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.VALIDATION_RUNNING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-        dataset_snapshot=snapshot,
-        prepared_training_sample_count=10,
-        preparation_base_artifact=Mock(),
-    )
-    service._resources[resource.subscription_id] = resource
-    candidate = round_global_bundle()
-    base = candidate
-    candidate.scaler = Mock()
-    service._loader = Mock()
-    service._loader.load.side_effect = [base, candidate]
-    scope = Mock(
-        training_sample_count=10,
-        validation_sample_count=2,
-        validation_targets=np.asarray([2.0, 4.0]),
-    )
-    dataset = Mock(training_scopes=(scope,), evaluation_scopes=(scope,))
-    service._dataset_builder = Mock()
-    service._dataset_builder.build.return_value = dataset
-    service._trainer = Mock()
-    service._enqueue_delivery = Mock()
-    predict = Mock(side_effect=(np.asarray([1.0, 3.0]), np.asarray([2.0, 3.0])))
-    monkeypatch.setattr(LocalTrainer, "_predict", predict)
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._run_validation(resource.subscription_id, resource)
-
-        assert service.get(resource.subscription_id).state is FLClientState.RESULT_PENDING
-        assert predict.call_count == 2
-        assert all(call.args[4] == service._device for call in predict.call_args_list)
-        service._enqueue_delivery.assert_called_once()
-        notification = service._enqueue_delivery.call_args.args[1]
-        assert notification.ml_correlation_id == value.ml_correlation_id
-        assert workspace.publish.call_args.kwargs["model"] is candidate.model
-        service._trainer.train.assert_not_called()
-    finally:
-        service.close()
-
-
-@pytest.mark.harness_logs("client_local_result_ready")
-def test_flat_round_and_final_validation_reuse_the_prepared_snapshot(
-    tmp_path,
-    monkeypatch,
-):
-    payload = preparation_payload()
-    payload.update(
-        {
-            "mLPreFlag": False,
-            "roundInd": 2,
-            "mLModelInfos": [
-                {
-                    "event": "UE_COMMUNICATION",
-                    "mLFileAddr": {"mLModelUrl": "http://server.example/round-input.tar.gz"},
-                }
-            ],
-        }
-    )
-    round_value = NwdafMLModelTrainSubsc.model_validate(payload)
-    base = round_input_bundle(epochs=1)
-    candidate = round_global_bundle()
-    candidate.manifest["fl_metadata"]["round_ind"] = 2
-    workspace = Mock()
-    workspace.download.side_effect = (Mock(name="round-input"), Mock(name="candidate"))
-    workspace.publish.side_effect = (
-        Mock(url="http://client.example/local.tar.gz"),
-        Mock(url="http://client.example/validation.tar.gz"),
-    )
-    nwdaf_context = Mock()
-    nwdaf_context.get.return_value.nf_instance_id = "participant-a"
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        nwdaf_context,
-        Mock(),
-        workspace,
-        training=unreachable_training(),
-    )
-    service._loader = Mock()
-    service._loader.load.side_effect = (base, base, base, candidate)
-    dataset = round_training_dataset(10)
-    service._dataset_builder = Mock(return_value=dataset)
-    service._dataset_builder.build.return_value = dataset
-    result_model = torch.nn.Linear(2, 1)
-    service._trainer = Mock()
-    service._trainer.train.return_value = Mock(model=result_model, training_sample_count=10)
-    service._enqueue_delivery = Mock()
-    predict = Mock(side_effect=(np.asarray([[1.0, 3.0]]), np.asarray([[2.0, 3.0]])))
-    monkeypatch.setattr(LocalTrainer, "_predict", predict)
-    snapshot = Mock()
-    snapshot.time_window.start_time = datetime(2026, 7, 1, tzinfo=UTC)
-    snapshot.time_window.stop_time = datetime(2026, 7, 2, tzinfo=UTC)
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=round_value,
-        state=FLClientState.ROUND_RUNNING,
-        scope=TrainingScopeDescriptor.from_training_request(round_value, 0),
-        dataset_snapshot=snapshot,
-        prepared_training_sample_count=10,
-        preparation_base_artifact=Mock(name="preparation-base"),
-    )
-    service._resources[resource.subscription_id] = resource
-    assert service._capacity.acquire(blocking=False)
-    try:
-        service._run_round(resource.subscription_id, resource)
-
-        validation_payload = preparation_payload()
-        validation_payload.update(
+@pytest.mark.parametrize(
+    ("mutation", "parameters"),
+    [
+        ({"mLModelInfos": None}, ["mLModelInfos"]),
+        (
             {
-                "mLPreFlag": False,
-                "mLAccChkFlg": True,
-                "skipFlInd": True,
-                "roundInd": 3,
                 "mLModelInfos": [
-                    {
-                        "event": "UE_COMMUNICATION",
-                        "mLFileAddr": {"mLModelUrl": "http://server.example/candidate.tar.gz"},
-                    }
-                ],
-            }
-        )
-        resource.representation = NwdafMLModelTrainSubsc.model_validate(validation_payload)
-        resource.state = FLClientState.VALIDATION_RUNNING
-        resource.work_slot_owned = True
-        assert service._capacity.acquire(blocking=False)
-        service._run_validation(resource.subscription_id, resource)
-
-        assert [item.args[0] for item in service._dataset_builder.build.call_args_list] == [
-            snapshot,
-            snapshot,
-        ]
-        assert resource.dataset_snapshot is snapshot
-        assert service._trainer.train.call_count == 1
-        assert predict.call_count == 2
-    finally:
-        service.close()
-
-
-def test_round_termination_preserves_round_identity():
-    resource = Mock()
-    resource.representation.notification_correlation_id = "round-client-a"
-    resource.representation.ml_correlation_id = "fl-process-001"
-    resource.representation.round_indicator = 3
-
-    notification = _termination(resource)
-
-    assert notification.round_indicator == 3
-    assert notification.termination_request == "NOT_AVAILABLE_ML_TRAIN"
-
-
-def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
-    datasets = Mock()
-    datasets.submit_external.return_value = "dataset-job-1"
-    requests = []
-    statuses = iter([503, 204])
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(next(statuses), request=request)
-
-    training = ModelTrainingClient(go_api(handler), 30)
-    procedure_id = str(uuid4())
-    recorder = ExperimentRecorder(ExperimentRecordingSettings(directory=tmp_path / "records"))
-    recorder.open("10000000-0000-4000-8000-000000000001")
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(
-            max_attempts=1, initial_backoff_seconds=0.001, max_backoff_seconds=0.001
-        ),
-        context_client(),
-        datasets,
-        Mock(),
-        training=training,
-        experiment_recorder=recorder,
-    )
-    service._loader = Mock()
-    service._loader.load.return_value.manifest = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-    }
-    try:
-        subscription = preparation_payload()
-        subscription["mlCorreId"] = procedure_id
-        resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(subscription))
-        notification = NwdafMLModelTrainNotif.model_validate(
-            {
-                "notifCorreId": "prep-client-a",
-                "mlCorreId": procedure_id,
-                "mLModelInfos": [
-                    {
-                        "event": "UE_COMMUNICATION",
-                        "mLFileAddr": {"mLModelUrl": "http://server.example/base.tar.gz"},
-                    }
-                ],
-            }
-        )
-        live = service._resources[resource.subscription_id]
-        service._enqueue_delivery(live, notification, FLClientState.PREPARED)
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            if service.get(resource.subscription_id).state is FLClientState.PREPARED:
-                break
-            time.sleep(0.01)
-        else:
-            raise AssertionError("callback outbox did not retry through acknowledgement")
-        first, second = requests
-        assert json.loads(first.content) == json.loads(second.content)
-        # Contract section 9.2: Notify leaves through the containing Go.
-        assert str(first.url) == (
-            "http://go-internal.example/internal/notifications/nnwdaf-mlmodeltraining"
-        )
-        assert first.headers["X-NWDAF-Target-Uri"] == "http://go.internal/training/callback"
-    finally:
-        service.close()
-        recorder.close()
-    observations = tmp_path / "records" / procedure_id / "observations.jsonl"
-    records = [json.loads(line) for line in observations.read_text().splitlines()]
-    notifications = [
-        record
-        for record in records
-        if record["recordType"] == "MODEL_TRAINING_OPERATION"
-        and record["operation"] == "NOTIFY"
-        and record["direction"] == "SENT"
-    ]
-    assert len(notifications) == 1
-    assert notifications[0]["outcome"] == "SUCCESS"
-    assert notifications[0]["subscriptionId"] == resource.subscription_id
-    assert notifications[0]["message"]["notifCorreId"] == "prep-client-a"
-
-
-def test_callback_outbox_gives_up_when_the_next_resend_would_pass_max_response_time(tmp_path):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(502, request=request, headers={"X-NWDAF-Response-Source": "GO"})
-
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        FLClientSettings(
-            workload={"profile": "image_classification"},
-            training_data={
-                "collection_trigger": "local",
-                "dataset": "mnist",
-                "shard_path": str(tmp_path / "leaf.npz"),
+                    {"event": IMAGE_EVENT, "mLModelAdrf": {"adrfId": NODE_ID, "storTransId": "s"}}
+                ]
             },
-            model_interoperability_ids=("pymtlf-image-classification-mnist",),
-            callback_deadline_margin_seconds=1,
+            ["mLModelInfos"],
         ),
-        # The first resend would wait 60 s, past the 2 s maxResTime, so the outcome does not
-        # depend on how long the test takes.
-        NotificationSettings(initial_backoff_seconds=60, max_backoff_seconds=60),
-        context_client(nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-        Mock(),
-        Mock(),
-        training=ModelTrainingClient(go_api(handler), 30),
-        round_model_distribution=Mock(),
+        (
+            {"mLModelInfos": [file_model("UE_COMMUNICATION", "http://server.example/b")]},
+            ["mLModelInfos"],
+        ),
+        ({"mLTrainRepInfo": {"maxResTime": 5}}, ["mLTrainRepInfo.maxResTime"]),
+        ({"mLPreFlag": False}, ["mLPreFlag"]),
+    ],
+    ids=("no-base-model", "base-model-in-adrf", "base-model-event", "max-res-time", "no-mlpreflag"),
+)
+@pytest.mark.parametrize("hierarchical", [False, True])
+def test_preparation_requirements_are_the_same_for_flat_and_hierarchical(
+    tmp_path, world, mutation, parameters, hierarchical
+):
+    go, artifacts, _server = world
+    payload = (
+        leaf_preparation()
+        if hierarchical
+        else preparation("http://server.example/b", IMAGE_EVENT, MNIST_INTEROPERABILITY)
     )
+    payload.update({key: value for key, value in mutation.items() if value is not None})
+    for key in [key for key, value in mutation.items() if value is None]:
+        payload.pop(key)
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
     try:
-        subscription = protocol_leaf_preparation_payload()
-        subscription["mLTrainRepInfo"] = {"maxResTime": 2}
-        resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(subscription))
-        deadline = time.monotonic() + 2
-        while service.get(resource.subscription_id).state is not FLClientState.FAILED:
-            assert time.monotonic() < deadline, "callback outbox did not give up"
-            time.sleep(0.01)
-        assert (
-            service.get(resource.subscription_id).last_error
-            == "callback delivery gave up: callback returned 502"
-        )
+        with pytest.raises(RequirementsError) as captured:
+            engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
+        # The rejection left no reservation behind: the next Create is admitted.
+        engine.create("sub-b", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
     finally:
-        service.close()
+        engine.close()
+    assert [item.parameter for item in captured.value.violations] == parameters
 
 
-def test_duplicate_round_patch_is_idempotent_and_conflict_is_rejected(tmp_path):
-    value = NwdafMLModelTrainSubsc.model_validate(
-        {
-            **preparation_payload(),
-            "mLPreFlag": False,
-            "roundInd": 2,
-            "mLModelInfos": [
-                {
-                    "event": "UE_COMMUNICATION",
-                    "mLFileAddr": {"mLModelUrl": "http://server.example/global.tar.gz"},
-                }
-            ],
-        }
-    )
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        training=unreachable_training(),
-    )
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.READY,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-    )
-    service._resources[resource.subscription_id] = resource
-    try:
-        service.patch(
-            resource.subscription_id,
-            NwdafMLModelTrainSubscPatch.model_validate(
-                {
-                    "mLPreFlag": False,
-                    "roundInd": 2,
-                    "mLModelInfos": [
-                        {
-                            "event": "UE_COMMUNICATION",
-                            "mLFileAddr": {"mLModelUrl": "http://server.example/global.tar.gz"},
-                        }
-                    ],
-                }
+@pytest.mark.parametrize(
+    ("payload", "parameters"),
+    [
+        (
+            preparation("http://server.example/b", "UE_COMMUNICATION", TRAFFIC_INTEROPERABILITY),
+            ["mLEventSubscs[0]"],
+        ),
+        (
+            preparation(
+                "http://server.example/b", IMAGE_EVENT, "pymtlf-image-classification-cifar10"
             ),
-        )
-
-        try:
-            service.patch(
-                resource.subscription_id,
-                NwdafMLModelTrainSubscPatch.model_validate(
-                    {
-                        "roundInd": 2,
-                        "mLModelInfos": [
-                            {
-                                "event": "UE_COMMUNICATION",
-                                "mLFileAddr": {
-                                    "mLModelUrl": "http://server.example/conflict.tar.gz"
-                                },
-                            }
-                        ],
-                    }
-                ),
-            )
-        except RuntimeError as error:
-            assert "conflicting" in str(error)
-        else:
-            raise AssertionError("conflicting duplicate round was accepted")
-    finally:
-        service.close()
-
-
-def test_flat_client_uses_server_epochs_without_changing_local_objective(tmp_path):
-    payload = preparation_payload()
-    payload.update(
-        {
-            "mLPreFlag": False,
-            "roundInd": 2,
-            "mLModelInfos": [
-                {
-                    "event": "UE_COMMUNICATION",
-                    "mLFileAddr": {"mLModelUrl": "http://server.example/round-input.tar.gz"},
-                }
-            ],
-        }
-    )
-    value = NwdafMLModelTrainSubsc.model_validate(payload)
-    base = round_input_bundle(epochs=6)
-    workspace = Mock()
-    workspace.download.return_value = Mock()
-    workspace.publish.return_value = Mock(url="http://client.example/local.tar.gz")
-    context = Mock()
-    context.get.return_value.nf_instance_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context,
-        Mock(),
-        workspace,
-        training=unreachable_training(),
-    )
-    service._loader = Mock()
-    service._loader.load.return_value = base
-    dataset = round_training_dataset()
-    service._dataset_builder = Mock()
-    service._dataset_builder.build.return_value = dataset
-    result_model = torch.nn.Linear(2, 1)
-    service._trainer = Mock()
-    service._trainer.train.return_value = Mock(
-        model=result_model,
-        training_sample_count=10,
-    )
-    service._enqueue_delivery = Mock()
-    resource = FLClientResource(
-        subscription_id="resource-1",
-        representation=value,
-        state=FLClientState.ROUND_RUNNING,
-        scope=TrainingScopeDescriptor.from_training_request(value, 0),
-        dataset_snapshot=Mock(),
-        prepared_training_sample_count=10,
-        preparation_base_artifact=Mock(),
-    )
-    service._resources[resource.subscription_id] = resource
-    assert service._capacity.acquire(blocking=False)
+            ["mLEventSubscs[0].modelInterInfo", "mLEventSubscs[0].modelInterInfo"],
+        ),
+    ],
+    ids=("traffic-event", "other-dataset"),
+)
+def test_flat_create_the_local_workload_cannot_serve_is_forbidden(
+    tmp_path, world, payload, parameters
+):
+    go, artifacts, _server = world
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
     try:
-        service._run_round(resource.subscription_id, resource)
-
-        service._trainer.train.assert_called_once_with(
-            base,
-            dataset,
-            epochs=6,
-            proximal_mu=None,
-        )
-        assert service.get(resource.subscription_id).state is FLClientState.RESULT_PENDING
+        with pytest.raises(RequirementsError) as captured:
+            engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
     finally:
-        service.close()
+        engine.close()
+    assert [item.parameter for item in captured.value.violations] == parameters
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"suppFeats": ""},
+        {"mLEventSubscs": [{"mLEvent": IMAGE_EVENT, "mLEventFilter": {}, "modelInterInfo": "x"}]},
+    ],
+    ids=("feature-not-offered", "unsupported-image-contract"),
+)
+def test_topology_without_negotiated_feature_creates_a_resource_without_work(
+    tmp_path, world, values
+):
+    go, artifacts, _server = world
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    try:
+        created = engine.create(
+            "sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation(**values))
+        )
+        # D21: the parent fails a participant that did not negotiate feature 3.
+        assert int(created.representation.supported_features or "0", 16) == 0
+        assert created.state is FLClientState.READY
+        with pytest.raises(RequirementsError) as captured:
+            engine.patch(
+                "sub-a",
+                NwdafMLModelTrainSubscPatch.model_validate({"retainedResultReq": False}),
+            )
+        engine.delete("sub-a")
+    finally:
+        engine.close()
+    assert [item.parameter for item in captured.value.violations] == ["suppFeats"]
+    assert go.notifications == []
+
+
+def test_hierarchical_create_rejects_unsupported_instructions(tmp_path, world):
+    go, artifacts, _server = world
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    retained = leaf_preparation(retainedResultReq=True)
+    retained["flTopology"] = {**LEAF_TOPOLOGY, "retainedResultReq": True}
+    branch = leaf_preparation()
+    branch["flTopology"] = {
+        "nfInstanceId": NODE_ID,
+        "reportAfter": {"count": 2, "unit": "round"},
+        "children": [{"nfInstanceId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "priority": 1}],
+    }
+    other_receiver = leaf_preparation()
+    other_receiver["flTopology"] = {**LEAF_TOPOLOGY, "nfInstanceId": OTHER_PROCESS}
+    try:
+        with pytest.raises(RequirementsError) as retained_error:
+            engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(retained))
+        with pytest.raises(RequirementsError) as branch_error:
+            engine.create("sub-b", NwdafMLModelTrainSubsc.model_validate(branch))
+        with pytest.raises(InvalidMessageError) as receiver_error:
+            engine.create("sub-c", NwdafMLModelTrainSubsc.model_validate(other_receiver))
+    finally:
+        engine.close()
+    assert [item.parameter for item in retained_error.value.violations] == [
+        "retainedResultReq",
+        "flTopology",
+    ]
+    assert [item.parameter for item in branch_error.value.violations] == ["flTopology.reportAfter"]
+    assert [item.parameter for item in receiver_error.value.violations] == [
+        "flTopology.nfInstanceId"
+    ]
+
+
+PARENT_B = "http://parent-b.example/callbacks/training/prep-b"
+CHILD = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+
+def rebound(**values) -> NwdafMLModelTrainSubsc:
+    """The same procedure's Create from another parent (A-S9)."""
+    payload = leaf_preparation(**{"notifUri": PARENT_B, "notifCorreId": "prep-b", **values})
+    return NwdafMLModelTrainSubsc.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("old_parent_answer", "old_kept"),
+    [(204, True), (502, False), (0, True)],
+    ids=("delivered", "explicit-failure", "go-unreachable"),
+)
+def test_leaf_rebind_replaces_the_old_resource_when_the_new_create_is_accepted(
+    tmp_path, world, caplog, old_parent_answer, old_kept
+):
+    caplog.set_level("INFO")
+    go, artifacts, _server = world
+    termination_sent = threading.Event()
+
+    def answer(payload: dict) -> int:
+        if payload.get("termTrainReq"):
+            termination_sent.set()
+            return old_parent_answer
+        # D21: the old resource goes when the new Create is accepted, so its termination does
+        # not wait for the new preparation to be acknowledged.
+        if payload["notifCorreId"] == "prep-b":
+            assert termination_sent.wait(10)
+        return 204
+
+    go.answer = answer
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    try:
+        engine.create("old", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        wait_state(engine, "old", FLClientState.PREPARED)
+        engine.create("new", rebound())
+        wait_state(engine, "new", FLClientState.PREPARED)
+        if old_kept:
+            old = wait_state(engine, "old", FLClientState.SUPERSEDED)
+            with pytest.raises(RuntimeError):
+                engine.patch("old", round_patch(file_model(IMAGE_EVENT, "http://x.example"), 0))
+            engine.delete("old")
+        with pytest.raises(KeyError):
+            wait_state(engine, "old", FLClientState.READY, timeout=5)
+        # The procedure stays with the new parent: another procedure is still refused.
+        with pytest.raises(FLClientCapacityError):
+            engine.create("other", rebound(mlCorreId=OTHER_PROCESS, notifCorreId="prep-c"))
+    finally:
+        engine.close()
+    termination = go.wait_for(lambda item: "termTrainReq" in item)
+    assert termination["notifCorreId"] == "prep-a"
+    assert termination["mlCorreId"] == PROCESS
+    assert go.targets[go.notifications.index(termination)] == PARENT
+    assert len(go.sent("prep-a")) == 2  # preparation result, then one termination (A-S9)
+    if old_parent_answer == 502:
+        assert "Discarded superseded FL Client resource after explicit delivery" in caplog.text
+    if old_parent_answer == 0:
+        assert "unreachable" in old.last_error
+
+
+@pytest.mark.parametrize("retire", ["delete", "rebind"])
+def test_a_retired_resource_drops_its_running_round_and_returns_its_capacity(
+    tmp_path, world, retire
+):
+    go, artifacts, server = world
+    _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    settings = image_settings(tmp_path, max_concurrent_jobs=1, callback_queue_size=1)
+    engine = client_engine(tmp_path, go, artifacts, settings)
+    url = server.round_input(PROCESS, base, 0)
+    release = artifacts.hold(url)
+    try:
+        engine.create("old", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        wait_state(engine, "old", FLClientState.PREPARED)
+        engine.patch("old", round_patch(file_model(IMAGE_EVENT, url), 0))
+        while url not in artifacts.requested:
+            time.sleep(0.01)
+        if retire == "delete":
+            # Section 3.4: DELETE is accepted at any time, also while a round runs.
+            engine.delete("old")
+            replacement = rebound(mlCorreId=OTHER_PROCESS)
+        else:
+            replacement = rebound()
+        # One work slot: the new Create is admitted only if the retired one gave its slot back.
+        engine.create("new", replacement)
+        del artifacts.files[url]
+        release.set()
+        wait_state(engine, "new", FLClientState.PREPARED)
+    finally:
+        engine.close()
+    terminations = [item for item in go.sent("prep-a") if "termTrainReq" in item]
+    # The failed download of the dropped round is not reported; a rebind reports once.
+    assert len(terminations) == (1 if retire == "rebind" else 0)
+    assert not any("roundInd" in item and "mLModelInfos" in item for item in go.sent("prep-a"))
+
+
+def test_running_round_asks_for_more_time_and_accepts_a_new_deadline(tmp_path, world):
+    go, artifacts, server = world
+    _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    settings = image_settings(tmp_path, callback_deadline_margin_seconds=1)
+    engine = client_engine(tmp_path, go, artifacts, settings)
+    url = server.round_input(PROCESS, base, 0)
+    release = artifacts.hold(url)
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+        engine.patch(
+            "sub-a", round_patch(file_model(IMAGE_EVENT, url), 0, mLTrainRepInfo={"maxResTime": 2})
+        )
+        # TS 23.288 6.2C.2.2 step 4a: the Client asks before maxResTime ends.
+        delay = go.wait_for(lambda item: "delayEventNotif" in item)
+        extended = engine.patch(
+            "sub-a",
+            NwdafMLModelTrainSubscPatch.model_validate({"mLTrainRepInfo": {"maxResTime": 30}}),
+        )
+        assert extended.state is FLClientState.ROUND_RUNNING
+        release.set()
+        result = go.wait_for(lambda item: "mLModelInfos" in item and item.get("roundInd") == 0)
+    finally:
+        release.set()
+        engine.close()
+    assert delay["roundInd"] == 0
+    assert delay["delayEventNotif"] == {
+        "delayEventInd": True,
+        "delayCause": "NEED_MORE_TIME",
+        "expCompTime": 2,
+    }
+    assert "termTrainReq" not in result
+
+
+def test_result_notification_is_resent_until_the_parent_acknowledges(tmp_path, world):
+    go, artifacts, _server = world
+    answers = iter([503, 204])
+    go.answer = lambda _payload: next(answers)
+    records = recorder(tmp_path)
+    engine = client_engine(
+        tmp_path, go, artifacts, image_settings(tmp_path), experiment_recorder=records
+    )
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+    finally:
+        engine.close()
+        records.close()
+    first, second = go.notifications
+    assert first == second
+    # Contract section 9.2: Notify leaves through the containing Go toward notifUri.
+    assert go.targets == [PARENT, PARENT]
+    observations = (tmp_path / "records" / PROCESS / "observations.jsonl").read_text()
+    (sent,) = [json.loads(line) for line in observations.splitlines()]
+    assert (sent["operation"], sent["direction"], sent["outcome"]) == ("NOTIFY", "SENT", "SUCCESS")
+    assert sent["subscriptionId"] == "sub-a"
+
+
+def test_result_notification_gives_up_when_a_resend_would_pass_max_res_time(tmp_path, world):
+    go, artifacts, _server = world
+    go.answer = lambda _payload: 502
+    engine = client_engine(
+        tmp_path,
+        go,
+        artifacts,
+        image_settings(tmp_path, callback_deadline_margin_seconds=1),
+        # The first resend would wait 60 s, past the 2 s maxResTime.
+        notification=NotificationSettings(initial_backoff_seconds=60, max_backoff_seconds=60),
+    )
+    payload = leaf_preparation(mLTrainRepInfo={"maxResTime": 2})
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
+        failed = wait_state(engine, "sub-a", FLClientState.FAILED)
+    finally:
+        engine.close()
+    assert failed.last_error == "callback delivery failed: callback returned 502"
+    assert len(go.notifications) == 1
+
+
+def test_round_commands_are_idempotent_and_reject_a_conflicting_round(tmp_path, world):
+    go, artifacts, server = world
+    _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    url = server.round_input(PROCESS, base, 0)
+    release = artifacts.hold(url)
+    command = round_patch(file_model(IMAGE_EVENT, url), 0)
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+        engine.patch("sub-a", command)
+        assert engine.patch("sub-a", command).state is FLClientState.ROUND_RUNNING
+        with pytest.raises(RuntimeError, match="stale or conflicting"):
+            engine.patch("sub-a", round_patch(file_model(IMAGE_EVENT, url + "0"), 0))
+        release.set()
+        go.wait_for(lambda item: item.get("roundInd") == 0)
+        wait_state(engine, "sub-a", FLClientState.READY)
+        with pytest.raises(RuntimeError, match="stale or conflicting"):
+            engine.patch("sub-a", round_patch(file_model(IMAGE_EVENT, url + "0"), 0))
+    finally:
+        release.set()
+        engine.close()
+    assert [item.get("roundInd") for item in go.sent("prep-a")] == [None, 0]
+
+
+def test_one_procedure_at_a_time_and_unique_notification_correlation(tmp_path, world):
+    go, artifacts, _server = world
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(leaf_preparation()))
+        with pytest.raises(ValueError, match="notifCorreId"):
+            engine.create("sub-b", rebound(notifCorreId="prep-a"))
+        # D18-7: one PyMTLF takes part in one mlCorreId at a time.
+        with pytest.raises(FLClientCapacityError):
+            engine.create("sub-c", rebound(mlCorreId=OTHER_PROCESS))
+        engine.delete("sub-a")
+        engine.create("sub-c", rebound(mlCorreId=OTHER_PROCESS))
+        wait_state(engine, "sub-c", FLClientState.PREPARED)
+    finally:
+        engine.close()
+
+
+def test_final_validation_and_topology_changes_are_refused_on_a_leaf(tmp_path, world):
+    go, artifacts, _server = world
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))
+    request = NwdafMLModelTrainSubsc.model_validate(leaf_preparation())
+    try:
+        engine.create("sub-a", request)
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+        candidate = file_model(IMAGE_EVENT, "http://server.example/candidate")
+        with pytest.raises(RequirementsError) as validation:
+            engine.patch("sub-a", round_patch(candidate, 1, mLAccChkFlg=True, skipFlInd=True))
+        topology = {"flTopology": {"reportAfter": {"count": 3, "unit": "epoch"}}}
+        with pytest.raises(RequirementsError) as patched:
+            engine.patch("sub-a", NwdafMLModelTrainSubscPatch.model_validate(topology))
+        with pytest.raises(RequirementsError) as replaced:
+            engine.replace("sub-a", request)
+        assert engine.get("sub-a").state is FLClientState.PREPARED
+    finally:
+        engine.close()
+    # Only traffic data is frozen for validation (B-S9); D21: the topology is fixed at Create.
+    assert [item.parameter for item in validation.value.violations] == ["mLAccChkFlg"]
+    assert [item.parameter for item in patched.value.violations] == ["flTopology"]
+    assert [item.parameter for item in replaced.value.violations] == ["flTopology"]
+
+
+class LowerTier:
+    """Stands in for BranchWork: its lower FL procedure is outside the Client's claims."""
+
+    def __init__(self) -> None:
+        self.prepared: list[str] = []
+        self.cancelled: list[str] = []
+
+    def violations(self, value):
+        return []
+
+    def prepare(self, job):
+        self.prepared.append(job.value.ml_correlation_id)
+        return FlTopologyReport.model_validate(
+            {
+                "nfInstanceId": NODE_ID,
+                "children": [
+                    {"nfInstanceId": CHILD, "status": "ACTIVE", "statusTimestamp": "2026-11-12"}
+                ],
+            }
+        )
+
+    def check_base(self, bundle, event):
+        raise AssertionError("not reached")
+
+    def run_round(self, job, round_input):
+        raise AssertionError("not reached")
+
+    def validate(self, job, candidate):
+        raise AssertionError("not reached")
+
+    def cancel(self, ml_correlation_id):
+        self.cancelled.append(ml_correlation_id)
+
+
+@pytest.mark.parametrize(
+    ("supported_features", "children", "branch_prepared"),
+    [("4", True, True), ("", True, False), ("4", False, False)],
+    ids=("feature-and-children", "children-without-feature", "feature-without-children"),
+)
+def test_branch_work_runs_only_with_feature_3_and_children(
+    tmp_path, world, supported_features, children, branch_prepared
+):
+    go, artifacts, _server = world
+    branch = LowerTier()
+    engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path), branch=branch)
+    topology = dict(LEAF_TOPOLOGY)
+    if children:
+        topology["reportAfter"] = {"count": 1, "unit": "round"}
+        topology["children"] = [{"nfInstanceId": CHILD, "priority": 1}]
+    payload = leaf_preparation(suppFeats=supported_features, flTopology=topology)
+    try:
+        engine.create("sub-a", NwdafMLModelTrainSubsc.model_validate(payload))
+        if supported_features:
+            notification = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
+        engine.delete("sub-a")
+    finally:
+        engine.close()
+    assert branch.prepared == ([PROCESS] if branch_prepared else [])
+    assert branch.cancelled == ([PROCESS] if branch_prepared else [])
+    if branch_prepared:
+        assert notification["flTopologyReport"]["children"][0]["nfInstanceId"] == CHILD
+    elif supported_features:
+        assert "children" not in notification["flTopologyReport"]
