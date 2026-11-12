@@ -26,7 +26,6 @@ def with_engines(
     client: bool = False,
 ):
     payload = settings.model_dump(mode="python")
-    payload["runtime"] = {"mode": "federated"}
     payload["federated_learning"] = {
         "workspace_root": workspace,
         "server": FLServerSettings() if server else None,
@@ -40,30 +39,15 @@ def with_engines(
         ),
     }
     if server and not client:
-        payload["federated_learning"]["orchestration"] = {
-            "mode": "flat",
-            "participant_source": "monitor_scopes",
-        }
-        payload["federated_learning"]["training_trigger"] = {
-            "degradation": {"enabled": True},
-            "private_api": {"enabled": False},
-        }
+        payload["federated_learning"]["orchestration"] = {"mode": "flat"}
     return settings.__class__.model_validate(payload)
 
 
 def with_hierarchy(settings, workspace: Path, topology_path: Path):
     payload = with_engines(settings, workspace, server=True).model_dump(mode="python")
-    payload["federated_learning"]["orchestration"] = {
-        "mode": "hierarchical",
-        "participant_source": "static",
-    }
-    payload["federated_learning"]["topology"] = {
-        "strategy": "static",
-        "config_file": topology_path,
-    }
-    payload["federated_learning"]["training_trigger"] = {
-        "private_api": {"enabled": True},
-    }
+    payload["federated_learning"]["server"] = {}
+    payload["federated_learning"]["orchestration"] = {"mode": "hierarchical"}
+    payload["federated_learning"]["topology"] = {"config_file": topology_path}
     return settings.__class__.model_validate(payload)
 
 
@@ -118,7 +102,7 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
         tmp_path / "workspace",
         topology_path,
     )
-    payload = configured.model_dump(mode="python")
+    payload = configured.model_dump(mode="python", exclude_unset=True)
     payload["federated_learning"]["experiment_recording"] = {
         "directory": tmp_path / "experiment-records",
         "validation": {
@@ -144,7 +128,6 @@ def test_fl_server_owns_model_services(settings, tmp_path):
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
-        assert client.get("/health/ready").json()["runtimeMode"] == "federated"
         assert app.state.fl_procedures is not None
         assert app.state.fl_client is None
         assert app.state.fl_coordinator is not None
@@ -169,7 +152,6 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
-        assert client.get("/health/ready").json()["runtimeMode"] == "federated"
         assert app.state.fl_procedures is None
         assert app.state.fl_client is not None
         assert app.state.fl_coordinator is None
@@ -196,7 +178,6 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
         nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
-        assert client.get("/health/ready").json()["runtimeMode"] == "federated"
         assert app.state.fl_procedures is not None
         assert app.state.fl_client is not None
         assert app.state.fl_coordinator is None
@@ -283,7 +264,6 @@ def test_non_owner_or_disabled_federated_profile_atomically_discards_intents():
 
     _dispatch_retrain_intents(
         SimpleNamespace(
-            runtime=SimpleNamespace(mode="federated"),
             dataset_coordinator=Mock(),
             fl_coordinator=None,
             federated_degradation_enabled=False,

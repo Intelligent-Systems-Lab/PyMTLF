@@ -55,7 +55,7 @@ The FL roles are enabled by configuration:
 | `federated_learning.server` | FL Server engine, participant coordination, aggregation, publication, provision, and monitoring. |
 | `federated_learning.client` | FL Client engine, local preparation, training, validation, and upstream notifications. |
 | Both `server` and `client` | Intermediate-capable process: Client toward its parent and Server toward its direct children. |
-| `federated_learning.orchestration` | Top-level coordinator: flat, triggered by accuracy degradation over monitor scopes, or hierarchical, triggered through the private API over a static topology. |
+| `federated_learning.orchestration.mode` | Top-level coordinator (`FLCoordinator`). `flat` monitors scopes and is triggered by accuracy degradation; `hierarchical` follows the topology file and is triggered through the private API. |
 
 Hierarchy roles are not fixed configuration modes. The Root sends a recursive
 `flTopology` instruction through Model Training subscriptions. An Intermediate
@@ -75,10 +75,16 @@ Tracked profiles are examples and must be adapted for a real deployment:
 | `config/fl-server-hierarchy.yaml` | Root-side static hierarchical orchestration with a private manual trigger. |
 | `config/fl-client-image-classification.yaml` | Local-shard MNIST example; change the dataset and interoperability identifier for CIFAR-10. |
 | `config/topology/hierarchical-topology.yaml` | Example Root topology, participant policies, FedProx strategy, reporting cadence, and branch-failure action. |
+| `config/topology/single-layer-topology.yaml` | Example topology without a Branch: the Root trains its Leaves directly, with the flat-equivalent Root policy. |
 
-`federated_learning.server.max_active_processes` is currently required to be
-`1`. The FL workspace is temporary and must not overlap durable artifact,
-publication, model-state, or experiment-record directories.
+The mode decides the participant source and the trigger, so neither is a
+setting. A process fails to start when `mode` and `topology` disagree
+(`hierarchical` requires `topology.config_file`, `flat` forbids it), when the
+topology file does not load, or when a hierarchical Root or a Branch sets
+`server.client_training` or `server.final_validation`, which only flat
+orchestration reads (hierarchical epochs come from the topology's
+`report_after`). The FL workspace is temporary and must not overlap durable
+artifact, publication, model-state, or experiment-record directories.
 
 ## Hierarchical FL Contract
 

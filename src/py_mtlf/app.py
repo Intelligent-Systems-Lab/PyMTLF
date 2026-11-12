@@ -92,7 +92,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class RuntimeState:
-    mode: str
     artifact_status: str = "starting"
     accepting_requests: bool = False
 
@@ -232,7 +231,7 @@ def create_app(
     services = _services(settings, artifact_repository, nwdaf_context_client)
     fl = _federated_learning(settings, services)
     monitoring = _monitoring(settings, services, fl)
-    runtime = RuntimeState(mode=settings.runtime.mode)
+    runtime = RuntimeState()
     app = FastAPI(
         title="PyMTLF",
         version="0.1.0",
@@ -302,7 +301,7 @@ def _lifespan(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         del app
-        logger.info("MTLF backend startup begin mode=%s", settings.runtime.mode)
+        logger.info("MTLF backend startup begin")
         try:
             _open(settings, services, monitoring, serves_training=serves_training)
             runtime.artifact_status = "ready"
@@ -369,13 +368,17 @@ def _app_state(
         "fl_client": fl.client,
         "fl_procedures": fl.procedures,
         "fl_coordinator": fl.coordinator,
-        "federated_degradation_enabled": (
-            settings.federated_learning.training_trigger.degradation.enabled
-        ),
+        "federated_degradation_enabled": _triggers_by_degradation(settings),
         "experiment_recorder": services.recorder,
         "publication": services.publication,
         "state_lock": services.state_lock,
     }
+
+
+def _triggers_by_degradation(settings: Settings) -> bool:
+    """Flat orchestration is triggered by accuracy degradation, hierarchical by the private API."""
+    orchestration = settings.federated_learning.orchestration
+    return orchestration is not None and orchestration.mode == "flat"
 
 
 def _federated_learning(settings: Settings, services: _Services) -> _FederatedLearning:
@@ -407,7 +410,6 @@ def _federated_learning(settings: Settings, services: _Services) -> _FederatedLe
             nwdaf_context=services.nwdaf_context,
             workspace=services.workspace,
             procedures=procedures,
-            server_settings=server_settings,
             callback_margin_seconds=client_settings.callback_deadline_margin_seconds,
             experiment_recorder=services.recorder,
         )
@@ -532,11 +534,8 @@ def create_external_app(app: FastAPI) -> FastAPI:
     external.state = app.state
     external.include_router(artifacts.router)
     external.include_router(adrf.router)
-    settings = app.state.settings
-    if (
-        app.state.fl_coordinator is not None
-        and settings.federated_learning.training_trigger.private_api.enabled
-    ):
+    orchestration = app.state.settings.federated_learning.orchestration
+    if app.state.fl_coordinator is not None and orchestration.mode == "hierarchical":
         external.include_router(federated_learning.router)
     external.add_exception_handler(RequestValidationError, _validation_error_handler)
     return external

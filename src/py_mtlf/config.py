@@ -65,7 +65,6 @@ class PublicationSettings(FrozenSettings):
     request_timeout_seconds: float = Field(default=300, gt=0, le=3600)
     retry_interval_seconds: float = Field(default=2, gt=0, le=600)
     retry_max_interval_seconds: float = Field(default=30, gt=0, le=3600)
-    probe_attempts: int = Field(default=3, gt=0, le=20)
 
     @field_validator("directory", mode="before")
     @classmethod
@@ -79,23 +78,6 @@ class PublicationSettings(FrozenSettings):
         if self.retry_interval_seconds > self.retry_max_interval_seconds:
             raise ValueError("publication initial retry must not exceed maximum")
         return self
-
-
-class CutoverSettings(FrozenSettings):
-    timeout_seconds: int = Field(default=600, gt=0, le=86400)
-    retry_interval_seconds: float = Field(default=5, gt=0, le=600)
-
-
-class RuntimeSettings(FrozenSettings):
-    mode: str = "federated"
-
-    @field_validator("mode")
-    @classmethod
-    def validate_mode(cls, value: str) -> str:
-        value = value.strip().lower()
-        if value != "federated":
-            raise ValueError("runtime.mode must be 'federated'")
-        return value
 
 
 class ContainingNwdafSettings(FrozenSettings):
@@ -285,13 +267,11 @@ class DelayPolicySettings(FrozenSettings):
     max_extension_seconds: int = Field(default=300, ge=0, le=86400)
 
 
-class CleanupSettings(FrozenSettings):
-    max_attempts: int = Field(default=3, gt=0, le=20)
-    retry_backoff_seconds: float = Field(default=0.2, ge=0, le=60)
-
-
 class ClientTrainingSettings(FrozenSettings):
     epochs: int = Field(default=18, gt=0, strict=True)
+
+
+FLAT_ONLY_SERVER_KEYS = frozenset({"client_training", "final_validation"})
 
 
 class FLServerSettings(FrozenSettings):
@@ -299,15 +279,12 @@ class FLServerSettings(FrozenSettings):
     preparation_data_window_seconds: int = Field(default=3600, gt=0, le=604800)
     round_timeout_seconds: int = Field(default=300, gt=0, le=86400)
     round_count: int = Field(default=2, ge=1, le=100)
-    max_active_processes: int = Field(default=1, gt=0, le=32)
     client_training: ClientTrainingSettings = ClientTrainingSettings()
     delay_policy: DelayPolicySettings = DelayPolicySettings()
-    cleanup: CleanupSettings = CleanupSettings()
     final_validation: ValidationSettings = ValidationSettings()
 
 
 class TopologySettings(FrozenSettings):
-    strategy: Literal["static"]
     config_file: Path
 
     @field_validator("config_file", mode="before")
@@ -324,34 +301,13 @@ class TopologySettings(FrozenSettings):
 
 
 class OrchestrationSettings(FrozenSettings):
+    """What this NWDAF does at the top: flat monitors scopes, hierarchical follows the topology."""
+
     mode: Literal["flat", "hierarchical"]
-    participant_source: Literal["monitor_scopes", "static"]
-
-    @model_validator(mode="after")
-    def validate_mode_and_participant_source(self) -> "OrchestrationSettings":
-        if self.mode == "hierarchical" and self.participant_source != "static":
-            raise ValueError("hierarchical orchestration requires static participants")
-        if self.mode == "flat" and self.participant_source != "monitor_scopes":
-            raise ValueError("flat orchestration requires monitor_scopes participants")
-        return self
-
-
-class DegradationTrainingTriggerSettings(FrozenSettings):
-    enabled: bool = False
-
-
-class PrivateTrainingTriggerSettings(FrozenSettings):
-    enabled: bool = False
-
-
-class TrainingTriggerSettings(FrozenSettings):
-    degradation: DegradationTrainingTriggerSettings = DegradationTrainingTriggerSettings()
-    private_api: PrivateTrainingTriggerSettings = PrivateTrainingTriggerSettings()
 
 
 class FLLifecycleSettings(FrozenSettings):
     terminal_status_ttl_seconds: int = Field(default=3600, gt=0)
-    tombstone_ttl_seconds: int = Field(default=3600, gt=0)
 
 
 class ExperimentValidationSettings(FrozenSettings):
@@ -404,7 +360,6 @@ class FederatedLearningSettings(FrozenSettings):
     client: FLClientSettings | None = None
     orchestration: OrchestrationSettings | None = None
     topology: TopologySettings | None = None
-    training_trigger: TrainingTriggerSettings = TrainingTriggerSettings()
     lifecycle: FLLifecycleSettings = FLLifecycleSettings()
     experiment_recording: ExperimentRecordingSettings | None = None
 
@@ -417,43 +372,32 @@ class FederatedLearningSettings(FrozenSettings):
 
     @model_validator(mode="after")
     def validate_orchestration_configuration(self) -> "FederatedLearningSettings":
-        orchestration = self.orchestration
-        degradation_enabled = self.training_trigger.degradation.enabled
-        private_api_enabled = self.training_trigger.private_api.enabled
+        orchestration, server = self.orchestration, self.server
         if orchestration is None:
-            if self.server is not None and self.client is None:
-                raise ValueError(
-                    "server-only federated profile requires autonomous orchestration"
-                )
+            if server is not None and self.client is None:
+                raise ValueError("server-only federated profile requires orchestration")
             if self.topology is not None:
-                raise ValueError(
-                    "topology requires federated_learning.orchestration"
-                )
-            if degradation_enabled or private_api_enabled:
-                raise ValueError(
-                    "training triggers require federated_learning.orchestration"
-                )
+                raise ValueError("topology requires federated_learning.orchestration")
+            if server is not None:
+                _reject_flat_only_keys(server, "a Branch")
             return self
-        if self.server is None:
-            raise ValueError("federated_learning.orchestration requires server engine")
-        if not degradation_enabled and not private_api_enabled:
-            raise ValueError("autonomous orchestration requires at least one training trigger")
+        if server is None:
+            raise ValueError("federated_learning.orchestration requires server")
         if orchestration.mode == "flat":
             if self.topology is not None:
-                raise ValueError("flat monitor_scopes must not configure topology")
-            if not degradation_enabled or private_api_enabled:
-                raise ValueError(
-                    "flat monitor_scopes requires degradation and forbids private API"
-                )
+                raise ValueError("flat orchestration must not configure topology")
         else:
             if self.topology is None:
                 raise ValueError("hierarchical orchestration requires topology")
-            if degradation_enabled or not private_api_enabled:
-                raise ValueError(
-                    "hierarchical orchestration requires private API and forbids degradation"
-                )
+            _reject_flat_only_keys(server, "hierarchical orchestration")
         return self
 
+
+def _reject_flat_only_keys(server: FLServerSettings, role: str) -> None:
+    present = sorted(FLAT_ONLY_SERVER_KEYS & server.model_fields_set)
+    if present:
+        names = ", ".join(f"federated_learning.server.{name}" for name in present)
+        raise ValueError(f"{names} is read only by flat orchestration, not by {role}")
 
 
 class SeedModelSettings(FrozenSettings):
@@ -507,7 +451,6 @@ class ModelProvisionSettings(FrozenSettings):
 
 class NotificationSettings(FrozenSettings):
     request_timeout_seconds: float = Field(default=40, gt=0, le=300)
-    max_attempts: int = Field(default=3, ge=1, le=10)
     initial_backoff_seconds: float = Field(default=0.2, ge=0, le=60)
     max_backoff_seconds: float = Field(default=2.0, ge=0, le=300)
 
@@ -557,38 +500,19 @@ class AccuracyPolicySettings(FrozenSettings):
 
 
 class AdrfSettings(FrozenSettings):
-    mode: str = "nrf"
-    configured_endpoint: str = ""
-    configured_nf_instance_id: str = ""
     discovery_timeout_seconds: float = Field(default=40, gt=0, le=300)
     request_timeout_seconds: float = Field(default=120, gt=0, le=600)
     retry_initial_backoff_seconds: float = Field(default=2, ge=0, le=60)
     retry_max_backoff_seconds: float = Field(default=30, gt=0, le=600)
 
     @model_validator(mode="after")
-    def validate_mode(self) -> "AdrfSettings":
-        mode = self.mode.strip().lower()
-        object.__setattr__(self, "mode", mode)
-        if mode not in {"nrf", "configured"}:
-            raise ValueError("adrf.mode must be 'nrf' or 'configured'")
-        if mode == "configured":
-            object.__setattr__(
-                self,
-                "configured_endpoint",
-                _validate_http_base_url(
-                    self.configured_endpoint,
-                    "adrf.configured_endpoint",
-                ),
-            )
-            if not self.configured_nf_instance_id.strip():
-                raise ValueError("adrf.configured_nf_instance_id is required in configured mode")
+    def validate_backoff(self) -> "AdrfSettings":
         if self.retry_initial_backoff_seconds > self.retry_max_backoff_seconds:
             raise ValueError("ADRF initial retry backoff must not exceed maximum")
         return self
 
 
 class DatasetSettings(FrozenSettings):
-    retrieval_window_seconds: int = Field(default=1800, gt=0)
     watchdog_timeout_seconds: int = Field(default=120, gt=0)
     fetch_timeout_seconds: float = Field(default=120, gt=0, le=600)
     max_redirects: int = Field(default=3, ge=0, le=10)
@@ -614,12 +538,10 @@ class LogSettings(FrozenSettings):
 class Settings(FrozenSettings):
     server: ServerSettings = ServerSettings()
     external_server: ExternalServerSettings = ExternalServerSettings()
-    runtime: RuntimeSettings = RuntimeSettings()
     containing_nwdaf: ContainingNwdafSettings = ContainingNwdafSettings()
     storage: StorageSettings = StorageSettings()
     model_state: ModelStateSettings = ModelStateSettings()
     publication: PublicationSettings = PublicationSettings()
-    cutover: CutoverSettings = CutoverSettings()
     artifact: ArtifactSettings = ArtifactSettings()
     federated_learning: FederatedLearningSettings = FederatedLearningSettings()
     model_provision: ModelProvisionSettings = ModelProvisionSettings()
@@ -639,8 +561,6 @@ class Settings(FrozenSettings):
                 "federated mode requires federated_learning.server or "
                 "federated_learning.client"
             )
-        if server is not None and server.max_active_processes != 1:
-            raise ValueError("federated_learning.server.max_active_processes must be 1")
         workspace_root = self.federated_learning.workspace_root.resolve()
         repository_root = Path(__file__).resolve().parents[2]
         if (
@@ -669,52 +589,34 @@ class Settings(FrozenSettings):
         return self
 
 
+_RELATIVE_PATH_KEYS = (
+    ("federated_learning", "experiment_recording", "directory"),
+    ("federated_learning", "experiment_recording", "validation", "path"),
+    ("federated_learning", "topology", "config_file"),
+    ("federated_learning", "client", "training_data", "shard_path"),
+)
+
+
 def load_settings(path: str | Path) -> Settings:
     config_path = Path(path).resolve()
     with config_path.open(encoding="utf-8") as stream:
         raw = yaml.safe_load(stream) or {}
     if isinstance(raw, dict):
-        federated_learning = raw.get("federated_learning")
-        if isinstance(federated_learning, dict):
-            experiment_recording = federated_learning.get("experiment_recording")
-            if isinstance(experiment_recording, dict):
-                directory = experiment_recording.get("directory")
-                if isinstance(directory, str) and directory.strip():
-                    candidate = Path(directory)
-                    if not candidate.is_absolute():
-                        experiment_recording["directory"] = str(
-                            (config_path.parent / candidate).resolve()
-                        )
-                validation = experiment_recording.get("validation")
-                if isinstance(validation, dict):
-                    validation_path = validation.get("path")
-                    if isinstance(validation_path, str) and validation_path.strip():
-                        candidate = Path(validation_path)
-                        if not candidate.is_absolute():
-                            validation["path"] = str(
-                                (config_path.parent / candidate).resolve()
-                            )
-            topology = federated_learning.get("topology")
-            if isinstance(topology, dict):
-                topology_path = topology.get("config_file")
-                if isinstance(topology_path, str) and topology_path.strip():
-                    candidate = Path(topology_path)
-                    if not candidate.is_absolute():
-                        topology["config_file"] = str(
-                            (config_path.parent / candidate).resolve()
-                        )
-            client = federated_learning.get("client")
-            if isinstance(client, dict):
-                training_data = client.get("training_data")
-                if isinstance(training_data, dict):
-                    shard_path = training_data.get("shard_path")
-                    if isinstance(shard_path, str) and shard_path.strip():
-                        candidate = Path(shard_path)
-                        if not candidate.is_absolute():
-                            training_data["shard_path"] = str(
-                                (config_path.parent / candidate).resolve()
-                            )
+        for keys in _RELATIVE_PATH_KEYS:
+            _resolve_from_config(raw, keys, config_path.parent)
     return Settings.model_validate(raw)
+
+
+def _resolve_from_config(raw: dict[str, Any], keys: tuple[str, ...], base: Path) -> None:
+    """Make a relative path value absolute against the directory of the main config."""
+    section: Any = raw
+    for key in keys[:-1]:
+        section = section.get(key) if isinstance(section, dict) else None
+    if not isinstance(section, dict):
+        return
+    value = section.get(keys[-1])
+    if isinstance(value, str) and value.strip() and not Path(value).is_absolute():
+        section[keys[-1]] = str((base / value).resolve())
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:

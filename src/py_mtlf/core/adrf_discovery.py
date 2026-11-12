@@ -50,18 +50,6 @@ class AdrfResolver:
         capability_indicator: str,
         required_nf_instance_id: str = "",
     ) -> SelectedTarget | None:
-        if self._settings.mode == "configured":
-            if (
-                required_nf_instance_id
-                and required_nf_instance_id != self._settings.configured_nf_instance_id
-            ):
-                return None
-            return SelectedTarget(
-                nfInstanceId=self._settings.configured_nf_instance_id,
-                nfServiceInstanceId=f"configured-{service_name}",
-                serviceName=service_name,
-                apiRoot=self._settings.configured_endpoint,
-            )
         now = time.monotonic()
         cache_key = f"{service_name}|{required_nf_instance_id}"
         with self._lock:

@@ -12,9 +12,6 @@ external_server:
   # Address other NFs use to reach this listener.
   base_url: "http://127.0.0.1:9193"
 
-runtime:
-  mode: "federated"
-
 storage:
   artifact_root: "data/artifacts"
 

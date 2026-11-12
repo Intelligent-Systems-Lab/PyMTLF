@@ -41,7 +41,7 @@ FastAPI exposes the exact running schema through `/openapi.json`, `/docs`, and
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |
-| Operator | `GET /health/ready` (internal) | `200` or `503` | Report process identity, runtime mode, and artifact readiness. |
+| Operator | `GET /health/ready` (internal) | `200` or `503` | Report process identity and artifact readiness. |
 | Model consumer | `GET /internal/v1/artifacts/{artifact_key}` (external) | `200` | Download an immutable completed-model bundle. |
 | FL peer | `GET /internal/v1/fl-artifacts/{process_id}/{participant_id}/{round_indicator}/{role}/{digest}` (external) | `200` | Download a temporary round artifact by its exact identity and digest. |
 
@@ -83,8 +83,8 @@ notification asynchronously through Go with
 | Producer NWDAF through Go | `POST /callbacks/monitor/{notifCorrId}` | `204` | Deliver an accuracy-monitoring notification. |
 
 Monitor notifications are correlated by `notifCorrId`. A degradation decision
-may trigger the configured top-level coordinator only when the federated
-degradation trigger is enabled.
+may trigger the configured top-level coordinator only when it runs in
+`flat` mode.
 
 ### Model Training
 
@@ -134,8 +134,8 @@ carries it.
 ### Federated training trigger
 
 These routes exist only when a hierarchical top-level coordinator is
-configured and `training_trigger.private_api.enabled` is true. Flat
-orchestration is triggered only by accuracy degradation.
+configured with `orchestration.mode: hierarchical`. Flat orchestration is
+triggered only by accuracy degradation.
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |

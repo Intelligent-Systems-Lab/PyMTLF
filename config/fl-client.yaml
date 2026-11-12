@@ -14,10 +14,6 @@ external_server:
   # Address other NFs use to reach this listener.
   base_url: "http://127.0.0.1:9193"
 
-runtime:
-  # Federated engine presence is selected by the server/client sections below.
-  mode: "federated"
-
 containing_nwdaf:
   internal_api_root: "http://127.0.0.1:8091"
   request_timeout_seconds: 40
@@ -32,10 +28,6 @@ publication:
   request_timeout_seconds: 300
   retry_interval_seconds: 2
   retry_max_interval_seconds: 30
-  probe_attempts: 3
-cutover:
-  timeout_seconds: 600
-  retry_interval_seconds: 5
 
 artifact:
   max_compressed_bytes: 268435456
@@ -49,7 +41,6 @@ federated_learning:
   workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
-    tombstone_ttl_seconds: 3600
   # Timeout for outbound callback and supporting HTTP requests.
   request_timeout_seconds: 300
   artifact_download:
@@ -90,23 +81,17 @@ federated_learning:
 notification:
   # Delivery policy for preparation, delay, round, and validation callbacks.
   request_timeout_seconds: 40
-  max_attempts: 3
   initial_backoff_seconds: 0.2
   max_backoff_seconds: 2
 
 adrf:
-  # Allowed values: "nrf" or "configured".
-  # "nrf" asks Go to discover ADRF; "configured" uses the fixed target below.
-  mode: "nrf"
-  configured_endpoint: ""
-  configured_nf_instance_id: ""
+  # ADRF is always discovered through Go.
   discovery_timeout_seconds: 40
   request_timeout_seconds: 120
   retry_initial_backoff_seconds: 2
   retry_max_backoff_seconds: 30
 
 dataset:
-  # Historical interval requested for training preparation.
   # No-callback timeout for an ADRF retrieval subscription.
   watchdog_timeout_seconds: 120
   # Timeout for one fetch instruction.

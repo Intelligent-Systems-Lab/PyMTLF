@@ -164,10 +164,7 @@ class Rig:
             return make_planner(request)
 
         self.coordinator = FLCoordinator(
-            orchestration=OrchestrationSettings(
-                mode=mode,
-                participant_source="static" if mode == "hierarchical" else "monitor_scopes",
-            ),
+            orchestration=OrchestrationSettings(mode=mode),
             server_settings=self.world.settings,
             parts=CoordinatorParts(
                 nwdaf_context=context,

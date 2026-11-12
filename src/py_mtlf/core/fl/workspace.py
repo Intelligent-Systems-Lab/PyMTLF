@@ -288,7 +288,7 @@ class FLWorkspace:
         with self._lock:
             self._prune_released_plans_locked()
             self._released_plan_ids[normalized] = (
-                time.monotonic() + self._settings.lifecycle.tombstone_ttl_seconds
+                time.monotonic() + self._settings.workspace_ttl_seconds
             )
             directories = self._owned_directories.pop(normalized, set())
             directories.add(plan_directory)

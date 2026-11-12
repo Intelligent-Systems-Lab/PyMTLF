@@ -445,7 +445,6 @@ def branch_engine(
         nwdaf_context=context,
         workspace=workspace,
         procedures=server,
-        server_settings=server_settings,
         callback_margin_seconds=settings.callback_deadline_margin_seconds,
     )
     engine = client_engine(

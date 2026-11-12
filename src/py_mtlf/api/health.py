@@ -21,7 +21,6 @@ def readiness(request: Request) -> JSONResponse:
     payload = {
         "status": "ready" if ready else "not_ready",
         "artifacts": artifact_status,
-        "runtimeMode": state.mode,
     }
     return JSONResponse(
         payload,

@@ -339,7 +339,9 @@ class FLCoordinator:
             model_family_id=record.request.model_family_id,
             state=record.state,
             mode=self._orchestration.mode,
-            participant_source=self._orchestration.participant_source,
+            participant_source=(
+                "static" if self._orchestration.mode == "hierarchical" else "monitor_scopes"
+            ),
             trigger_source=record.request.trigger_source,
             current_round=record.current_round,
             completed_rounds=record.completed_rounds,

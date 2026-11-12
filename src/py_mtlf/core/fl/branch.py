@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
-from py_mtlf.config import FLServerSettings
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl.artifacts import (
     FLArtifactContractError,
@@ -67,7 +66,6 @@ class BranchWork:
         nwdaf_context: NwdafContextClient,
         workspace: FLWorkspace,
         procedures: FLProcedureTable,
-        server_settings: FLServerSettings,
         callback_margin_seconds: int,
         experiment_recorder: ExperimentRecorder | None = None,
     ) -> None:
@@ -75,7 +73,6 @@ class BranchWork:
         self._nwdaf_context = nwdaf_context
         self._workspace = workspace
         self._procedures = procedures
-        self._server_settings = server_settings
         self._callback_margin_seconds = callback_margin_seconds
         self._experiment_recorder = experiment_recorder
         self._loader = TrustedBundleLoader()
@@ -239,12 +236,8 @@ class BranchWork:
         updates = {}
         if instruction.strategy is None:
             updates["strategy"] = contract.strategy.as_wire()
-        if instruction.report_after is None:
-            branch = intent.role is NodeRole.BRANCH
-            updates["report_after"] = FlReportAfter(
-                count=1 if branch else self._server_settings.client_training.epochs,
-                unit="round" if branch else "epoch",
-            )
+        if instruction.report_after is None and intent.role is NodeRole.BRANCH:
+            updates["report_after"] = FlReportAfter(count=1, unit="round")
         if updates:
             instruction = instruction.model_copy(update=updates, deep=True)
         return ParticipantTarget(

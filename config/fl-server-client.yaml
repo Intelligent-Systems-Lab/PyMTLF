@@ -12,9 +12,6 @@ external_server:
   # Address other NFs use to reach this listener.
   base_url: "http://127.0.0.1:9192"
 
-runtime:
-  mode: "federated"
-
 containing_nwdaf:
   internal_api_root: "http://127.0.0.1:8091"
   request_timeout_seconds: 40
@@ -31,7 +28,6 @@ federated_learning:
   workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
-    tombstone_ttl_seconds: 3600
   request_timeout_seconds: 300
   artifact_download:
     allowed_origins:
@@ -43,12 +39,7 @@ federated_learning:
     preparation_data_window_seconds: 3600
     round_timeout_seconds: 300
     round_count: 2
-    # Hierarchical FL V1 admits one top-level experiment per PyMTLF process.
-    max_active_processes: 1
-    # Used only when this process initiates flat or Root-side rounds. An assigned
-    # Branch preserves the Root-provided value instead of reading this setting.
-    client_training:
-      epochs: 18
+    # A Branch trains nothing itself; local epochs come from the Root's topology.
   client:
     workload:
       profile: "ue_communication_forecasting"
@@ -71,12 +62,8 @@ federated_learning:
 
 notification:
   request_timeout_seconds: 40
-  max_attempts: 3
   initial_backoff_seconds: 0.2
   max_backoff_seconds: 2
-
-adrf:
-  mode: "nrf"
 
 log:
   level: "INFO"

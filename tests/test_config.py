@@ -1,4 +1,3 @@
-import copy
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,6 @@ from py_mtlf.config import (
     FLLifecycleSettings,
     FLServerSettings,
     ModelProvisionSettings,
-    RuntimeSettings,
     SeedModelSettings,
     Settings,
     StorageSettings,
@@ -40,7 +38,6 @@ def test_defaults_use_confirmed_phase_one_values():
     assert FLServerSettings().preparation_data_window_seconds == 3600
     assert FLServerSettings().client_training.epochs == 18
     assert FLLifecycleSettings().terminal_status_ttl_seconds == 3600
-    assert FLLifecycleSettings().tombstone_ttl_seconds == 3600
     assert settings.federated_learning.experiment_recording is None
 
 
@@ -215,42 +212,9 @@ def test_removed_state_machine_config_is_rejected(payload):
         Settings.model_validate(payload)
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"mode": "other"},
-        {"mode": "configured", "configured_endpoint": ""},
-        {"mode": "configured", "configured_endpoint": "http://example.com/path"},
-        {"mode": "configured", "configured_endpoint": "http://example.com:invalid"},
-        {"retry_initial_backoff_seconds": 3, "retry_max_backoff_seconds": 2},
-    ],
-)
-def test_adrf_settings_reject_invalid_mode_endpoint_and_backoff(payload):
+def test_adrf_retry_backoff_must_not_decrease():
     with pytest.raises(ValidationError):
-        AdrfSettings.model_validate(payload)
-
-
-def test_adrf_configured_endpoint_is_normalized():
-    settings = AdrfSettings(
-        mode="configured",
-        configured_endpoint="http://adrf.example:9888/",
-        configured_nf_instance_id="00000000-0000-4000-8000-000000000010",
-    )
-
-    assert settings.configured_endpoint == "http://adrf.example:9888"
-
-
-def test_runtime_accepts_federated_mode():
-    assert RuntimeSettings(mode="FEDERATED").mode == "federated"
-
-
-@pytest.mark.parametrize(
-    "mode",
-    ["local", "coordinator", "fl_server", "fl_client", "root", "branch", "leaf"],
-)
-def test_runtime_rejects_unknown_and_role_modes(mode):
-    with pytest.raises(ValidationError, match="runtime.mode"):
-        RuntimeSettings(mode=mode)
+        AdrfSettings(retry_initial_backoff_seconds=3, retry_max_backoff_seconds=2)
 
 
 @pytest.mark.parametrize(
@@ -300,7 +264,6 @@ def test_federated_learning_settings_fail_fast(payload):
 )
 def test_runtime_engine_configuration_matrix(server, client, valid):
     payload = {
-        "runtime": {"mode": "federated"},
         "federated_learning": {"server": server, "client": client},
     }
     if valid:
@@ -372,8 +335,6 @@ def test_load_settings_resolves_local_image_shard_path(tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text(
         """
-runtime:
-  mode: federated
 federated_learning:
   client:
     workload:
@@ -394,96 +355,170 @@ federated_learning:
     )
 
 
-def test_flat_monitor_owner_requires_explicit_orchestration_and_degradation_trigger():
-    federated = FederatedLearningSettings.model_validate(
-        {
-            "server": {},
-            "orchestration": {
-                "mode": "flat",
-                "participant_source": "monitor_scopes",
-            },
-            "training_trigger": {
-                "degradation": {"enabled": True},
-                "private_api": {"enabled": False},
-            },
-        }
-    )
+TOPOLOGY = {"config_file": "/topology/hierarchy.yaml"}
+CLIENT_PAYLOAD = {"training_data": {"collection_trigger": "consumer_subscription"}}
 
-    assert federated.orchestration.mode == "flat"
-    assert federated.orchestration.participant_source == "monitor_scopes"
-    assert federated.training_trigger.degradation.enabled is True
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        pytest.param({"server": {}}, "requires orchestration", id="server-only-without-mode"),
+        pytest.param(
+            {"server": {}, "topology": TOPOLOGY},
+            "requires orchestration",
+            id="topology-without-mode",
+        ),
+        pytest.param(
+            {"server": {}, "client": CLIENT_PAYLOAD, "topology": TOPOLOGY},
+            "requires federated_learning.orchestration",
+            id="branch-with-topology",
+        ),
+        pytest.param(
+            {"client": CLIENT_PAYLOAD, "orchestration": {"mode": "flat"}},
+            "requires server",
+            id="mode-without-server",
+        ),
+        pytest.param(
+            {"server": {}, "orchestration": {"mode": "flat"}, "topology": TOPOLOGY},
+            "must not configure topology",
+            id="flat-with-topology",
+        ),
+        pytest.param(
+            {"server": {}, "orchestration": {"mode": "hierarchical"}},
+            "requires topology",
+            id="hierarchical-without-topology",
+        ),
+        pytest.param(
+            {
+                "server": {"client_training": {"epochs": 4}},
+                "orchestration": {"mode": "hierarchical"},
+                "topology": TOPOLOGY,
+            },
+            "server.client_training is read only by flat",
+            id="hierarchical-with-client-training",
+        ),
+        pytest.param(
+            {
+                "server": {"final_validation": {"enforce_performance_gate": True}},
+                "orchestration": {"mode": "hierarchical"},
+                "topology": TOPOLOGY,
+            },
+            "server.final_validation is read only by flat",
+            id="hierarchical-with-final-validation",
+        ),
+        pytest.param(
+            {"server": {"client_training": {"epochs": 4}}, "client": CLIENT_PAYLOAD},
+            "server.client_training is read only by flat",
+            id="branch-with-client-training",
+        ),
+        pytest.param(
+            {"server": {"final_validation": {}}, "client": CLIENT_PAYLOAD},
+            "server.final_validation is read only by flat",
+            id="branch-with-final-validation",
+        ),
+    ],
+)
+def test_inconsistent_orchestration_fails_to_load(payload, message):
+    with pytest.raises(ValidationError, match=message):
+        FederatedLearningSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {
-            "server": {},
-            "orchestration": {
-                "mode": "flat",
-                "participant_source": "monitor_scopes",
+        pytest.param(
+            {
+                "server": {"client_training": {"epochs": 4}, "final_validation": {}},
+                "orchestration": {"mode": "flat"},
             },
-        },
-        {
-            "server": {},
-            "training_trigger": {"degradation": {"enabled": True}},
-        },
-        {
-            "client": {"training_data": {"collection_trigger": "consumer_subscription"}},
-            "orchestration": {
-                "mode": "flat",
-                "participant_source": "monitor_scopes",
+            id="flat-reads-epochs-and-final-validation",
+        ),
+        pytest.param(
+            {
+                "server": {},
+                "orchestration": {"mode": "hierarchical"},
+                "topology": TOPOLOGY,
             },
-            "training_trigger": {"degradation": {"enabled": True}},
-        },
-        {
-            "server": {},
-            "orchestration": {"mode": "flat", "participant_source": "static"},
-            "topology": {"strategy": "static", "config_file": "/topology/flat.yaml"},
-            "training_trigger": {"private_api": {"enabled": True}},
-        },
-        {
-            "server": {},
-            "orchestration": {"mode": "hierarchical", "participant_source": "static"},
-            "topology": {"strategy": "static", "config_file": "/topology/hierarchy.yaml"},
-            "training_trigger": {"degradation": {"enabled": True}},
-        },
+            id="hierarchical-with-topology",
+        ),
+        pytest.param({"server": {}, "client": CLIENT_PAYLOAD}, id="branch"),
     ],
 )
-def test_invalid_autonomous_owner_combinations_fail_fast(payload):
-    with pytest.raises(ValidationError):
-        FederatedLearningSettings.model_validate(payload)
+def test_consistent_orchestration_loads(payload):
+    FederatedLearningSettings.model_validate(payload)
 
 
-def test_federated_server_requires_single_active_process():
-    with pytest.raises(ValidationError, match="max_active_processes"):
-        Settings(
-            runtime=RuntimeSettings(mode="federated"),
-            federated_learning=FederatedLearningSettings(
-                server=FLServerSettings(max_active_processes=2),
-                orchestration={
-                    "mode": "flat",
-                    "participant_source": "monitor_scopes",
-                },
-                training_trigger={"degradation": {"enabled": True}},
-            ),
-        )
+FLAT = {"server": {}, "orchestration": {"mode": "flat"}}
 
 
 @pytest.mark.parametrize(
-    ("profile", "mode"),
+    "payload",
     [
-        ("fl-server.yaml", "federated"),
-        ("fl-client.yaml", "federated"),
-        ("fl-server-client.yaml", "federated"),
-        ("fl-client-image-classification.yaml", "federated"),
-        ("fl-server-hierarchy.yaml", "federated"),
+        pytest.param(
+            {**FLAT, "orchestration": {"mode": "flat", "participant_source": "monitor_scopes"}},
+            id="participant_source",
+        ),
+        pytest.param({**FLAT, "training_trigger": {}}, id="training_trigger"),
+        pytest.param({**FLAT, "lifecycle": {"tombstone_ttl_seconds": 1}}, id="tombstone_ttl"),
+        pytest.param(
+            {
+                "server": {},
+                "orchestration": {"mode": "hierarchical"},
+                "topology": {"strategy": "static", **TOPOLOGY},
+            },
+            id="topology.strategy",
+        ),
+        pytest.param(
+            {"server": {"max_active_processes": 1}, "orchestration": {"mode": "flat"}},
+            id="max_active_processes",
+        ),
+        pytest.param({"server": {"cleanup": {}}, "orchestration": {"mode": "flat"}}, id="cleanup"),
     ],
 )
-def test_tracked_engine_profiles_are_valid(profile, mode):
+def test_keys_derived_from_the_mode_are_not_configurable(payload):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        FederatedLearningSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"runtime": {"mode": "federated"}}, id="runtime"),
+        pytest.param({"adrf": {"mode": "configured"}}, id="adrf.mode"),
+        pytest.param(
+            {"adrf": {"configured_endpoint": "http://adrf.example:9888"}},
+            id="adrf.configured_endpoint",
+        ),
+        pytest.param(
+            {"adrf": {"configured_nf_instance_id": "x"}}, id="adrf.configured_nf_instance_id"
+        ),
+        pytest.param(
+            {"dataset": {"retrieval_window_seconds": 60}}, id="dataset.retrieval_window_seconds"
+        ),
+        pytest.param({"notification": {"max_attempts": 3}}, id="notification.max_attempts"),
+        pytest.param({"cutover": {"timeout_seconds": 60}}, id="cutover"),
+        pytest.param({"publication": {"probe_attempts": 3}}, id="publication.probe_attempts"),
+    ],
+)
+def test_unread_settings_are_not_configurable(payload):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        Settings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "fl-server.yaml",
+        "fl-client.yaml",
+        "fl-server-client.yaml",
+        "fl-client-image-classification.yaml",
+        "fl-server-hierarchy.yaml",
+    ],
+)
+def test_tracked_engine_profiles_are_valid(profile):
     path = Path(__file__).parents[1] / "config" / profile
 
-    assert load_settings(path).runtime.mode == mode
+    assert load_settings(path)
 
 
 GO_REQUEST_TIMEOUT_SECONDS = 35
@@ -535,6 +570,17 @@ def test_tracked_hierarchy_profile_references_a_valid_topology():
     assert len(assignment.branch_groups) == 1
 
 
+def test_tracked_single_layer_topology_has_leaves_directly_under_the_root():
+    path = Path(__file__).parents[1] / "config" / "topology" / "single-layer-topology.yaml"
+    assignment = StaticTopology.load(path).build(
+        root_nf_instance_id="00000000-0000-4000-8000-000000000001"
+    )
+
+    assert all(not group.branches for group in assignment.branch_groups)
+    assert assignment.on_branch_failure is None
+    assert sum(len(group.leaves) for group in assignment.branch_groups) >= 2
+
+
 def test_removed_flat_training_and_fl_role_keys_are_rejected():
     with pytest.raises(ValidationError):
         Settings.model_validate({"training": {"epochs": 1}})
@@ -554,18 +600,11 @@ def test_load_settings_resolves_topology_from_main_config_directory(tmp_path, mo
     config_path = config_directory / "mtlf.yaml"
     config_path.write_text(
         """
-runtime:
-  mode: federated
 federated_learning:
   server: {}
   orchestration:
     mode: hierarchical
-    participant_source: static
-  training_trigger:
-    private_api:
-      enabled: true
   topology:
-    strategy: static
     config_file: ./topology/hierarchy.yaml
 """.strip(),
         encoding="utf-8",
@@ -578,63 +617,3 @@ federated_learning:
 
     assert loaded.federated_learning.topology is not None
     assert loaded.federated_learning.topology.config_file == topology_path.resolve()
-
-
-def test_hierarchy_configuration_requires_server_and_topology(tmp_path):
-    topology = {"strategy": "static", "config_file": tmp_path / "topology.yaml"}
-
-    orchestration = {"mode": "hierarchical", "participant_source": "static"}
-    trigger = {"degradation": {"enabled": True}}
-    with pytest.raises(ValidationError, match="requires server engine"):
-        FederatedLearningSettings(
-            orchestration=orchestration,
-            topology=topology,
-            training_trigger=trigger,
-        )
-    with pytest.raises(ValidationError, match="requires topology"):
-        FederatedLearningSettings(
-            server=FLServerSettings(),
-            orchestration=orchestration,
-            training_trigger=trigger,
-        )
-    with pytest.raises(ValidationError, match="strategy"):
-        FederatedLearningSettings.model_validate(
-            {
-                "server": {},
-                "orchestration": orchestration,
-                "topology": topology,
-                "training_trigger": trigger,
-                "strategy": {"algorithm": {"name": "fedprox"}},
-            }
-        )
-    with pytest.raises(ValidationError):
-        FederatedLearningSettings.model_validate(
-            {
-                "server": {},
-                "training_trigger": {"private_api": {"enabled": True}},
-            }
-        )
-
-
-def test_hierarchical_orchestration_has_single_protocol_authority(tmp_path):
-    base = {
-        "server": {},
-        "orchestration": {
-            "mode": "hierarchical",
-            "participant_source": "static",
-        },
-        "training_trigger": {"private_api": {"enabled": True}},
-        "topology": {
-            "strategy": "static",
-            "config_file": tmp_path / "topology.yaml",
-        },
-    }
-
-    settings = FederatedLearningSettings.model_validate(base)
-    assert settings.orchestration is not None
-    assert settings.orchestration.mode == "hierarchical"
-
-    legacy = copy.deepcopy(base)
-    legacy["orchestration"]["hierarchy_contract"] = "protocol"
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        FederatedLearningSettings.model_validate(legacy)

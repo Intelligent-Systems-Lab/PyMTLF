@@ -66,7 +66,6 @@ def flat_payload() -> dict:
 
 def candidate_settings(settings, tmp_path) -> Settings:
     payload = settings.model_dump(mode="python")
-    payload["runtime"] = {"mode": "federated"}
     payload["federated_learning"] = FederatedLearningSettings(
         workspace_root=tmp_path / "fl-client",
         client=FLClientSettings(
@@ -81,7 +80,6 @@ def image_client(settings, tmp_path) -> tuple[Settings, dict]:
     """A flat image FL Client and its request: its preparation reads no peer, so the resource
     stays available while the test acts on it."""
     payload = settings.model_dump(mode="python")
-    payload["runtime"] = {"mode": "federated"}
     payload["federated_learning"] = FederatedLearningSettings(
         workspace_root=tmp_path / "fl-client",
         client=FLClientSettings(
@@ -204,7 +202,6 @@ def test_training_requirements_failure_identifies_invalid_parameters(
     tmp_path,
 ):
     payload = settings.model_dump(mode="python")
-    payload["runtime"] = {"mode": "federated"}
     payload["federated_learning"] = FederatedLearningSettings(
         workspace_root=tmp_path / "fl-client",
         client=FLClientSettings(

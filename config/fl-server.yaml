@@ -14,10 +14,6 @@ external_server:
   # Address other NFs use to reach this listener.
   base_url: "http://127.0.0.1:9192"
 
-runtime:
-  # Federated engine presence is selected by the server/client sections below.
-  mode: "federated"
-
 containing_nwdaf:
   internal_api_root: "http://127.0.0.1:8091"
   request_timeout_seconds: 40
@@ -34,11 +30,6 @@ publication:
   request_timeout_seconds: 300
   retry_interval_seconds: 2
   retry_max_interval_seconds: 30
-  probe_attempts: 3
-cutover:
-  # Maximum time for AnLF consumers to adopt a newly published model.
-  timeout_seconds: 600
-  retry_interval_seconds: 5
 
 artifact:
   max_compressed_bytes: 268435456
@@ -52,7 +43,6 @@ federated_learning:
   workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
-    tombstone_ttl_seconds: 3600
   # Timeout for discovery, subscription, update, and cleanup HTTP requests.
   request_timeout_seconds: 300
   artifact_download:
@@ -62,13 +52,9 @@ federated_learning:
       - "http://127.0.0.1:9194"
     timeout_seconds: 300
   orchestration:
+    # "flat" monitors scopes and trains on accuracy degradation; "hierarchical" follows
+    # the topology file and trains on the private training-request API.
     mode: "flat"
-    participant_source: "monitor_scopes"
-  training_trigger:
-    degradation:
-      enabled: true
-    private_api:
-      enabled: false
   server:
     # Initial preparation deadline offered to every selected Client.
     preparation_timeout_seconds: 300
@@ -78,8 +64,6 @@ federated_learning:
     round_timeout_seconds: 300
     # Number of FedAvg fitting rounds; final validation is an additional round.
     round_count: 2
-    # Maximum federated retraining processes coordinated concurrently.
-    max_active_processes: 1
     # Local dataset passes required from every Client in each fitting round.
     client_training:
       epochs: 18
@@ -88,10 +72,6 @@ federated_learning:
       max_extensions: 1
       # Maximum seconds granted by one accepted extension.
       max_extension_seconds: 300
-    cleanup:
-      # Total DELETE attempts for each remote Client training resource.
-      max_attempts: 3
-      retry_backoff_seconds: 0.2
     final_validation:
       # false logs validation results but still permits candidate promotion.
       enforce_performance_gate: false
@@ -112,7 +92,6 @@ model_provision:
 notification:
   # Delivery policy for Model Provision notifications.
   request_timeout_seconds: 40
-  max_attempts: 3
   initial_backoff_seconds: 0.2
   max_backoff_seconds: 2
 
@@ -138,11 +117,7 @@ accuracy_policy:
   scope_state_ttl_seconds: 600
 
 adrf:
-  # Allowed values: "nrf" or "configured".
-  # "nrf" asks Go to discover ADRF; "configured" uses the fixed target below.
-  mode: "nrf"
-  configured_endpoint: ""
-  configured_nf_instance_id: ""
+  # ADRF is always discovered through Go.
   discovery_timeout_seconds: 40
   request_timeout_seconds: 120
   retry_initial_backoff_seconds: 2
