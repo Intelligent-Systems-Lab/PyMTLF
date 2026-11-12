@@ -6,7 +6,10 @@ import httpx
 from nwdaf_context import context_client, go_api
 
 from py_mtlf.clients.model_monitor import ModelMonitorClient
-from py_mtlf.core.monitor_reconciler import MonitorSubscriptionReconciler
+from py_mtlf.core.monitor_reconciler import (
+    MonitorSubscriptionEvents,
+    MonitorSubscriptionReconciler,
+)
 from py_mtlf.core.monitor_store import (
     MonitorRegistrationStore,
     MonitorSubscriptionProjectionStore,
@@ -183,7 +186,7 @@ def test_watchdog_expires_monitor_without_replaying_failed_cleanup(settings):
         resolver(),
         ModelMonitorClient(go_api(lambda _request: responses[-1]), 30),
         state_lock,
-        on_subscription_timeout=timed_out,
+        MonitorSubscriptionEvents(timed_out=timed_out),
     )
     accepted = reconciler._subscription_for(registration)
     responses.append(

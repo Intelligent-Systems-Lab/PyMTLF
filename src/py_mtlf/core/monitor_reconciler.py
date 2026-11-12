@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -26,6 +27,18 @@ from py_mtlf.wire.private import SelectedTarget
 logger = logging.getLogger(__name__)
 
 
+def _ignore(_registration: MLModelMonitorRegistration) -> None:
+    return None
+
+
+@dataclass(frozen=True)
+class MonitorSubscriptionEvents:
+    """What the closed loop does when a subscription becomes active or stops reporting."""
+
+    created: Callable[[MLModelMonitorRegistration], None] = _ignore
+    timed_out: Callable[[MLModelMonitorRegistration], None] = _ignore
+
+
 class MonitorSubscriptionReconciler:
     def __init__(
         self,
@@ -36,8 +49,7 @@ class MonitorSubscriptionReconciler:
         resolver: NwdafMonitorResolver,
         monitor: ModelMonitorClient,
         state_lock=None,
-        on_subscription_created: Callable[[MLModelMonitorRegistration], None] | None = None,
-        on_subscription_timeout: Callable[[MLModelMonitorRegistration], None] | None = None,
+        events: MonitorSubscriptionEvents | None = None,
     ) -> None:
         self._settings = settings
         self._nwdaf_context = nwdaf_context
@@ -45,8 +57,7 @@ class MonitorSubscriptionReconciler:
         self._subscriptions = subscriptions
         self._resolver = resolver
         self._monitor = monitor
-        self._on_subscription_created = on_subscription_created or (lambda _registration: None)
-        self._on_subscription_timeout = on_subscription_timeout or (lambda _registration: None)
+        self._events = events or MonitorSubscriptionEvents()
         self._condition = threading.Condition(state_lock or threading.RLock())
         self._subscription_ids: dict[str, str] = {}
         self._locations: dict[str, str] = {}
@@ -201,7 +212,7 @@ class MonitorSubscriptionReconciler:
                     registration_id,
                     accepted.notification_id,
                 )
-                self._on_subscription_created(registration)
+                self._events.created(registration)
                 self._retire_older_scope_registrations(resource)
                 self._condition.notify_all()
                 return
@@ -251,7 +262,7 @@ class MonitorSubscriptionReconciler:
             self._selected_targets.pop(registration_id, None)
             self._last_reports.pop(subscription_id, None)
         if registration is not None:
-            self._on_subscription_timeout(registration.representation)
+            self._events.timed_out(registration.representation)
         logger.warning(
             "Monitor subscription expired after missing periodic reports "
             "subscription_id=%s registration_id=%s",

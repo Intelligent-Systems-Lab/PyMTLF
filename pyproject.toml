@@ -122,10 +122,6 @@ max-public-methods = 20
 "src/py_mtlf/core/fl_workspace.py" = [
     "C901",  # too complex (_validated_manifest); U6
 ]
-# closed-loop module outside the unification; its collaborators are regrouped during the final cleanup (U6)
-"src/py_mtlf/core/monitor_reconciler.py" = [
-    "PLR0913",  # too many parameters (__init__); U6
-]
 # closed-loop publication module outside the unification; split during the final cleanup (U6)
 "src/py_mtlf/core/publication.py" = [
     "C901",  # too complex (_store_in_adrf); U6

@@ -54,7 +54,10 @@ from py_mtlf.core.model_records import (
     ModelCatalogRecord,
     RevisionOrigin,
 )
-from py_mtlf.core.monitor_reconciler import MonitorSubscriptionReconciler
+from py_mtlf.core.monitor_reconciler import (
+    MonitorSubscriptionEvents,
+    MonitorSubscriptionReconciler,
+)
 from py_mtlf.core.monitor_store import (
     MonitorRegistrationStore,
     MonitorSubscriptionProjectionStore,
@@ -190,8 +193,9 @@ def create_app(
         nwdaf_monitor_resolver,
         ModelMonitorClient(go, settings.model_monitor.request_timeout_seconds),
         state_lock,
-        on_subscription_created=monitor_subscription_created,
-        on_subscription_timeout=monitor_subscription_timed_out,
+        MonitorSubscriptionEvents(
+            created=monitor_subscription_created, timed_out=monitor_subscription_timed_out
+        ),
     )
     dataset_timeout = settings.dataset.fetch_timeout_seconds
     dataset_coordinator = DatasetCoordinator(
