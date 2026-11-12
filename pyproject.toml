@@ -66,14 +66,10 @@ max-public-methods = 20
 "requests".msg = "requests is banned; use httpx in clients/."
 
 [tool.ruff.lint.per-file-ignores]
-# Each entry: the code violates the rule now, and a named refactor slice removes it.
+# Each entry is permanent: the rule is scoped to the code it governs (Code Structure, Exception Entries).
 "src/**" = ["SLF001"]  # rule applies to tests/ only
 "tests/**" = ["BLE001", "TID251"]  # rules apply to src/ only; tests may use httpx
 "src/py_mtlf/clients/**" = ["TID251"]  # the transport layer may use httpx
-# covers a closed-loop module outside the unification; rewritten during the final cleanup (U6)
-"tests/test_publication.py" = [
-    "SLF001",  # 16 private-member accesses; U6
-]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu121", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }

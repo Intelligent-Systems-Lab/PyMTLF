@@ -1,54 +1,59 @@
 import json
+import tarfile
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 
 import httpx
 import pytest
-import torch
+from adrf_fake import search_result
 from conftest import training_scope_descriptor
+from fl_client_world import SEEDS
 from nwdaf_context import context_client, go_api
 
 from py_mtlf.clients.adrf import AdrfModelClient
-from py_mtlf.config import PublicationSettings
-from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.fl.publication import (
-    PublicationCoordinator,
+from py_mtlf.clients.artifacts import ArtifactDownloader
+from py_mtlf.clients.nrf import NrfClient
+from py_mtlf.config import (
+    AdrfSettings,
+    ArtifactSettings,
+    FederatedLearningSettings,
+    ModelProvisionSettings,
+    PublicationSettings,
+    SeedModelSettings,
 )
+from py_mtlf.core.adrf_discovery import AdrfResolver
+from py_mtlf.core.artifacts import ArtifactRepository
+from py_mtlf.core.fl.publication import PublicationCoordinator, ValidatedCandidate
+from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.model_records import (
     CatalogValidationSummary,
+    CompletedRevision,
+    DurableModelState,
+    DurableModelStateRepository,
+    ModelCatalogRecord,
     ParticipantSampleCount,
     PendingPublication,
     PublicationState,
+    RevisionOrigin,
 )
+from py_mtlf.core.seed_catalog import ModelCatalog
+from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.validation_evidence import (
     HierarchyBranchValidation,
     HierarchyValidation,
     ValidationSummary,
     WapeComponents,
 )
-from py_mtlf.wire.private import SelectedTarget
+from py_mtlf.wire.internal_api import (
+    ADRF_MODEL_RECORDS_PATH,
+    NRF_DISCOVERY_PATH,
+    TARGET_API_ROOT_HEADER,
+)
 
 NWDAF_ID = "11111111-1111-4111-8111-111111111111"
 ADRF_ID = "22222222-2222-4222-8222-222222222222"
 CLIENT_ID = "33333333-3333-4333-8333-333333333333"
 LEAF_ID = "44444444-4444-4444-8444-444444444444"
 DIGEST = "a" * 64
-
-
-def _capture_error(target, operation):
-    try:
-        operation()
-    except Exception as error:
-        target.append(error)
-
-
-def nwdaf_context_client():
-    return context_client(
-        nf_instance_id=NWDAF_ID,
-        api_root="http://nwdaf-c.example",
-    )
 
 
 def pending_publication() -> PendingPublication:
@@ -95,283 +100,231 @@ def pending_publication() -> PendingPublication:
     )
 
 
-@pytest.mark.parametrize("hierarchical", [False, True], ids=("flat", "hierarchical"))
-def test_store_in_adrf_uses_go_proxy_and_persists_exact_reference(hierarchical):
-    requests: list[httpx.Request] = []
-    publication = pending_publication()
-    if hierarchical:
-        publication = publication.model_copy(
-            update={
-                "hierarchy_validation": HierarchyValidation(
-                    plan_id="55555555-5555-4555-8555-555555555555",
-                    branches=(
-                        HierarchyBranchValidation(
-                            branch_nf_instance_id=CLIENT_ID,
-                            subordinate_validation_summaries=(
-                                publication.validation_evidence[0].model_copy(
-                                    update={"participant_nf_instance_id": LEAF_ID}
-                                ),
-                            ),
+FAMILY = "ue-communication-default"
+ADRF_ROOT = "http://adrf.example"
+RECORDS = f"{ADRF_ROOT}/nadrf-mlmodelmanagement/v1/mlmodel-store-records"
+PYMTLF_URL = "http://py-mtlf.example"
+
+
+class PublicationRig:
+    """A real PublicationCoordinator over a real catalog, repository and workspace.
+
+    Only the Go behind the HTTP boundary is replaced: it answers NRF discovery of the ADRF and
+    the ADRF's ML model store, and keeps the records it stored.
+    """
+
+    def __init__(self, tmp_path, *, lose_first_store_response: bool = False) -> None:
+        self.requests: list[httpx.Request] = []
+        self.record: dict | None = None
+        self.lose_first_store_response = lose_first_store_response
+        self.repository = ArtifactRepository(tmp_path / "artifacts", ArtifactSettings(), PYMTLF_URL)
+        self.repository.open()
+        self.base = self._seed(tmp_path / "base.tar.gz", model_id=1)
+        self.candidate = self._seed(tmp_path / "candidate.tar.gz", model_id=2)
+        self.catalog = ModelCatalog(
+            ModelProvisionSettings(
+                seed_models=(
+                    SeedModelSettings(
+                        family_id=FAMILY,
+                        model_id=1,
+                        artifact_key=self.base.key,
+                        event="UE_COMMUNICATION",
+                        model_interoperability="001122",
+                    ),
+                )
+            ),
+            self.repository,
+        )
+        self.catalog.open()
+        self.state = DurableModelStateRepository(tmp_path / "state")
+        self.state.open(self._initial_state())
+        self.catalog.restore(self.state.snapshot())
+        go = go_api(self.handle)
+        self.workspace = FLWorkspace(
+            FederatedLearningSettings(workspace_root=tmp_path / "workspace"),
+            ArtifactSettings(),
+            PYMTLF_URL,
+            ArtifactDownloader(
+                httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))), 30
+            ),
+        )
+        self.workspace.open()
+        self.publication = PublicationCoordinator(
+            PublicationSettings(directory=tmp_path / "publications", retry_interval_seconds=0.01),
+            self.state,
+            self.catalog,
+            self.repository,
+            self.workspace,
+            AdrfResolver(AdrfSettings(), NrfClient(go, 30)),
+            context_client(nf_instance_id=NWDAF_ID, api_root="http://nwdaf-c.example"),
+            AdrfModelClient(go, 30),
+        )
+        self.publication.open()
+
+    def _seed(self, path, *, model_id: int):
+        build_seed_bundle(
+            SEEDS / "initial",
+            path,
+            model_id=model_id,
+            event="UE_COMMUNICATION",
+            model_interoperability="001122",
+        )
+        return self.repository.publish(path)
+
+    def _initial_state(self) -> DurableModelState:
+        return DurableModelState(
+            lastAllocatedModelId=1,
+            families={
+                FAMILY: ModelCatalogRecord(
+                    latestModelId=1,
+                    nextModelId=2,
+                    revisions=(
+                        CompletedRevision(
+                            modelUniqueId=1,
+                            origin=RevisionOrigin.SEED,
+                            artifactKey=self.base.key,
+                            artifactDigest=self.base.key,
+                            createdAt=datetime(2026, 7, 1, tzinfo=UTC),
                         ),
                     ),
                 )
-            }
-        )
-    expected_consumers = [NWDAF_ID, CLIENT_ID]
-    if hierarchical:
-        expected_consumers.append(LEAF_ID)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        if request.method == "GET":
-            return httpx.Response(204, request=request)
-        return httpx.Response(
-            201,
-            request=request,
-            headers={
-                "Location": (
-                    "http://adrf.example/nadrf-mlmodelmanagement/v1/mlmodel-store-records/store-a"
-                )
-            },
-            json={
-                "nfInstanceId": NWDAF_ID,
-                "mlModelInfo": [
-                    {
-                        "modelUniqueId": 202607310001,
-                        "mlFileAddr": {
-                            "mLModelUrl": (
-                                "http://adrf.example/nadrf-mlmodelmanagement/v1/"
-                                "mlmodel-store-records/store-a/model"
-                            )
-                        },
-                        "mlStorageSize": 4096,
-                        "allowConsumerList": [
-                            {"nfInstanceId": consumer_id}
-                            for consumer_id in expected_consumers
-                        ],
-                    }
-                ],
-                "modelStoreResult": {
-                    "modelUniqueId": 202607310001,
-                    "storeResult": "ML_MODEL_FILE_STORED_IN_ADRF",
-                },
             },
         )
 
-    adrf = AdrfModelClient(go_api(handler), 30)
-    artifacts = Mock()
-    artifacts.metadata.return_value = ArtifactMetadata(
-        key=DIGEST,
-        size_bytes=4096,
-        path=Path("/tmp/final.tar.gz"),
-        url=f"http://py-mtlf.example/internal/v1/artifacts/{DIGEST}",
-    )
-    resolver = Mock(
-        resolve_model=Mock(
-            return_value=SelectedTarget(
-                nfInstanceId=ADRF_ID,
-                nfServiceInstanceId="adrf-model",
-                serviceName="nadrf-mlmodelmanagement",
-                apiRoot="http://adrf.example",
+    def validated_candidate(self, hierarchy: HierarchyValidation | None = None):
+        return ValidatedCandidate(
+            process_id="process-a",
+            family_key=FAMILY,
+            base_artifact=self.base,
+            candidate_artifact=self.candidate,
+            participants=(
+                ParticipantSampleCount(participantNfInstanceId=CLIENT_ID, sampleCount=100),
+            ),
+            validation_summaries=pending_publication().validation_evidence,
+            required_scope_keys=("scope-a",),
+            gate_would_accept=True,
+            gate_rejection_reasons=(),
+            hierarchy_validation=hierarchy,
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == NRF_DISCOVERY_PATH:
+            return httpx.Response(
+                200, json=search_result(request.url.params["service-names"], ADRF_ROOT)
             )
-        )
+        assert request.url.path == ADRF_MODEL_RECORDS_PATH
+        if request.method == "GET":
+            if self.record is None:
+                return httpx.Response(204)
+            return httpx.Response(200, json=self.record)
+        record = json.loads(request.content)
+        info = record["mlModelInfo"][0]
+        info["mlFileAddr"] = {"mLModelUrl": f"{RECORDS}/store-a/model"}
+        record["modelStoreResult"] = {
+            "modelUniqueId": info["modelUniqueId"],
+            "storeResult": "ML_MODEL_FILE_STORED_IN_ADRF",
+        }
+        self.record = record
+        if self.lose_first_store_response:
+            self.lose_first_store_response = False
+            return httpx.Response(503)
+        return httpx.Response(201, headers={"Location": f"{RECORDS}/store-a"}, json=record)
+
+    def methods(self) -> list[str]:
+        return [r.method for r in self.requests if r.url.path == ADRF_MODEL_RECORDS_PATH]
+
+    def close(self) -> None:
+        self.publication.stop()
+
+
+@pytest.fixture
+def rig(tmp_path):
+    value = PublicationRig(tmp_path)
+    yield value
+    value.close()
+
+
+def hierarchy_validation() -> HierarchyValidation:
+    return HierarchyValidation(
+        plan_id="55555555-5555-4555-8555-555555555555",
+        branches=(
+            HierarchyBranchValidation(
+                branch_nf_instance_id=CLIENT_ID,
+                subordinate_validation_summaries=(
+                    pending_publication()
+                    .validation_evidence[0]
+                    .model_copy(update={"participant_nf_instance_id": LEAF_ID}),
+                ),
+            ),
+        ),
     )
-    coordinator = PublicationCoordinator(
-        PublicationSettings(),
-        Mock(),
-        Mock(),
-        artifacts,
-        Mock(),
-        resolver,
-        nwdaf_context_client(),
-        adrf,
-    )
-    coordinator._replace_publication = lambda value: value
-
-    stored = coordinator._store_in_adrf(publication)
-
-    assert stored.state is PublicationState.STORE_ACCEPTED
-    assert stored.selected_adrf_instance_id == ADRF_ID
-    assert stored.store_trans_id == "store-a"
-    assert requests[0].url.params["model-unique-ids"] == "202607310001"
-    assert requests[1].headers["X-NWDAF-Target-Api-Root"] == "http://adrf.example"
-    request_body = json.loads(requests[1].content)
-    assert request_body["mlModelInfo"][0]["modelUniqueId"] == 202607310001
-    assert request_body["mlModelInfo"][0]["allowConsumerList"] == [
-        {"nfInstanceId": consumer_id} for consumer_id in expected_consumers
-    ]
 
 
-def test_store_in_flight_probes_existing_record_without_reposting():
-    requests: list[httpx.Request] = []
+def final_fl_metadata(model) -> dict:
+    with tarfile.open(model.artifact.path, "r:gz") as archive:
+        return json.load(archive.extractfile("config.json"))["fl_metadata"]
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(
-            200,
-            request=request,
-            json={
-                "nfInstanceId": NWDAF_ID,
-                "mlModelInfo": [
-                    {
-                        "modelUniqueId": 202607310001,
-                        "mlFileAddr": {
-                            "mLModelUrl": (
-                                "http://adrf.example/nadrf-mlmodelmanagement/v1/"
-                                "mlmodel-store-records/store-a/model"
-                            )
-                        },
-                        "mlStorageSize": 4096,
-                        "allowConsumerList": [
-                            {"nfInstanceId": NWDAF_ID},
-                            {"nfInstanceId": CLIENT_ID},
-                        ],
-                    }
-                ],
-                "modelStoreResult": {
-                    "modelUniqueId": 202607310001,
-                    "storeResult": "ML_MODEL_FILE_STORED_IN_ADRF",
-                },
-            },
-        )
 
-    adrf = AdrfModelClient(go_api(handler), 30)
-    artifacts = Mock()
-    artifacts.metadata.return_value = ArtifactMetadata(
-        key=DIGEST,
-        size_bytes=4096,
-        path=Path("/tmp/final.tar.gz"),
-        url=f"http://py-mtlf.example/internal/v1/artifacts/{DIGEST}",
-    )
-    coordinator = PublicationCoordinator(
-        PublicationSettings(),
-        Mock(),
-        Mock(),
-        artifacts,
-        Mock(),
-        Mock(),
-        nwdaf_context_client(),
-        adrf,
-    )
-    coordinator._replace_publication = lambda value: value
-    in_flight = pending_publication().model_copy(
+@pytest.mark.parametrize("hierarchical", [False, True], ids=("flat", "hierarchical"))
+def test_publish_stores_the_final_model_in_adrf_through_go_and_commits_it(rig, hierarchical):
+    hierarchy = hierarchy_validation() if hierarchical else None
+    expected_consumers = [NWDAF_ID, CLIENT_ID] + ([LEAF_ID] if hierarchical else [])
+
+    model = rig.publication.publish(rig.validated_candidate(hierarchy))
+
+    find, store = [r for r in rig.requests if r.url.path == ADRF_MODEL_RECORDS_PATH]
+    assert find.url.params["model-unique-ids"] == str(model.model_id)
+    assert store.headers[TARGET_API_ROOT_HEADER] == ADRF_ROOT
+    stored = json.loads(store.content)["mlModelInfo"][0]
+    assert stored["modelUniqueId"] == model.model_id
+    assert stored["allowConsumerList"] == [{"nfInstanceId": i} for i in expected_consumers]
+    assert rig.catalog.current(FAMILY) == model
+    assert model.model_id > 1
+    assert model.adrf_reference.adrf_instance_id == ADRF_ID
+    assert model.adrf_reference.store_trans_id == "store-a"
+    (pending,) = rig.state.snapshot().pending_publications
+    assert pending.state is PublicationState.CUTOVER_PENDING
+    metadata = final_fl_metadata(model)
+    if hierarchical:
+        assert metadata["hierarchy_validation"] == hierarchy.model_dump(mode="json")
+    else:
+        assert "hierarchy_validation" not in metadata
+
+
+def test_publish_after_a_lost_store_response_finds_the_record_instead_of_reposting(tmp_path):
+    rig = PublicationRig(tmp_path, lose_first_store_response=True)
+    try:
+        model = rig.publication.publish(rig.validated_candidate())
+    finally:
+        rig.close()
+
+    assert rig.methods() == ["GET", "POST", "GET"]
+    assert rig.catalog.current(FAMILY) == model
+    assert model.adrf_reference.store_trans_id == "store-a"
+    (pending,) = rig.state.snapshot().pending_publications
+    assert pending.state is PublicationState.CUTOVER_PENDING
+
+
+def test_opening_does_not_resume_an_unfinished_publication(rig):
+    unfinished = pending_publication().model_copy(
         update={
             "state": PublicationState.STORE_IN_FLIGHT,
-            "selected_adrf_target": "http://adrf.example",
+            "selected_adrf_target": ADRF_ROOT,
             "selected_adrf_instance_id": ADRF_ID,
         }
     )
+    rig.state.update(
+        lambda state: state.model_copy(
+            update={
+                "pending_publications": (unfinished,),
+                "last_allocated_model_id": unfinished.reserved_model_id,
+            }
+        )
+    )
+    before = rig.state.snapshot()
 
-    stored = coordinator._store_in_adrf(in_flight)
+    rig.publication.open()
 
-    assert stored.state is PublicationState.STORE_ACCEPTED
-    assert [request.method for request in requests] == ["GET"]
-    assert stored.store_trans_id == "store-a"
-
-
-def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path):
-    state = Mock()
-    coordinator = PublicationCoordinator(
-        PublicationSettings(directory=tmp_path / "publications"),
-        state,
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        nwdaf_context_client(),
-        Mock(),
-    )
-
-    coordinator.open()
-    try:
-        state.snapshot.assert_not_called()
-        state.update.assert_not_called()
-    finally:
-        coordinator.stop()
-
-
-def test_final_bundle_receives_durable_hierarchy_validation(
-    tmp_path,
-):
-    publication = pending_publication().model_copy(
-        update={
-            "state": PublicationState.RESERVED,
-            "final_bundle_path": None,
-            "final_bundle_digest": None,
-            "hierarchy_validation": HierarchyValidation(
-                plan_id="55555555-5555-4555-8555-555555555555",
-                branches=(
-                    HierarchyBranchValidation(
-                        branch_nf_instance_id=CLIENT_ID,
-                        subordinate_validation_summaries=(
-                            pending_publication()
-                            .validation_evidence[0]
-                            .model_copy(
-                                update={
-                                    "participant_nf_instance_id": LEAF_ID,
-                                }
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        }
-    )
-    candidate_path = tmp_path / "candidate.tar.gz"
-    candidate_path.write_bytes(b"candidate")
-    publication = PendingPublication.model_validate(
-        publication.model_copy(
-            update={"candidate_path": str(candidate_path)}
-        ).model_dump(by_alias=True, mode="json")
-    )
-    model_contract = {
-        "analytics_event": "UE_COMMUNICATION",
-        "model_interoperability": "001122",
-        "runtime_compatibility": {"framework": "torch"},
-        "model": {"input_size": 1, "output_size": 1},
-        "inference": {"seq_length": 1},
-    }
-    base_bundle = SimpleNamespace(
-        manifest={**model_contract, "artifact_role": "ROUND_INPUT"},
-        model=torch.nn.Linear(1, 1),
-    )
-    candidate_bundle = SimpleNamespace(
-        manifest={**model_contract, "artifact_role": "ROUND_GLOBAL"},
-        model=torch.nn.Linear(1, 1),
-    )
-    catalog = Mock()
-    catalog.family_key_for_id.return_value = publication.family_id
-    catalog.current.return_value = Mock(
-        model_id=publication.previous_model_id,
-        artifact=Mock(),
-    )
-    artifacts = Mock()
-    artifacts.publish.return_value = ArtifactMetadata(
-        key="f" * 64,
-        size_bytes=1,
-        path=tmp_path / "final.tar.gz",
-        url="http://py-mtlf.example/final",
-    )
-    workspace = Mock()
-    workspace.publish.return_value = SimpleNamespace(path=tmp_path / "workspace-final")
-    coordinator = PublicationCoordinator(
-        PublicationSettings(),
-        Mock(),
-        catalog,
-        artifacts,
-        workspace,
-        Mock(),
-        nwdaf_context_client(),
-        Mock(),
-    )
-    coordinator._loader = Mock()
-    coordinator._loader.load.side_effect = [base_bundle, candidate_bundle]
-    coordinator._replace_publication = lambda value: value
-    updated = coordinator._build_final_bundle(publication)
-
-    metadata = workspace.publish.call_args.kwargs["metadata"]["fl_metadata"]
-    assert metadata["hierarchy_validation"] == (
-        publication.hierarchy_validation.model_dump(mode="json")
-    )
-    assert updated.hierarchy_validation == publication.hierarchy_validation
-    assert updated.state is PublicationState.FINAL_BUNDLE_READY
+    assert rig.state.snapshot() == before
+    assert rig.requests == []

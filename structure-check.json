@@ -4,20 +4,5 @@
     "file_lines": 800,
     "test_file_lines": 1500
   },
-  "exceptions": [
-    {
-      "path": "tests/test_publication.py",
-      "rule": "function-lines",
-      "function": "test_store_in_adrf_uses_go_proxy_and_persists_exact_reference",
-      "max": 106,
-      "reason": "106 lines now: covers a closed-loop module outside the unification; rewritten during the final cleanup; removed by U6"
-    },
-    {
-      "path": "tests/test_publication.py",
-      "rule": "function-lines",
-      "function": "test_final_bundle_receives_durable_hierarchy_validation",
-      "max": 85,
-      "reason": "85 lines now: covers a closed-loop module outside the unification; rewritten during the final cleanup; removed by U6"
-    }
-  ]
+  "exceptions": []
 }
