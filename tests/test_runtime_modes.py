@@ -52,7 +52,7 @@ def with_engines(
     return settings.__class__.model_validate(payload)
 
 
-def with_hierarchy(settings, workspace: Path, topology_path: Path, *, private_api: bool):
+def with_hierarchy(settings, workspace: Path, topology_path: Path):
     payload = with_engines(settings, workspace, server=True).model_dump(mode="python")
     payload["federated_learning"]["orchestration"] = {
         "mode": "hierarchical",
@@ -63,8 +63,7 @@ def with_hierarchy(settings, workspace: Path, topology_path: Path, *, private_ap
         "config_file": topology_path,
     }
     payload["federated_learning"]["training_trigger"] = {
-        "degradation": {"enabled": True},
-        "private_api": {"enabled": private_api},
+        "private_api": {"enabled": True},
     }
     return settings.__class__.model_validate(payload)
 
@@ -119,7 +118,6 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
         settings,
         tmp_path / "workspace",
         topology_path,
-        private_api=True,
     )
     payload = configured.model_dump(mode="python")
     payload["federated_learning"]["experiment_recording"] = {
@@ -227,28 +225,14 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
     assert app.state.fl_branch._closing is True
 
 
-def test_generic_training_api_is_mounted_only_when_enabled(settings, tmp_path):
+def test_hierarchy_training_request_api_validates_requests(settings, tmp_path):
     topology_path = tmp_path / "topology.yaml"
     write_topology(topology_path)
-    disabled = create_app(
-        with_hierarchy(settings, tmp_path / "disabled", topology_path, private_api=False),
-        nwdaf_context_client=context_client(),
-    )
     enabled = create_app(
-        with_hierarchy(settings, tmp_path / "enabled", topology_path, private_api=True),
+        with_hierarchy(settings, tmp_path / "enabled", topology_path),
         nwdaf_context_client=context_client(),
     )
 
-    with TestClient(disabled), TestClient(create_external_app(disabled)) as client:
-        assert disabled.state.fl_root is not None
-        assert disabled.state.fl_coordinator is disabled.state.fl_root
-        assert (
-            client.post(
-                "/internal/v1/federated-learning/training-requests",
-                json={},
-            ).status_code
-            == 404
-        )
     with TestClient(enabled), TestClient(create_external_app(enabled)) as client:
         malformed = client.post(
             "/internal/v1/federated-learning/training-requests",
@@ -298,7 +282,7 @@ def test_hierarchy_app_construction_rejects_invalid_topology(settings, tmp_path)
     topology_path.write_text("version: 2\n", encoding="utf-8")
 
     with pytest.raises(ValidationError):
-        create_app(with_hierarchy(settings, tmp_path / "invalid", topology_path, private_api=False))
+        create_app(with_hierarchy(settings, tmp_path / "invalid", topology_path))
 
 
 def test_combined_profile_exposes_upper_client_lower_server_pairing_seam(settings, tmp_path):
@@ -381,25 +365,6 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
         "server",
         "publication-close",
     ]
-
-
-def test_hierarchy_dispatches_degradation_through_common_coordinator():
-    triggered = [PolicyDecision(evaluated=True, triggered=True)]
-    fl_root = Mock()
-    fl_server = Mock()
-
-    _dispatch_retrain_intents(
-        SimpleNamespace(
-            runtime=SimpleNamespace(mode="federated"),
-            dataset_coordinator=Mock(),
-            fl_coordinator=fl_root,
-            federated_degradation_enabled=True,
-        ),
-        triggered,
-    )
-
-    fl_root.accept_policy_intents.assert_called_once_with()
-    fl_server.accept_policy_intents.assert_not_called()
 
 
 def test_non_owner_or_disabled_federated_profile_atomically_discards_intents():

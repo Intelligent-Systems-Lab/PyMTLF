@@ -13,7 +13,6 @@ from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
 from py_mtlf.config import FLServerSettings
-from py_mtlf.core.accuracy_policy import AccuracyPolicy, RetrainIntent, ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl_artifacts import RoundLocalResultType
@@ -145,7 +144,7 @@ class RootRequestSnapshot:
     state: RootRequestState
     mode: str = "hierarchical"
     participant_source: str = "static"
-    trigger_source: str = ""
+    trigger_source: str = "private_api"
     failure_cause: str = ""
     failure_detail: str = ""
     admission: RootAdmissionSnapshot | None = None
@@ -161,8 +160,6 @@ class RootInitiation:
     request_id: str
     plan_id: str
     model_family_id: FamilyKey
-    source: str
-    active_scopes: tuple[ScopeReference, ...] = ()
 
 
 class RootBranchGroupState(StrEnum):
@@ -228,7 +225,6 @@ class FLRootCoordinator:
         artifact_service: HierarchyArtifactService,
         workspace: FLWorkspace,
         server: FLServerEngine,
-        policy: AccuracyPolicy,
         experiments: FLExperimentRegistry,
         loader: TrustedBundleLoader | None = None,
         round_model_distribution: RoundModelDistribution | None = None,
@@ -249,7 +245,6 @@ class FLRootCoordinator:
         self._artifact_service = artifact_service
         self._workspace = workspace
         self._server = server
-        self._policy = policy
         self._experiments = experiments
         self._loader = loader or TrustedBundleLoader()
         self._round_model_distribution = round_model_distribution
@@ -261,7 +256,6 @@ class FLRootCoordinator:
         self._records: dict[str, _RootRequestRecord] = {}
         self._active_request_id: str | None = None
         self._generation = 0
-        self._failure_latched = False
         self._closing = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fl-root")
         self._replacement_executor = ThreadPoolExecutor(
@@ -278,38 +272,7 @@ class FLRootCoordinator:
         return self._submit(
             request_id=_uuid4_identity(request_id, "request_id"),
             model_family_id=_required_identity(model_family_id, "model_family_id"),
-            source="PRIVATE_API",
-            active_scopes=(),
-            manual=True,
         )
-
-    def accept_policy_intents(self) -> None:
-        with self._condition:
-            if self._closing:
-                logger.info("Ignored degradation intent dispatch while Root coordinator is closing")
-                return
-            if self._active_request_id is not None:
-                logger.info(
-                    "Deferred degradation intent dispatch while Root request %s is active",
-                    self._active_request_id,
-                )
-                return
-            if self._failure_latched:
-                logger.warning("Ignored degradation intent dispatch due to terminal failure latch")
-                return
-        intents = self._policy.take_intents()
-        for index, intent in enumerate(intents):
-            if index > 0:
-                self._policy.complete_retrain(intent.family_key)
-                logger.warning(
-                    "Skipped concurrent degradation intent family=%s due to single-active policy",
-                    intent.family_key,
-                )
-                continue
-            try:
-                self._submit_policy_intent(intent)
-            except RootCoordinatorError as error:
-                logger.error("Failed to accept degradation intent: %s", error)
 
     def get(self, request_id: str) -> RootRequestSnapshot | None:
         try:
@@ -408,7 +371,6 @@ class FLRootCoordinator:
             for record in retained:
                 record.workspace_retained = False
             self._records.clear()
-            self._failure_latched = False
             self._condition.notify_all()
         for record in retained:
             self._release_retained_workspace(record)
@@ -434,23 +396,11 @@ class FLRootCoordinator:
         active.failure_cause = RootFailureCause.SHUTDOWN.value
         active.failure_detail = "containing NWDAF process generation changed"
 
-    def _submit_policy_intent(self, intent: RetrainIntent) -> RootRequestSnapshot:
-        return self._submit(
-            request_id=str(uuid4()),
-            model_family_id=intent.family_key,
-            source="DEGRADATION",
-            active_scopes=intent.active_scopes,
-            manual=False,
-        )
-
     def _submit(
         self,
         *,
         request_id: str,
         model_family_id: FamilyKey,
-        source: str,
-        active_scopes: tuple[ScopeReference, ...],
-        manual: bool,
     ) -> RootRequestSnapshot:
         with self._condition:
             self._prune_terminal_records_locked()
@@ -463,8 +413,6 @@ class FLRootCoordinator:
                 return self._snapshot(existing)
             if self._closing:
                 raise RootCoordinatorUnavailableError("Root coordinator is closing")
-            if not manual and self._failure_latched:
-                raise RootRequestConflictError("automatic training is latched after failure")
             if self._active_request_id is not None:
                 raise RootRequestConflictError("another top-level training request is active")
             if self._catalog.current(model_family_id) is None:
@@ -481,8 +429,6 @@ class FLRootCoordinator:
                 request_id=request_id,
                 plan_id=plan_id,
                 model_family_id=model_family_id,
-                source=source,
-                active_scopes=active_scopes,
             )
             record = _RootRequestRecord(
                 initiation=initiation,
@@ -491,8 +437,6 @@ class FLRootCoordinator:
             )
             self._records[request_id] = record
             self._active_request_id = request_id
-            if manual:
-                self._failure_latched = False
             try:
                 record.future = self._executor.submit(self._run, record)
             except Exception as error:
@@ -503,16 +447,14 @@ class FLRootCoordinator:
                 record.failure_detail = _public_failure_detail(
                     RootFailureCause.VALIDATION_FAILED
                 )
-                self._failure_latched = True
                 self._retain_terminal_record_locked(record)
                 raise RootCoordinatorUnavailableError(
                     "Root request executor is unavailable"
                 ) from error
             logger.info(
-                "Accepted hierarchy Root request request_id=%s plan_id=%s source=%s family=%s",
+                "Accepted hierarchy Root request request_id=%s plan_id=%s family=%s",
                 request_id,
                 plan_id,
-                source,
                 model_family_id,
             )
             return self._snapshot(record)
@@ -610,7 +552,6 @@ class FLRootCoordinator:
                 record.failure_detail = _public_failure_detail(cause)
                 if self._active_request_id == record.initiation.request_id:
                     self._active_request_id = None
-                self._failure_latched = True
                 self._retain_terminal_record_locked(record)
                 self._condition.notify_all()
 
@@ -1728,7 +1669,6 @@ class FLRootCoordinator:
             plan_id=record.initiation.plan_id,
             model_family_id=record.initiation.model_family_id,
             state=record.state,
-            trigger_source=record.initiation.source.lower(),
             failure_cause=record.failure_cause,
             failure_detail=record.failure_detail,
             admission=record.admission,

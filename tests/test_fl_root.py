@@ -205,7 +205,6 @@ def test_protocol_root_requires_round_model_distribution_owner():
             artifact_service=Mock(),
             workspace=Mock(),
             server=Mock(),
-            policy=Mock(),
             experiments=Mock(),
             round_model_distribution=None,
         )
@@ -298,8 +297,6 @@ def root_coordinator(
 
     server.collect_hierarchy_preparation.side_effect = collect_hierarchy_preparation
     server.cancel_hierarchy_preparation.side_effect = cancel_hierarchy_preparation
-    policy = Mock()
-    policy.take_intents.return_value = ()
     loader = Mock()
     loader.load.return_value = loaded_bundle or SimpleNamespace()
     root_kwargs = {}
@@ -317,7 +314,6 @@ def root_coordinator(
         artifact_service=artifact_service,
         workspace=workspace,
         server=server,
-        policy=policy,
         experiments=registry,
         loader=loader,
         round_model_distribution=round_model_distribution or Mock(),
@@ -332,7 +328,6 @@ def root_coordinator(
         workspace,
         server,
         registry,
-        policy,
         catalog,
         model,
     )
@@ -415,7 +410,6 @@ def test_protocol_root_dispatches_recursive_preparation_with_base_model(tmp_path
         workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -474,7 +468,6 @@ def test_protocol_root_dispatches_two_explicit_branch_subtrees(tmp_path):
         _workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -526,7 +519,6 @@ def test_protocol_root_initial_discovery_uses_the_next_branch_candidate(tmp_path
         _workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -579,7 +571,6 @@ def test_protocol_root_initial_preparation_failure_uses_next_branch_candidate(
         _workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -707,7 +698,6 @@ def test_protocol_root_stores_before_round_dispatch_and_cleans_record(tmp_path):
         workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -876,7 +866,6 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
         workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -1044,7 +1033,6 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
         workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -1212,7 +1200,6 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
         workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -1643,7 +1630,6 @@ def test_protocol_root_candidate_exhaustion_follows_remaining_readiness(
         _workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -1741,7 +1727,6 @@ def test_protocol_root_simultaneous_branch_failures_are_terminal(tmp_path):
         _workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(
@@ -1804,7 +1789,6 @@ def test_protocol_root_generation_reset_cleans_replacement_created_in_flight(
         _workspace,
         server,
         _registry,
-        _policy,
         _catalog,
         _model,
     ) = root_coordinator(

@@ -448,6 +448,10 @@ class FederatedLearningSettings(FrozenSettings):
         else:
             if self.topology is None:
                 raise ValueError("hierarchical orchestration requires topology")
+            if degradation_enabled or not private_api_enabled:
+                raise ValueError(
+                    "hierarchical orchestration requires private API and forbids degradation"
+                )
         return self
 
 

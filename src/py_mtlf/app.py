@@ -288,7 +288,6 @@ def create_app(
                 artifact_service=HierarchyArtifactService(fl_workspace),
                 workspace=fl_workspace,
                 server=fl_server,
-                policy=accuracy_policy,
                 experiments=fl_experiments,
                 round_model_distribution=round_model_distribution,
                 experiment_recorder=experiment_recorder,

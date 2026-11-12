@@ -442,6 +442,12 @@ def test_flat_monitor_owner_requires_explicit_orchestration_and_degradation_trig
             "topology": {"strategy": "static", "config_file": "/topology/flat.yaml"},
             "training_trigger": {"private_api": {"enabled": True}},
         },
+        {
+            "server": {},
+            "orchestration": {"mode": "hierarchical", "participant_source": "static"},
+            "topology": {"strategy": "static", "config_file": "/topology/hierarchy.yaml"},
+            "training_trigger": {"degradation": {"enabled": True}},
+        },
     ],
 )
 def test_invalid_autonomous_owner_combinations_fail_fast(payload):
@@ -556,7 +562,7 @@ federated_learning:
     mode: hierarchical
     participant_source: static
   training_trigger:
-    degradation:
+    private_api:
       enabled: true
   topology:
     strategy: static
