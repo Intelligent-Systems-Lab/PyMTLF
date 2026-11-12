@@ -31,7 +31,6 @@ FastAPI exposes the exact running schema through `/openapi.json`, `/docs`, and
 | Runtime capability | Routes enabled |
 | --- | --- |
 | Always | readiness, artifact download, ADRF retrieval notifications |
-| `runtime.mode: local` | Model Provision and Model Monitor routes |
 | FL Server engine | Model Provision, Model Monitor, Model Training notification callbacks |
 | FL Client engine | Model Training subscription create, replace, patch, and delete |
 | Top-level coordinator with private trigger enabled | federated training-request routes |
@@ -83,9 +82,8 @@ notification asynchronously through Go with
 | PyAnLF through Go | `DELETE /nnwdaf-mlmodelmonitor/v1/registrations/{registration_id}` | `204` | Remove the scope and reconcile its downstream monitor subscription. |
 | Producer NWDAF through Go | `POST /callbacks/monitor/{notifCorrId}` | `204` | Deliver an accuracy-monitoring notification. |
 
-Monitor notifications are correlated by `notifCorrId`. In local mode a
-degradation decision may start local retraining. In federated mode it may
-trigger the configured top-level coordinator only when the federated
+Monitor notifications are correlated by `notifCorrId`. A degradation decision
+may trigger the configured top-level coordinator only when the federated
 degradation trigger is enabled.
 
 ### Model Training

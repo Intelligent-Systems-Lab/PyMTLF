@@ -8,7 +8,6 @@ learning coordination, local artifacts, and experiment records.
 
 ## Current Capabilities
 
-- local retraining for UE communication forecasting;
 - flat federated learning with Server and Client engines;
 - recursive hierarchical federated learning with Root, Intermediate, and Leaf
   behavior assigned by protocol relationships rather than fixed process types;
@@ -53,7 +52,6 @@ The FL roles are enabled by configuration:
 
 | Configuration | Enabled behavior |
 | --- | --- |
-| `runtime.mode: local` | Local data retrieval, training, validation, model publication, provision, and monitoring. |
 | `federated_learning.server` | FL Server engine, participant coordination, aggregation, publication, provision, and monitoring. |
 | `federated_learning.client` | FL Client engine, local preparation, training, validation, and upstream notifications. |
 | Both `server` and `client` | Intermediate-capable process: Client toward its parent and Server toward its direct children. |
@@ -71,7 +69,6 @@ Tracked profiles are examples and must be adapted for a real deployment:
 
 | File | Purpose |
 | --- | --- |
-| `config/local.yaml` | Standalone local retraining. |
 | `config/fl-server.yaml` | Flat FL Server. |
 | `config/fl-client.yaml` | FL Client taking training data from ADRF for the UEs in `tgtRepUe`. |
 | `config/fl-server-client.yaml` | Combined Server and Client engines for an Intermediate node. |
@@ -164,7 +161,7 @@ PyTorch 2.5.1 from the CUDA 12.1 wheel index.
 
 ```bash
 uv sync --dev
-uv run python run.py --config config/local.yaml
+uv run python run.py --config config/fl-server.yaml
 uv run pytest -q
 uv run ruff check .
 ```

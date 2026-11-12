@@ -57,7 +57,6 @@ from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
 from py_mtlf.core.provision_store import ProvisionResourceStore
 from py_mtlf.core.publication import PublicationCoordinator
 from py_mtlf.core.seed_catalog import SeedCatalog
-from py_mtlf.core.training_jobs import TrainingCoordinator
 from py_mtlf.models import PrivateError
 from py_mtlf.wire.internal_api import ADRF_RETRIEVAL_CALLBACK_PATH
 
@@ -131,7 +130,6 @@ def create_app(
         settings.artifact,
         settings.external_server.base_url,
     )
-    local_training = settings.local_training
     fl_client_settings = settings.federated_learning.client
     fl_server_settings = settings.federated_learning.server
     fl_experiments = FLExperimentRegistry(
@@ -197,26 +195,12 @@ def create_app(
     dataset_coordinator = DatasetCoordinator(
         settings.dataset,
         nwdaf_context,
-        accuracy_policy,
         adrf_resolver,
         UdmGroupClient.create(
             settings.containing_nwdaf.internal_api_root,
             settings.dataset.fetch_timeout_seconds,
         ),
         settings.external_server.base_url + ADRF_RETRIEVAL_CALLBACK_PATH,
-    )
-    training_coordinator = (
-        TrainingCoordinator(
-            local_training,
-            dataset_coordinator,
-            seed_catalog,
-            artifact_repository,
-            provision_store,
-            provision_notifications,
-            accuracy_policy,
-        )
-        if local_training is not None
-        else None
     )
     fl_client_resolver = (
         FLClientResolver(
@@ -346,11 +330,9 @@ def create_app(
             durable_state = model_state.open(_initial_model_state(seed_catalog))
             seed_catalog.restore(durable_state)
             publication.open()
-            if settings.runtime.mode == "local" or fl_server is not None:
+            if fl_server is not None:
                 provision_notifications.open()
                 monitor_reconciler.open()
-            if training_coordinator is not None:
-                training_coordinator.open()
             runtime.artifact_status = "ready"
             runtime.accepting_requests = True
             logger.info("MTLF backend startup complete ready=%s", runtime.ready)
@@ -363,8 +345,6 @@ def create_app(
             if fl_branch is not None:
                 fl_branch.close()
             fl_experiments.shutdown()
-            if training_coordinator is not None:
-                training_coordinator.shutdown()
             if fl_client is not None:
                 fl_client.abort_generation("PyMTLF is shutting down")
                 fl_client.close()
@@ -380,7 +360,7 @@ def create_app(
             fl_workspace.close()
             dataset_coordinator.shutdown()
             adrf_resolver.close()
-            if settings.runtime.mode == "local" or fl_server is not None:
+            if fl_server is not None:
                 monitor_reconciler.shutdown()
                 provision_notifications.shutdown()
             nwdaf_monitor_resolver.close()
@@ -406,7 +386,6 @@ def create_app(
     app.state.nwdaf_monitor_resolver = nwdaf_monitor_resolver
     app.state.accuracy_policy = accuracy_policy
     app.state.dataset_coordinator = dataset_coordinator
-    app.state.training_coordinator = training_coordinator
     app.state.fl_workspace = fl_workspace
     app.state.fl_client = fl_client
     app.state.fl_server = fl_server
@@ -422,7 +401,7 @@ def create_app(
     app.state.round_model_distribution = round_model_distribution
     app.state.state_lock = state_lock
     app.include_router(health.router)
-    if settings.runtime.mode == "local" or fl_server is not None:
+    if fl_server is not None:
         app.include_router(ml_model_provision.router)
         app.include_router(ml_model_monitor.router)
         app.include_router(ml_model_monitor.callback_router)

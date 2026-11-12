@@ -217,10 +217,6 @@ max-public-methods = 20
     "PLR0915",  # too many statements (test_fl_client_round_uses_local_image_shard_and_publishes_real_result); U4
     "SLF001",  # 6 private-member accesses; U4
 ]
-# covers local retraining (runtime.mode: local), which is deleted (U1)
-"tests/test_local_trainer.py" = [
-    "SLF001",  # 2 private-member accesses; U1
-]
 # reaches into app internals; rewritten during the final cleanup (U6)
 "tests/test_ml_model_monitor_api.py" = [
     "SLF001",  # 1 private-member accesses; U6

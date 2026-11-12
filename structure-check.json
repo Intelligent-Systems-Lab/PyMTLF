@@ -67,13 +67,6 @@
       "reason": "469 lines now: create_app builds every object in one function; FLCoordinator wiring and config-key reduction shrink it; removed by U5"
     },
     {
-      "path": "src/py_mtlf/core/bundle_builder.py",
-      "rule": "function-lines",
-      "function": "CandidateBundleBuilder.build",
-      "max": 95,
-      "reason": "95 lines now: closed-loop bundle builder is outside the unification; split during the final cleanup; removed by U6"
-    },
-    {
       "path": "src/py_mtlf/core/federated_trainer.py",
       "rule": "function-lines",
       "function": "FederatedTrainer.train",
@@ -310,13 +303,6 @@
       "function": "TrainingDatasetBuilder._observations",
       "max": 92,
       "reason": "92 lines now: dataset builder is outside the unification; split during the final cleanup; removed by U6"
-    },
-    {
-      "path": "src/py_mtlf/core/training_jobs.py",
-      "rule": "function-lines",
-      "function": "TrainingCoordinator._execute",
-      "max": 114,
-      "reason": "114 lines now: local retraining (runtime.mode: local) is deleted; removed by U1"
     },
     {
       "path": "tests/test_fl_branch.py",

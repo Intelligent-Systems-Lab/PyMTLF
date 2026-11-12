@@ -15,7 +15,7 @@ async def serve(servers: list[uvicorn.Server]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the internal MTLF backend")
-    parser.add_argument("--config", default="config/local.yaml")
+    parser.add_argument("--config", required=True)
     args = parser.parse_args()
 
     settings = load_settings(args.config)

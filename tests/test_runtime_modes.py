@@ -27,9 +27,7 @@ def with_engines(
     client: bool = False,
 ):
     payload = settings.model_dump(mode="python")
-    federated = server or client
-    payload["runtime"] = {"mode": "federated" if federated else "local"}
-    payload["local_training"] = None if federated else payload["local_training"]
+    payload["runtime"] = {"mode": "federated"}
     payload["federated_learning"] = {
         "workspace_root": workspace,
         "server": FLServerSettings() if server else None,
@@ -143,22 +141,6 @@ clients:
     )
 
 
-def test_local_mode_preserves_local_training_lifecycle(settings, tmp_path):
-    app = create_app(
-        with_engines(settings, tmp_path / "local"),
-        nwdaf_context_client=context_client(),
-    )
-    with TestClient(app) as client:
-        assert client.get("/health/ready").json()["runtimeMode"] == "local"
-        assert app.state.fl_server is None
-        assert app.state.fl_client is None
-        assert app.state.fl_coordinator is None
-        assert app.state.training_coordinator is not None
-        assert app.state.training_coordinator._workers
-        assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in app.openapi()["paths"]
-        assert "/nnwdaf-mlmodeltraining/v1/subscriptions" not in app.openapi()["paths"]
-
-
 def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
     settings,
     tmp_path,
@@ -197,7 +179,7 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
         assert (tmp_path / "experiment-records").is_dir()
 
 
-def test_fl_server_owns_model_services_without_local_training(settings, tmp_path):
+def test_fl_server_owns_model_services(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "server", server=True),
         nwdaf_context_client=context_client(),
@@ -209,7 +191,6 @@ def test_fl_server_owns_model_services_without_local_training(settings, tmp_path
         assert app.state.fl_branch is None
         assert app.state.fl_coordinator is not None
         assert app.state.fl_root is None
-        assert app.state.training_coordinator is None
         paths = app.openapi()["paths"]
         assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
         assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
@@ -233,7 +214,6 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
         assert app.state.fl_client is not None
         assert app.state.fl_branch is None
         assert app.state.fl_coordinator is None
-        assert app.state.training_coordinator is None
         paths = app.openapi()["paths"]
         assert "/internal/v1/artifacts/{artifact_key}" not in paths
         assert (
@@ -265,7 +245,6 @@ def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
         assert app.state.fl_client._branch_coordinator is app.state.fl_branch
         assert app.state.fl_client._experiments is app.state.fl_experiments
         assert app.state.fl_server._experiments is app.state.fl_experiments
-        assert app.state.training_coordinator is None
         paths = app.openapi()["paths"]
         assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
         assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
@@ -475,35 +454,6 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
         "server",
         "publication-close",
     ]
-
-
-def test_local_and_federated_modes_dispatch_to_selected_owners():
-    triggered = [PolicyDecision(evaluated=True, triggered=True)]
-    local_dataset = Mock()
-    server_dataset = Mock()
-    fl_coordinator = Mock()
-
-    _dispatch_retrain_intents(
-        SimpleNamespace(
-            runtime=SimpleNamespace(mode="local"),
-            dataset_coordinator=local_dataset,
-            fl_server=None,
-        ),
-        triggered,
-    )
-    _dispatch_retrain_intents(
-        SimpleNamespace(
-            runtime=SimpleNamespace(mode="federated"),
-            dataset_coordinator=server_dataset,
-            fl_coordinator=fl_coordinator,
-            federated_degradation_enabled=True,
-        ),
-        triggered,
-    )
-
-    local_dataset.accept_policy_intents.assert_called_once_with()
-    server_dataset.accept_policy_intents.assert_not_called()
-    fl_coordinator.accept_policy_intents.assert_called_once_with()
 
 
 def test_hierarchy_dispatches_degradation_through_common_coordinator():

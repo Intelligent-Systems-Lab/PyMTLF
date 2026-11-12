@@ -32,7 +32,6 @@ class RetrainIntent:
     family_key: FamilyKey
     triggering_scope_key: str
     active_scope_keys: tuple[str, ...]
-    triggering_scope: "ScopeReference"
     active_scopes: tuple["ScopeReference", ...]
     created_at: datetime
 
@@ -235,7 +234,6 @@ class AccuracyPolicy:
                     family_key=family_key,
                     triggering_scope_key=scope_key,
                     active_scope_keys=active_scope_keys,
-                    triggering_scope=self._scope_references[(family_key, scope_key)],
                     active_scopes=tuple(
                         self._scope_references[(family_key, key)]
                         for key in active_scope_keys
@@ -307,14 +305,6 @@ class AccuracyPolicy:
                     if candidate == family_key
                 )
             )
-
-    def scope_reference(
-        self,
-        family_key: FamilyKey,
-        scope_key: str,
-    ) -> ScopeReference | None:
-        with self._lock:
-            return self._scope_references.get((family_key, scope_key))
 
     def intents(self) -> tuple[RetrainIntent, ...]:
         with self._lock:

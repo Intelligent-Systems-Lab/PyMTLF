@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
 from urllib.parse import urlencode, urljoin, urlsplit
 from uuid import uuid4
@@ -14,7 +14,7 @@ import httpx
 from py_mtlf.clients.nrf import normalize_api_root
 from py_mtlf.clients.udm import UdmGroupClient
 from py_mtlf.config import DatasetSettings
-from py_mtlf.core.accuracy_policy import AccuracyPolicy, RetrainIntent, ScopeReference
+from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
 from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.seed_catalog import FamilyKey
@@ -40,9 +40,6 @@ class DatasetJobState(StrEnum):
     RESOLVING = "RESOLVING"
     RETRIEVING = "RETRIEVING"
     READY = "READY"
-    CLAIMED = "CLAIMED"
-    COMPLETED = "COMPLETED"
-    CANCELLED = "CANCELLED"
     FAILED = "FAILED"
 
 
@@ -103,7 +100,6 @@ class DatasetJob:
         default_factory=lambda: threading.Condition(threading.RLock())
     )
     last_progress: float = field(default_factory=time.monotonic)
-    policy_owned: bool = True
     completion_handler: Callable[["DatasetJob"], None] | None = None
 
 
@@ -112,7 +108,6 @@ class DatasetCoordinator:
         self,
         settings: DatasetSettings,
         nwdaf_context: NwdafContextClient,
-        policy: AccuracyPolicy,
         resolver: AdrfResolver,
         groups: UdmGroupClient,
         retrieval_notification_uri: str,
@@ -121,7 +116,6 @@ class DatasetCoordinator:
     ) -> None:
         self._settings = settings
         self._nwdaf_context = nwdaf_context
-        self._policy = policy
         self._resolver = resolver
         self._groups = groups
         self._retrieval_notification_uri = retrieval_notification_uri
@@ -137,22 +131,6 @@ class DatasetCoordinator:
             thread_name_prefix="dataset",
         )
         self._futures: set[Future] = set()
-        self._ready_handler: Callable[[str], None] | None = None
-
-    def set_ready_handler(self, handler: Callable[[str], None] | None) -> None:
-        with self._lock:
-            self._ready_handler = handler
-
-    def accept_policy_intents(self) -> None:
-        if self._closing.is_set():
-            return
-        for intent in self._policy.take_intents():
-            stop = self._clock().astimezone(UTC)
-            window = TimeWindow(
-                startTime=stop - timedelta(seconds=self._settings.retrieval_window_seconds),
-                stopTime=stop,
-            )
-            self._start(DatasetJob(str(uuid4()), intent, window, "adrf"))
 
     def submit_external(
         self,
@@ -167,7 +145,6 @@ class DatasetCoordinator:
             intent,
             time_window,
             "adrf",
-            policy_owned=False,
             completion_handler=completion_handler,
         )
         self._start(job)
@@ -195,39 +172,6 @@ class DatasetCoordinator:
         self._groups.close()
         if self._owns_client:
             self._client.close()
-
-    def jobs(self) -> tuple[DatasetJob, ...]:
-        with self._lock:
-            return tuple(self._jobs.values())
-
-    def claim_ready(self, job_id: str) -> DatasetSnapshot | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None or job.state != DatasetJobState.READY or job.snapshot is None:
-                return None
-            job.state = DatasetJobState.CLAIMED
-            return job.snapshot
-
-    def finish_claim(
-        self,
-        job_id: str,
-        *,
-        success: bool,
-        failure: str = "",
-        cancelled: bool = False,
-    ) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None or job.state != DatasetJobState.CLAIMED:
-                raise RuntimeError("dataset snapshot is not claimed")
-            job.failure = failure
-            job.state = (
-                DatasetJobState.COMPLETED
-                if success
-                else (DatasetJobState.CANCELLED if cancelled else DatasetJobState.FAILED)
-            )
-            family_key = job.intent.family_key
-        self._policy.complete_retrain(family_key)
 
     def receive_notification(self, notification: NadrfDataRetrievalNotification) -> None:
         with self._lock:
@@ -282,8 +226,6 @@ class DatasetCoordinator:
             logger.exception("Dataset retrieval failed job_id=%s", job.job_id)
         finally:
             self._cleanup(job)
-            if job.policy_owned and job.state == DatasetJobState.FAILED:
-                self._policy.complete_retrain(job.intent.family_key)
             if job.completion_handler is not None:
                 try:
                     job.completion_handler(job)
@@ -522,10 +464,6 @@ class DatasetCoordinator:
             len(job.records),
             counts,
         )
-        with self._lock:
-            ready_handler = self._ready_handler
-        if ready_handler is not None:
-            ready_handler(job.job_id)
 
     def _cleanup(self, job: DatasetJob) -> None:
         try:

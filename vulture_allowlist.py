@@ -187,9 +187,6 @@ _.version_entry  # unused method
 # core/seed_import.py: permanent, called from tools/import_seed_model.py, outside the scanned src/
 _.build_seed_bundle  # unused function
 
-# core/training_jobs.py: called only from tests (O-03); removed by U1
-_.job_for_dataset  # unused method
-
 # config.py: discriminator of the training_data settings union, chosen by the YAML value and
 # never read as an attribute (permanent).
 _.collection_trigger  # unused variable

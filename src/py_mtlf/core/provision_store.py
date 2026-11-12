@@ -1,6 +1,4 @@
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -66,20 +64,6 @@ class ProvisionResourceStore:
     def resources_for_family(self, family_key: FamilyKey) -> tuple[ProvisionResource, ...]:
         with self._lock:
             return tuple(
-                self._copy(resource)
-                for resource in self._resources.values()
-                if family_key in resource.family_keys
-            )
-
-    @contextmanager
-    def hold_resources_for_family(
-        self,
-        family_key: FamilyKey,
-    ) -> Iterator[tuple[ProvisionResource, ...]]:
-        """Keep the current model demand stable across promotion and enqueue."""
-
-        with self._lock:
-            yield tuple(
                 self._copy(resource)
                 for resource in self._resources.values()
                 if family_key in resource.family_keys

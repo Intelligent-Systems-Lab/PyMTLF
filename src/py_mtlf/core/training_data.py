@@ -433,22 +433,6 @@ def _parse_rate(value: object, kind: str) -> float | None:
     return number * multiplier
 
 
-def eligibility_manifest(dataset: TrainingDataset) -> list[dict[str, object]]:
-    return [
-        {
-            "scope_key": scope.scope_key,
-            "triggering_scope": scope.scope_key == dataset.triggering_scope_key,
-            "observation_count": scope.observation_count,
-            "training_sample_count": scope.training_sample_count,
-            "validation_sample_count": scope.validation_sample_count,
-            "training_eligible": scope.training_eligible,
-            "evaluation_eligible": scope.evaluation_eligible,
-            "exclusion_reason": scope.exclusion_reason,
-        }
-        for scope in dataset.scopes
-    ]
-
-
 def dataset_evidence(dataset: TrainingDataset) -> TrainingDatasetEvidence:
     scopes = tuple(sorted(dataset.scopes, key=lambda item: item.scope_key))
     if not any(scope.scope_key == dataset.triggering_scope_key for scope in scopes):

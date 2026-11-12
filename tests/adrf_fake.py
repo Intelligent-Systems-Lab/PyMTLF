@@ -8,7 +8,6 @@ DatasetCoordinator.receive_notification, as the external listener route does.
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
-from unittest.mock import Mock
 
 import httpx
 from nwdaf_context import context_client
@@ -159,11 +158,10 @@ class FakeGo:
         return [r for r in self.requests if r.method == method and r.url.path == path]
 
 
-def new_coordinator(fake: FakeGo, policy=None, **settings) -> DatasetCoordinator:
+def new_coordinator(fake: FakeGo, **settings) -> DatasetCoordinator:
     coordinator = DatasetCoordinator(
         DatasetSettings(retry_initial_backoff_seconds=0, **settings),
         context_client(internal_api_root=GO),
-        policy or Mock(),
         AdrfResolver(AdrfSettings(), context_client(internal_api_root=GO), client=fake.client),
         UdmGroupClient(fake.client, GO),
         NOTIFICATION_URI,
@@ -189,7 +187,6 @@ def intent_for(*scopes: ScopeReference) -> RetrainIntent:
         family_key=("UE_COMMUNICATION", "model"),
         triggering_scope_key=scopes[0].scope_key,
         active_scope_keys=tuple(scope.scope_key for scope in scopes),
-        triggering_scope=scopes[0],
         active_scopes=scopes,
         created_at=datetime.now(UTC),
     )

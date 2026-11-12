@@ -87,14 +87,14 @@ class CutoverSettings(FrozenSettings):
 
 
 class RuntimeSettings(FrozenSettings):
-    mode: str = "local"
+    mode: str = "federated"
 
     @field_validator("mode")
     @classmethod
     def validate_mode(cls, value: str) -> str:
         value = value.strip().lower()
-        if value not in {"local", "federated"}:
-            raise ValueError("runtime.mode must be 'local' or 'federated'")
+        if value != "federated":
+            raise ValueError("runtime.mode must be 'federated'")
         return value
 
 
@@ -185,13 +185,6 @@ class FederatedFittingSettings(FittingRuntimeSettings):
 class ValidationSettings(FrozenSettings):
     enforce_performance_gate: bool = False
     max_scope_wape_regression: float = Field(default=0.02, ge=0)
-
-
-class LocalTrainingSettings(FittingSettings):
-    enabled: bool = True
-    max_concurrent_jobs: int = Field(default=1, ge=1, le=32)
-    max_queue_size: int = Field(default=16, gt=0)
-    validation: ValidationSettings = ValidationSettings()
 
 
 class FallbackDeadlineSettings(FrozenSettings):
@@ -594,7 +587,6 @@ class AdrfSettings(FrozenSettings):
 
 
 class DatasetSettings(FrozenSettings):
-    retrieval_window_seconds: int = Field(default=1800, gt=0)
     watchdog_timeout_seconds: int = Field(default=120, gt=0)
     fetch_timeout_seconds: float = Field(default=120, gt=0, le=600)
     max_redirects: int = Field(default=3, ge=0, le=10)
@@ -633,35 +625,20 @@ class Settings(FrozenSettings):
     accuracy_policy: AccuracyPolicySettings = AccuracyPolicySettings()
     adrf: AdrfSettings = AdrfSettings()
     dataset: DatasetSettings = DatasetSettings()
-    local_training: LocalTrainingSettings | None = None
     notification: NotificationSettings = NotificationSettings()
     log: LogSettings = LogSettings()
 
     @model_validator(mode="after")
     def validate_runtime_configuration(self) -> "Settings":
-        mode = self.runtime.mode
-        if mode == "local":
-            if (
-                self.federated_learning.server is not None
-                or self.federated_learning.client is not None
-            ):
-                raise ValueError("local mode must not configure FL server or client settings")
-            if self.local_training is None:
-                object.__setattr__(self, "local_training", LocalTrainingSettings())
-        elif mode == "federated":
-            server = self.federated_learning.server
-            client = self.federated_learning.client
-            if server is None and client is None:
-                raise ValueError(
-                    "federated mode requires federated_learning.server or "
-                    "federated_learning.client"
-                )
-            if self.local_training is not None:
-                raise ValueError("federated mode must not configure local training settings")
-            if server is not None and server.max_active_processes != 1:
-                raise ValueError(
-                    "federated_learning.server.max_active_processes must be 1"
-                )
+        server = self.federated_learning.server
+        client = self.federated_learning.client
+        if server is None and client is None:
+            raise ValueError(
+                "federated mode requires federated_learning.server or "
+                "federated_learning.client"
+            )
+        if server is not None and server.max_active_processes != 1:
+            raise ValueError("federated_learning.server.max_active_processes must be 1")
         workspace_root = self.federated_learning.workspace_root.resolve()
         repository_root = Path(__file__).resolve().parents[2]
         if (

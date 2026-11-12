@@ -210,7 +210,6 @@ def test_monitor_degradation_preserves_cutover_and_trigger_scope_separately():
         family_key=FAMILY_ID,
         triggering_scope_key="scope-a",
         active_scope_keys=("scope-a", "scope-b"),
-        triggering_scope=scopes[0],
         active_scopes=scopes,
         created_at=Mock(),
     )
@@ -261,7 +260,6 @@ def test_static_degradation_uses_topology_participants_and_monitor_cutover(tmp_p
         family_key=FAMILY_ID,
         triggering_scope_key=active_scope.scope_key,
         active_scope_keys=(active_scope.scope_key,),
-        triggering_scope=active_scope,
         active_scopes=(active_scope,),
         created_at=Mock(),
     )
@@ -313,7 +311,6 @@ def test_degradation_admission_failure_releases_policy_ownership_once(tmp_path):
         family_key=FAMILY_ID,
         triggering_scope_key=participant.scope_key,
         active_scope_keys=(participant.scope_key,),
-        triggering_scope=participant,
         active_scopes=(participant,),
         created_at=Mock(),
     )

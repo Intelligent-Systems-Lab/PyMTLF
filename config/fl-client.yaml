@@ -107,7 +107,6 @@ adrf:
 
 dataset:
   # Historical interval requested for training preparation.
-  retrieval_window_seconds: 1800
   # No-callback timeout for an ADRF retrieval subscription.
   watchdog_timeout_seconds: 120
   # Timeout for one fetch instruction.

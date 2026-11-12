@@ -130,9 +130,7 @@ def receive_monitor_notification(
 def _dispatch_retrain_intents(state, decisions) -> None:
     if not any(decision.triggered for decision in decisions):
         return
-    if state.runtime.mode == "local":
-        state.dataset_coordinator.accept_policy_intents()
-    elif (
+    if (
         getattr(state, "fl_coordinator", None) is not None
         and getattr(state, "federated_degradation_enabled", False)
     ):

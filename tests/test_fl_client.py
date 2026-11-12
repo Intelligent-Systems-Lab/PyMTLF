@@ -320,12 +320,8 @@ def test_create_admits_before_async_adrf_preparation(tmp_path):
         )
         assert resource.state is FLClientState.PREPARING
         deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            resource = service.get(resource.subscription_id)
-            if resource.dataset_job_id:
-                break
+        while time.monotonic() < deadline and not datasets.submit_external.called:
             time.sleep(0.01)
-        assert resource.dataset_job_id == "dataset-job-1"
         datasets.submit_external.assert_called_once()
         # TS 29.520: the 201 representation carries suppFeats even when nothing was negotiated.
         assert resource.representation.supported_features == "0"
@@ -516,7 +512,6 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
         with service._lock:
             first_resource = service._resources[first.subscription_id]
             first_resource.dataset_snapshot = Mock()
-            first_resource.dataset_job_id = "old-dataset-job"
             first_resource.prepared_training_sample_count = 64
             first_resource.preparation_base_artifact = Mock()
             first_resource.client_local_work = Mock()
@@ -540,7 +535,6 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
         old = service.get(first.subscription_id)
         assert old.state is FLClientState.TERMINATING
         assert old.dataset_snapshot is None
-        assert old.dataset_job_id == ""
         assert old.prepared_training_sample_count == 0
         assert old.preparation_base_artifact is None
         assert old.experiment_reservation_id == ""

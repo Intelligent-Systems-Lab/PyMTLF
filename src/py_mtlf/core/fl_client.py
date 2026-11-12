@@ -149,7 +149,6 @@ class FLClientResource:
     state: FLClientState
     scope: TrainingScopeDescriptor
     dataset_snapshot: DatasetSnapshot | None = None
-    dataset_job_id: str = ""
     last_error: str = ""
     revision: int = 1
     work_slot_owned: bool = True
@@ -799,7 +798,6 @@ class FLClientEngine:
             family_key=(event.ml_event, event.model_interoperability),
             triggering_scope_key=scope.scope_key,
             active_scope_keys=(scope.scope_key,),
-            triggering_scope=scope,
             active_scopes=(scope,),
             created_at=datetime.now(UTC),
         )
@@ -876,7 +874,7 @@ class FLClientEngine:
                 return
             if self._client_settings.training_data is None:
                 raise RuntimeError("image classification local training data is not configured")
-            job_id = self._datasets.submit_external(
+            self._datasets.submit_external(
                 intent,
                 window,
                 lambda job: self._preparation_complete(
@@ -886,10 +884,6 @@ class FLClientEngine:
                     base.manifest,
                 ),
             )
-            with self._lock:
-                current = self._resources.get(subscription_id)
-                if current is not None and current.revision == revision:
-                    current.dataset_job_id = job_id
         except Exception as error:
             logger.exception(
                 "FL client preparation failed subscription_id=%s",
@@ -1713,7 +1707,6 @@ class FLClientEngine:
                 old.state = FLClientState.TERMINATING
                 old.last_error = ""
                 old.dataset_snapshot = None
-                old.dataset_job_id = ""
                 old.prepared_training_sample_count = 0
                 old.preparation_base_artifact = None
                 old.experiment_reservation_id = ""

@@ -1,6 +1,5 @@
 import json
 import threading
-import time
 from dataclasses import dataclass
 
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
@@ -82,7 +81,6 @@ class ModelCatalog:
         self._version_index: dict[ModelVersionKey, VersionIndexEntry] = {}
         self._reserved_ids: set[int] = set()
         self._tombstoned_ids: set[int] = set()
-        self._next_model_id = 0
 
     def open(self) -> None:
         current: dict[FamilyKey, CatalogModel] = {}
@@ -112,13 +110,6 @@ class ModelCatalog:
             self._version_index = versions
             self._reserved_ids.clear()
             self._tombstoned_ids.clear()
-            self._next_model_id = (
-                max(
-                    versions,
-                    default=-1,
-                )
-                + 1
-            )
 
     def restore(self, state: DurableModelState) -> None:
         descriptors = {item.family_id: item for item in self._settings.seed_models}
@@ -166,10 +157,6 @@ class ModelCatalog:
             self._version_index = versions
             self._reserved_ids = reserved
             self._tombstoned_ids = set(state.tombstoned_model_ids)
-            self._next_model_id = max(
-                state.last_allocated_model_id + 1,
-                int(time.time() * 1000),
-            )
 
     def family_key_for_id(self, family_id: str) -> FamilyKey:
         return family_id
@@ -249,22 +236,6 @@ class ModelCatalog:
                     unique.setdefault(model.version_key, model)
         return [model.event_notification(correlation_id) for model in unique.values()]
 
-    def reserve_next_version(self, family_key: FamilyKey) -> ModelVersionKey:
-        with self._lock:
-            if family_key not in self._current_by_family:
-                raise StaleCatalogError("model family no longer exists in current catalog")
-            self._next_model_id = max(self._next_model_id, int(time.time() * 1000))
-            while (
-                self._next_model_id in self._reserved_ids
-                or self._next_model_id in self._tombstoned_ids
-                or self.version_key_for_id(self._next_model_id) in self._version_index
-            ):
-                self._next_model_id += 1
-            model_id = self._next_model_id
-            self._next_model_id += 1
-            self._reserved_ids.add(model_id)
-            return self.version_key_for_id(model_id)
-
     def restore_reserved_version(self, family_key: FamilyKey, model_id: int) -> ModelVersionKey:
         with self._lock:
             if family_key not in self._current_by_family:
@@ -273,7 +244,6 @@ class ModelCatalog:
             if version_key in self._version_index or model_id in self._tombstoned_ids:
                 raise StaleCatalogError("durable reserved model ID is already unavailable")
             self._reserved_ids.add(model_id)
-            self._next_model_id = max(self._next_model_id, model_id + 1)
             return version_key
 
     def observe_external_model_ids(self, model_ids: set[int]) -> None:
@@ -282,8 +252,6 @@ class ModelCatalog:
         with self._lock:
             known_ids = set(self._version_index)
             self._tombstoned_ids.update(model_ids - known_ids)
-            if model_ids:
-                self._next_model_id = max(self._next_model_id, max(model_ids) + 1)
 
     def promote(
         self,

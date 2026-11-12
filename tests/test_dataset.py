@@ -5,18 +5,15 @@ paths on the Go internal API with X-NWDAF-Target-Api-Root; the retrieval notific
 at this backend's external listener and Go does not rewrite it.
 """
 
-import threading
 
 import httpx
 from adrf_fake import (
     ADRF,
     AREA_1,
-    AREA_2,
     GO,
     NOTIFICATION_URI,
     RETRIEVAL,
     UDM,
-    FakeGo,
     intent_for,
     new_coordinator,
     run_external,
@@ -27,14 +24,7 @@ from fastapi.testclient import TestClient
 from nwdaf_context import context_client
 
 from py_mtlf.app import create_app, create_external_app
-from py_mtlf.config import AccuracyPolicySettings
-from py_mtlf.core.accuracy_policy import AccuracyPolicy
 from py_mtlf.core.dataset import DatasetJobState
-from py_mtlf.wire.ml_model_monitor import (
-    MLModelMonitorNotification,
-    MLModelMonitorRegistration,
-    MLModelMonitorSubscription,
-)
 
 
 class CatalogStub:
@@ -169,73 +159,6 @@ def test_job_fails_when_adrf_notifies_more_fetch_ids_than_the_job_limit():
 
     assert job.state is DatasetJobState.FAILED
     assert "max_records_per_job" in job.failure
-
-
-def accuracy_policy_with_intent() -> AccuracyPolicy:
-    def monitor(group):
-        return MLModelMonitorSubscription(
-            modelIds=[1],
-            notificationUri="http://go.example/notify",
-            notifCorrId=f"monitor-{group}",
-            mLEvent="UE_COMMUNICATION",
-            mLEventFilter={},
-            tgtUe={"intGroupIds": [group]},
-        )
-
-    def registration(group):
-        return MLModelMonitorRegistration(
-            consumerId="11111111-1111-4111-8111-111111111111",
-            modelId=1,
-            mLEvent="UE_COMMUNICATION",
-            mLEventFilter={},
-            tgtUe={"intGroupIds": [group]},
-        )
-
-    def report(group, deviation):
-        return MLModelMonitorNotification(
-            notifCorrId=f"monitor-{group}",
-            modelAccuInfos=[{"modelId": 1, "deviation": deviation}],
-        )
-
-    policy = AccuracyPolicy(
-        AccuracyPolicySettings(
-            reference_buffer_size=2,
-            min_reference_samples=1,
-            min_std=0.1,
-            fixed_floor=0.05,
-            z_score_threshold=1,
-            decision_window_size=1,
-            required_hits=1,
-        ),
-        CatalogStub(),
-    )
-    for group in ("group-a", "group-b"):
-        policy.observe(monitor(group), report(group, 0.1), registration(group))
-    policy.observe(monitor("group-a"), report("group-a", 0.5), registration("group-a"))
-    return policy
-
-
-def test_ready_snapshot_is_claimed_once_and_records_the_terminal_outcome():
-    fake = FakeGo(
-        {"group-a": ["imsi-1"], "group-b": ["imsi-2"]},
-        {"imsi-1": AREA_1, "imsi-2": AREA_2},
-    )
-    coordinator = new_coordinator(fake, accuracy_policy_with_intent())
-    ready = threading.Event()
-    coordinator.set_ready_handler(lambda job_id: ready.set())
-
-    coordinator.accept_policy_intents()
-
-    assert ready.wait(10)
-    (job,) = coordinator.jobs()
-    assert job.state is DatasetJobState.READY
-    assert job.snapshot is not None
-    assert len(job.snapshot.records) == 4
-    assert coordinator.claim_ready(job.job_id) is job.snapshot
-    assert coordinator.claim_ready(job.job_id) is None
-    coordinator.finish_claim(job.job_id, success=True)
-    assert job.state is DatasetJobState.COMPLETED
-    coordinator.shutdown()
 
 
 def test_retrieval_notification_route_is_on_the_external_listener(settings):

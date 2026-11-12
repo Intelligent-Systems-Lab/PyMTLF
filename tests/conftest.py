@@ -9,6 +9,8 @@ from harness_log_lines import assert_logged
 
 from py_mtlf.config import (
     FederatedLearningSettings,
+    FLClientSettings,
+    FLServerSettings,
     ModelStateSettings,
     PublicationSettings,
     Settings,
@@ -91,6 +93,10 @@ def settings(tmp_path: Path) -> Settings:
         publication=PublicationSettings(directory=tmp_path / "publications"),
         federated_learning=FederatedLearningSettings(
             workspace_root=tmp_path / "fl-workspaces",
+            server=FLServerSettings(),
+            client=FLClientSettings(
+                training_data={"collection_trigger": "consumer_subscription"},
+            ),
         ),
     )
 

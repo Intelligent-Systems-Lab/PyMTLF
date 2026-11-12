@@ -1,7 +1,5 @@
-import copy
 import inspect
 import math
-import os
 import tarfile
 import tempfile
 import types
@@ -13,9 +11,7 @@ import joblib
 import numpy as np
 import torch
 from sklearn.preprocessing import StandardScaler
-from torch.utils.data import DataLoader, TensorDataset
 
-from py_mtlf.config import FittingSettings, ValidationSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.training_data import ScopeTrainingData, TrainingDataError, TrainingDataset
 from py_mtlf.core.workloads import (
@@ -64,35 +60,6 @@ class WapeMetric:
     error_sum: float
     actual_sum: float
     value: float
-
-
-@dataclass(frozen=True)
-class ScopeEvaluation:
-    scope_key: str
-    triggering_scope: bool
-    current: WapeMetric
-    candidate: WapeMetric
-    delta: float
-
-
-@dataclass(frozen=True)
-class CandidateEvaluation:
-    scopes: tuple[ScopeEvaluation, ...]
-    aggregate_current: WapeMetric
-    aggregate_candidate: WapeMetric
-    aggregate_delta: float
-    accepted: bool
-    rejection_reasons: tuple[str, ...]
-
-
-@dataclass
-class TrainingResult:
-    model: torch.nn.Module
-    scaler: StandardScaler
-    model_source: bytes
-    manifest: dict[str, object]
-    evaluation: CandidateEvaluation
-    final_loss: float
 
 
 class TrustedBundleLoader:
@@ -232,92 +199,7 @@ class TrustedBundleLoader:
 
 
 class LocalTrainer:
-    def __init__(
-        self,
-        settings: FittingSettings,
-        validation_settings: ValidationSettings | None = None,
-    ) -> None:
-        self._settings = settings
-        self._validation_settings = validation_settings or ValidationSettings()
-        self._device = resolve_device(settings.device)
-
-    def train(
-        self,
-        current: LoadedBundle,
-        candidate_base: LoadedBundle,
-        dataset: TrainingDataset,
-    ) -> TrainingResult:
-        self._seed()
-        scaler = self._fit_scaler(dataset)
-        inputs, targets = self._training_tensors(dataset, scaler)
-        model = candidate_base.model.to(self._device)
-        try:
-            model.train()
-            optimizer = torch.optim.Adam(
-                model.parameters(),
-                lr=self._settings.learning_rate,
-            )
-            loss_function = torch.nn.HuberLoss()
-            generator = torch.Generator(device="cpu")
-            generator.manual_seed(self._settings.random_seed)
-            loader = DataLoader(
-                TensorDataset(inputs, targets),
-                batch_size=self._settings.batch_size,
-                shuffle=True,
-                generator=generator,
-            )
-            final_loss = math.nan
-            for _epoch in range(self._settings.epochs):
-                for features, expected in loader:
-                    features = features.to(self._device)
-                    expected = expected.to(self._device)
-                    optimizer.zero_grad(set_to_none=True)
-                    actual = model(features)
-                    if actual.shape != expected.shape:
-                        raise TrainingError("candidate model output shape is incompatible")
-                    loss = loss_function(actual, expected)
-                    if not torch.isfinite(loss):
-                        raise TrainingError("training loss is not finite")
-                    loss.backward()
-                    optimizer.step()
-                    final_loss = float(loss.detach().cpu().item())
-            if not math.isfinite(final_loss):
-                raise TrainingError("training produced no finite loss")
-            model.eval()
-            evaluation = self._evaluate(current, model, scaler, dataset)
-        finally:
-            current.model.to("cpu")
-            model.to("cpu")
-        manifest = copy.deepcopy(candidate_base.manifest)
-        return TrainingResult(
-            model=model,
-            scaler=scaler,
-            model_source=candidate_base.model_source,
-            manifest=manifest,
-            evaluation=evaluation,
-            final_loss=final_loss,
-        )
-
-    def _seed(self) -> None:
-        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        np.random.seed(self._settings.random_seed)
-        torch.manual_seed(self._settings.random_seed)
-        torch.use_deterministic_algorithms(True, warn_only=True)
-
-    @staticmethod
-    def _fit_scaler(dataset: TrainingDataset) -> StandardScaler:
-        observations = np.concatenate(
-            [
-                scope.training_observations
-                for scope in dataset.training_scopes
-                if scope.training_observations is not None
-            ],
-            axis=0,
-        )
-        transformed = np.log1p(observations)
-        if not np.isfinite(transformed).all():
-            raise TrainingDataError("training observations are not finite")
-        return StandardScaler().fit(transformed)
+    """Shared tensor preparation and prediction for the traffic-forecasting workload."""
 
     @staticmethod
     def _training_tensors(
@@ -353,75 +235,6 @@ class LocalTrainer:
                 dtype=torch.float32,
             ),
             torch.as_tensor(transformed_targets, dtype=torch.float32),
-        )
-
-    def _evaluate(
-        self,
-        current: LoadedBundle,
-        candidate: torch.nn.Module,
-        candidate_scaler: StandardScaler,
-        dataset: TrainingDataset,
-    ) -> CandidateEvaluation:
-        evaluations = []
-        current_error = current_actual = 0.0
-        candidate_error = candidate_actual = 0.0
-        for scope in dataset.evaluation_scopes:
-            current_prediction = self._predict(
-                current.model,
-                current.scaler,
-                scope,
-                dataset,
-                self._device,
-            )
-            candidate_prediction = self._predict(
-                candidate,
-                candidate_scaler,
-                scope,
-                dataset,
-                self._device,
-            )
-            expected = scope.validation_targets
-            if expected is None:
-                continue
-            current_metric = wape(expected, current_prediction)
-            candidate_metric = wape(expected, candidate_prediction)
-            current_error += current_metric.error_sum
-            current_actual += current_metric.actual_sum
-            candidate_error += candidate_metric.error_sum
-            candidate_actual += candidate_metric.actual_sum
-            evaluations.append(
-                ScopeEvaluation(
-                    scope_key=scope.scope_key,
-                    triggering_scope=scope.scope_key == dataset.triggering_scope_key,
-                    current=current_metric,
-                    candidate=candidate_metric,
-                    delta=candidate_metric.value - current_metric.value,
-                )
-            )
-        if not any(item.triggering_scope for item in evaluations):
-            raise TrainingDataError("triggering scope has no evaluation result")
-        aggregate_current = wape_sums(current_error, current_actual)
-        aggregate_candidate = wape_sums(candidate_error, candidate_actual)
-        reasons = []
-        if self._validation_settings.enforce_performance_gate:
-            trigger = next(item for item in evaluations if item.triggering_scope)
-            if trigger.candidate.value >= trigger.current.value:
-                reasons.append("triggering_scope_not_improved")
-            if aggregate_candidate.value >= aggregate_current.value:
-                reasons.append("aggregate_not_improved")
-            for item in evaluations:
-                if (
-                    not item.triggering_scope
-                    and item.delta > self._validation_settings.max_scope_wape_regression
-                ):
-                    reasons.append(f"scope_regression_exceeded:{item.scope_key}")
-        return CandidateEvaluation(
-            scopes=tuple(evaluations),
-            aggregate_current=aggregate_current,
-            aggregate_candidate=aggregate_candidate,
-            aggregate_delta=aggregate_candidate.value - aggregate_current.value,
-            accepted=not reasons,
-            rejection_reasons=tuple(reasons),
         )
 
     @staticmethod

@@ -23,9 +23,11 @@ from py_mtlf.config import (
 )
 from py_mtlf.core.fl_topology import StaticTopologyPlanner
 
+CLIENT = FLClientSettings(training_data={"collection_trigger": "consumer_subscription"})
+
 
 def test_defaults_use_confirmed_phase_one_values():
-    settings = Settings()
+    settings = Settings(federated_learning=FederatedLearningSettings(client=CLIENT))
 
     assert settings.server.binding_host == "127.0.0.1"
     assert settings.server.port == 9092
@@ -50,6 +52,7 @@ def test_workspace_must_not_overlap_durable_roots(tmp_path):
             storage=StorageSettings(artifact_root=workspace_root / "artifacts"),
             federated_learning=FederatedLearningSettings(
                 workspace_root=workspace_root,
+                client=CLIENT,
             ),
         )
 
@@ -61,6 +64,7 @@ def test_workspace_must_not_overlap_experiment_records(tmp_path):
         Settings(
             federated_learning=FederatedLearningSettings(
                 workspace_root=workspace_root,
+                client=CLIENT,
                 experiment_recording=ExperimentRecordingSettings(
                     directory=workspace_root / "records"
                 ),
@@ -74,6 +78,8 @@ def test_load_settings_resolves_experiment_recording_paths(tmp_path):
     config_path.write_text(
         """
 federated_learning:
+  client:
+    training_data: {collection_trigger: consumer_subscription}
   experiment_recording:
     directory: ../records
     validation:
@@ -119,6 +125,7 @@ def test_workspace_rejects_broad_cleanup_roots(workspace_root):
         Settings(
             federated_learning=FederatedLearningSettings(
                 workspace_root=workspace_root,
+                client=CLIENT,
             )
         )
 
@@ -233,14 +240,13 @@ def test_adrf_configured_endpoint_is_normalized():
     assert settings.configured_endpoint == "http://adrf.example:9888"
 
 
-@pytest.mark.parametrize("mode", ["local", "federated"])
-def test_runtime_accepts_supported_modes(mode):
-    assert RuntimeSettings(mode=mode.upper()).mode == mode
+def test_runtime_accepts_federated_mode():
+    assert RuntimeSettings(mode="FEDERATED").mode == "federated"
 
 
 @pytest.mark.parametrize(
     "mode",
-    ["coordinator", "fl_server", "fl_client", "root", "branch", "leaf"],
+    ["local", "coordinator", "fl_server", "fl_client", "root", "branch", "leaf"],
 )
 def test_runtime_rejects_unknown_and_role_modes(mode):
     with pytest.raises(ValidationError, match="runtime.mode"):
@@ -276,47 +282,26 @@ def test_federated_learning_settings_fail_fast(payload):
 
 
 @pytest.mark.parametrize(
-    ("mode", "server", "client", "local_training", "valid"),
+    ("server", "client", "valid"),
     [
-        ("local", None, None, {}, True),
-        ("local", FLServerSettings(), None, None, False),
+        (None, None, False),
+        (FLServerSettings(), None, False),
         (
-            "local",
             None,
             FLClientSettings(training_data={"collection_trigger": "consumer_subscription"}),
-            None,
-            False,
-        ),
-        ("federated", None, None, None, False),
-        ("federated", FLServerSettings(), None, None, False),
-        (
-            "federated",
-            None,
-            FLClientSettings(training_data={"collection_trigger": "consumer_subscription"}),
-            None,
             True,
         ),
         (
-            "federated",
             FLServerSettings(),
             FLClientSettings(training_data={"collection_trigger": "consumer_subscription"}),
-            None,
             True,
         ),
-        ("federated", FLServerSettings(), None, {}, False),
     ],
 )
-def test_runtime_engine_configuration_matrix(
-    mode,
-    server,
-    client,
-    local_training,
-    valid,
-):
+def test_runtime_engine_configuration_matrix(server, client, valid):
     payload = {
-        "runtime": {"mode": mode},
+        "runtime": {"mode": "federated"},
         "federated_learning": {"server": server, "client": client},
-        "local_training": local_training,
     }
     if valid:
         settings = Settings.model_validate(payload)
@@ -476,7 +461,6 @@ def test_federated_server_requires_single_active_process():
 @pytest.mark.parametrize(
     ("profile", "mode"),
     [
-        ("local.yaml", "local"),
         ("fl-server.yaml", "federated"),
         ("fl-client.yaml", "federated"),
         ("fl-server-client.yaml", "federated"),
@@ -513,7 +497,9 @@ def _setting(settings: Settings, dotted: str) -> float:
 
 @pytest.mark.parametrize("dotted", TIMEOUTS_VIA_GO)
 def test_default_timeouts_via_go_exceed_go_request_timeout(dotted):
-    assert _setting(Settings(), dotted) > GO_REQUEST_TIMEOUT_SECONDS
+    defaults = Settings(federated_learning=FederatedLearningSettings(client=CLIENT))
+
+    assert _setting(defaults, dotted) > GO_REQUEST_TIMEOUT_SECONDS
 
 
 @pytest.mark.parametrize("dotted", TIMEOUTS_VIA_GO)
