@@ -45,22 +45,6 @@ class MonitorRegistrationStore:
         with self._lock:
             return tuple(self._copy(resource) for resource in self._resources.values())
 
-    def find_for_subscription(
-        self,
-        subscription: MLModelMonitorSubscription,
-    ) -> MonitorRegistrationResource | None:
-        with self._lock:
-            for resource in self._resources.values():
-                registration = resource.representation
-                if (
-                    registration.model_id in subscription.model_ids
-                    and registration.ml_event == subscription.ml_event
-                    and registration.ml_event_filter == subscription.ml_event_filter
-                    and registration.target_ue == subscription.target_ue
-                ):
-                    return self._copy(resource)
-        return None
-
     @staticmethod
     def _copy(resource: MonitorRegistrationResource) -> MonitorRegistrationResource:
         return MonitorRegistrationResource(

@@ -24,7 +24,6 @@ class ScopePolicyState:
     reference: deque[float]
     hits: deque[bool]
     last_update: datetime
-    report_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -195,7 +194,6 @@ class AccuracyPolicy:
             )
             self._scopes[(family_key, scope_key)] = state
         state.last_update = now
-        state.report_count += 1
 
         baseline_ready = len(state.reference) >= self._settings.min_reference_samples
         mean = fmean(state.reference) if state.reference else 0.0
@@ -270,24 +268,6 @@ class AccuracyPolicy:
                 expected_scope_keys=set(expected_scope_keys),
                 adopted_scope_keys=set(),
             )
-
-    def restore_generation(
-        self,
-        family_key: FamilyKey,
-        previous_version: ModelVersionKey,
-        current_version: ModelVersionKey,
-        expected_scope_keys: tuple[str, ...],
-    ) -> None:
-        """Restore a durable cutover and keep new retraining suppressed."""
-
-        self.begin_generation(
-            family_key,
-            previous_version,
-            current_version,
-            expected_scope_keys,
-        )
-        with self._lock:
-            self._in_flight.add(family_key)
 
     def active_scope_keys(self, family_key: FamilyKey) -> tuple[str, ...]:
         with self._lock:

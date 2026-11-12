@@ -223,9 +223,9 @@ max-public-methods = 20
 "tests/test_publication.py" = [
     "SLF001",  # 16 private-member accesses; U6
 ]
-# covers runtime.mode and the removed consistency mechanisms (U1)
+# reaches into app wiring internals; rewritten during the final cleanup (U6)
 "tests/test_runtime_modes.py" = [
-    "SLF001",  # 10 private-member accesses; U1
+    "SLF001",  # 9 private-member accesses; U6
 ]
 # covers the dataset builder; rewritten during the final cleanup (U6)
 "tests/test_training_data.py" = [

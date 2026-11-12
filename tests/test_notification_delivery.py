@@ -138,7 +138,7 @@ def test_retry_coalesces_to_latest_promoted_artifact(
     )
     assert dispatcher.reconcile_family(family_key) == 1
     allow_first.set()
-    wait_until(lambda: dispatcher.delivered_version(resource.subscription_id) is not None)
+    wait_until(lambda: len(requests) == 2)
     dispatcher.shutdown()
 
     assert promoted.generation == 2
@@ -203,7 +203,6 @@ def test_deleted_resource_cancels_retry(
     dispatcher.shutdown()
 
     assert calls == 1
-    assert dispatcher.delivered_version(resource.subscription_id) is None
 
 
 def test_repeated_enqueue_does_not_redeliver_unchanged_model(

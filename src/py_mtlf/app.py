@@ -138,19 +138,6 @@ def create_app(
         ),
     )
 
-    def resume_published_cutover(publication_record, model) -> None:
-        family_key = seed_catalog.family_key_for_id(publication_record.family_id)
-        if publication_record.previous_model_id is not None:
-            accuracy_policy.restore_generation(
-                family_key,
-                seed_catalog.version_key_for_id(publication_record.previous_model_id),
-                model.version_key,
-                publication_record.required_cutover_scopes,
-            )
-        provision_notifications.reconcile_family(family_key)
-        if not publication_record.required_cutover_scopes:
-            accuracy_policy.complete_retrain(family_key)
-
     publication = PublicationCoordinator(
         settings.publication,
         model_state,
@@ -159,7 +146,6 @@ def create_app(
         fl_workspace,
         adrf_resolver,
         nwdaf_context,
-        on_published=resume_published_cutover,
     )
     fl_server_holder: dict[str, FLServerEngine] = {}
 

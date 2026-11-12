@@ -7,6 +7,7 @@ from nwdaf_context import context_client, recovering_context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
+from py_mtlf.core import notification_delivery
 from py_mtlf.core.artifacts import ArtifactRepository
 
 
@@ -277,7 +278,9 @@ def test_provision_notification_never_follows_go_redirect(
             json=_subscription(immediate=False),
         )
         assert response.status_code == 201
-        app.state.provision_notifications._deliver(enqueued[0])
+        dispatcher = app.state.provision_notifications
+        with notification_delivery.httpx.Client(follow_redirects=False) as http:
+            dispatcher._post(http, enqueued[0], dispatcher._payload(enqueued[0]))
 
     assert len(requested) == 1
     assert requested[0] == (

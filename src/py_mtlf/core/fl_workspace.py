@@ -21,12 +21,10 @@ import torch
 from py_mtlf.config import ArtifactSettings, FederatedLearningSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl_artifacts import (
-    ArtifactRole,
     FLArtifactContract,
-    RoundGlobalArtifact,
     validate_fl_artifact_manifest,
 )
-from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id, normalize_plan_id
+from py_mtlf.core.fl_hierarchy import normalize_plan_id
 from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.workloads import (
     IMAGE_CLASSIFICATION_EVENT,
@@ -42,19 +40,11 @@ class FLWorkspaceError(RuntimeError):
     pass
 
 
-class FLArtifactUnavailableError(FLWorkspaceError):
-    pass
-
-
 class FLArtifactIntegrityError(FLWorkspaceError):
     pass
 
 
 class FLArtifactContractError(FLWorkspaceError):
-    pass
-
-
-class FLArtifactIdentityError(FLWorkspaceError):
     pass
 
 
@@ -304,9 +294,6 @@ class FLWorkspace:
             self._register_owned_directory(owner_plan_id, directory.parent)
         return DownloadedArchive(metadata=artifact, validated=validated)
 
-    def inspect_artifact(self, artifact: ArtifactMetadata) -> ValidatedArchive:
-        return self._validate_archive(artifact.path)
-
     def release_plan(self, plan_id: str) -> None:
         self.cleanup_expired()
         normalized = normalize_plan_id(plan_id)
@@ -322,104 +309,6 @@ class FLWorkspace:
         failures = self._release_directories(directories)
         if failures:
             raise FLWorkspaceError("FL plan workspace release failed")
-
-    def claim_artifact(self, owner_plan_id: str, artifact: ArtifactMetadata) -> None:
-        try:
-            relative = artifact.path.resolve().relative_to(self._root.resolve())
-        except ValueError as error:
-            raise FLWorkspaceError("FL artifact is outside the workspace") from error
-        if len(relative.parts) < 2:
-            raise FLWorkspaceError("FL artifact has no process directory")
-        self._register_owned_directory(owner_plan_id, self._root / relative.parts[0])
-
-    def republish_validation_candidate(
-        self,
-        *,
-        source: ArtifactMetadata,
-        plan_id: str,
-        participant_id: str,
-        round_indicator: int,
-    ) -> FLWorkspaceArtifact:
-        normalized_plan = normalize_plan_id(plan_id)
-        normalized_participant = normalize_nf_instance_id(participant_id)
-        if round_indicator < 0:
-            raise ValueError("validation round indicator must be non-negative")
-        try:
-            expected_digest = _artifact_url_digest(source.url)
-        except RuntimeError as error:
-            raise FLArtifactIntegrityError(str(error)) from error
-        actual_digest = _hash_file(source.path)
-        if source.key != expected_digest or actual_digest != expected_digest:
-            raise FLArtifactIntegrityError(
-                "validation candidate URL, metadata, and archive digest do not match"
-            )
-        validated = self._validate_archive(source.path)
-        if not isinstance(validated.contract, RoundGlobalArtifact):
-            raise FLArtifactContractError(
-                "validation candidate is not a ROUND_GLOBAL artifact"
-            )
-
-        directory = (
-            self._root
-            / normalized_plan
-            / normalized_participant
-            / str(round_indicator)
-            / ArtifactRole.ROUND_GLOBAL.value
-        )
-        destination = directory / f"{expected_digest}.tar.gz"
-        temporary: Path | None = None
-        try:
-            directory.mkdir(parents=True, exist_ok=True)
-            if destination.exists():
-                if _hash_file(destination) != expected_digest:
-                    raise FLArtifactIntegrityError(
-                        "existing validation candidate conflicts with digest"
-                    )
-            else:
-                file_descriptor, temporary_name = tempfile.mkstemp(
-                    prefix=".validation-candidate-",
-                    suffix=".tar.gz",
-                    dir=directory,
-                )
-                os.close(file_descriptor)
-                temporary = Path(temporary_name)
-                shutil.copyfile(source.path, temporary)
-                if _hash_file(temporary) != expected_digest:
-                    raise FLArtifactIntegrityError(
-                        "republished validation candidate changed archive bytes"
-                    )
-                os.replace(temporary, destination)
-        except FLWorkspaceError:
-            raise
-        except OSError as error:
-            raise FLWorkspaceError(
-                "validation candidate publication workspace operation failed"
-            ) from error
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-        self._register_owned_directory(normalized_plan, directory.parents[2])
-
-        url = (
-            f"{self._base_url}/internal/v1/fl-artifacts/{quote(normalized_plan)}/"
-            f"{quote(normalized_participant)}/{round_indicator}/"
-            f"{ArtifactRole.ROUND_GLOBAL.value}/{expected_digest}"
-        )
-        if url == source.url:
-            raise FLArtifactIdentityError(
-                "Branch validation candidate URL must differ from the Root URL"
-            )
-        return FLWorkspaceArtifact(
-            process_id=normalized_plan,
-            participant_id=normalized_participant,
-            round_indicator=round_indicator,
-            role=ArtifactRole.ROUND_GLOBAL.value,
-            digest=expected_digest,
-            path=destination,
-            url=url,
-            manifest=validated.manifest,
-            contract=validated.contract,
-        )
 
     def _validate_archive(self, path: Path) -> ValidatedArchive:
         extracted = 0

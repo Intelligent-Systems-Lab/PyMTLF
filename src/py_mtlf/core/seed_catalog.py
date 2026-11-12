@@ -62,9 +62,6 @@ class VersionIndexEntry:
     current: bool
 
 
-SeedModel = CatalogModel
-
-
 class ModelCatalog:
     """In-memory family catalog with provider-wide, non-reused version IDs."""
 
@@ -211,10 +208,6 @@ class ModelCatalog:
         with self._lock:
             entry = self._version_index.get(version_key)
             return entry.family_key if entry is not None else None
-
-    def version_entry(self, version_key: ModelVersionKey) -> VersionIndexEntry | None:
-        with self._lock:
-            return self._version_index.get(version_key)
 
     def snapshot(self) -> tuple[CatalogModel, ...]:
         with self._lock:

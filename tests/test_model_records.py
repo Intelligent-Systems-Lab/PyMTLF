@@ -8,8 +8,6 @@ from py_mtlf.core.model_records import (
     DurableModelStateRepository,
     ModelCatalogRecord,
     PendingPublication,
-    initialize_seed_catalog,
-    validate_catalog_publications,
 )
 
 DIGEST_A = "a" * 64
@@ -29,6 +27,16 @@ def seed_revision(model_id: int, previous: int | None = None) -> dict[str, objec
     }
 
 
+def seed_catalog(model_id: int) -> ModelCatalogRecord:
+    return ModelCatalogRecord.model_validate(
+        {
+            "latestModelId": model_id,
+            "nextModelId": model_id + 1,
+            "revisions": [seed_revision(model_id)],
+        }
+    )
+
+
 def validation_evidence() -> list[dict[str, object]]:
     now = datetime.now(UTC)
     return [
@@ -46,18 +54,6 @@ def validation_evidence() -> list[dict[str, object]]:
             "candidate": {"absolute_error_sum": 1, "absolute_actual_sum": 10},
         }
     ]
-
-
-def test_seed_initialization_builds_first_durable_revision() -> None:
-    catalog = initialize_seed_catalog(
-        model_unique_id=3,
-        artifact_key=DIGEST_A,
-        created_at=datetime.now(UTC),
-    )
-    assert catalog.latest_model_id == 3
-    assert catalog.next_model_id == 4
-    assert catalog.revisions[0].origin == "SEED"
-    assert ModelCatalogRecord.model_validate_json(catalog.model_dump_json()) == catalog
 
 
 def test_catalog_rejects_removed_schema_marker_and_revision_cycle() -> None:
@@ -158,26 +154,10 @@ def test_store_accepted_journal_requires_record_locators() -> None:
     publication = PendingPublication.model_validate(values)
     assert publication.state == "STORE_ACCEPTED"
 
-    catalog = initialize_seed_catalog(
-        model_unique_id=1,
-        artifact_key=DIGEST_A,
-        created_at=datetime.now(UTC),
-    )
-    catalog = catalog.model_copy(update={"next_model_id": 3})
-    validate_catalog_publications(catalog, (publication,))
-    with pytest.raises(ValueError, match="greater than every reserved"):
-        validate_catalog_publications(
-            catalog.model_copy(update={"next_model_id": 2}),
-            (publication,),
-        )
 
 
 def test_durable_model_state_repository_atomically_survives_restart(tmp_path) -> None:
-    catalog = initialize_seed_catalog(
-        model_unique_id=3,
-        artifact_key=DIGEST_A,
-        created_at=datetime.now(UTC),
-    )
+    catalog = seed_catalog(3)
     initial = DurableModelState(
         lastAllocatedModelId=3,
         families={"family-a": catalog},
@@ -225,11 +205,7 @@ def test_durable_publication_preserves_hierarchy_validation_evidence(tmp_path) -
             "updatedAt": datetime.now(UTC),
         }
     )
-    catalog = initialize_seed_catalog(
-        model_unique_id=3,
-        artifact_key=DIGEST_A,
-        created_at=datetime.now(UTC),
-    ).model_copy(update={"next_model_id": 5})
+    catalog = seed_catalog(3).model_copy(update={"next_model_id": 5})
     initial = DurableModelState(
         lastAllocatedModelId=4,
         families={"family-a": catalog},

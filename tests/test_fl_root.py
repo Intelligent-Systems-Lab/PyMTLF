@@ -819,7 +819,6 @@ def test_protocol_root_stores_before_round_dispatch_and_cleans_record(tmp_path):
     assert round_kwargs["round_input_model"].model_unique_id == 77
     assert round_kwargs["round_input_model"].model_adrf == stored.wire_reference
     distribution.cleanup.assert_called_once_with(completed.plan_id, 0)
-    workspace.republish_validation_candidate.assert_not_called()
     server.close_hierarchy_training.assert_called_once_with(process_id)
     workspace.release_plan.assert_not_called()
     coordinator.close()
@@ -895,11 +894,6 @@ def test_protocol_root_replaces_failed_branch_without_retained_result(tmp_path):
         for index, path in enumerate(aggregate_paths)
     ]
     artifacts.publish_round_input.side_effect = round_inputs
-    workspace.republish_validation_candidate.return_value = SimpleNamespace(
-        digest="9" * 64,
-        path=tmp_path / "handoff.tar.gz",
-        url="http://root.example/handoff",
-    )
 
     def report(branch_id, leaf_ids):
         return NwdafMLModelTrainNotif(
@@ -1165,7 +1159,6 @@ def test_protocol_root_rejected_attempt_reuses_last_committed_model_and_final_ag
     first_source = artifacts.publish_round_input.call_args_list[0].kwargs["base"]
     second_source = artifacts.publish_round_input.call_args_list[1].kwargs["base"]
     assert second_source is first_source
-    workspace.republish_validation_candidate.assert_not_called()
     assert [call.args[1] for call in distribution.cleanup.call_args_list] == [0, 1]
     coordinator.close()
     recorder.close()
@@ -1231,11 +1224,6 @@ def test_protocol_root_continues_while_replacement_prepares_and_adopts_next_coho
             )
         )
     artifacts.publish_round_input.side_effect = round_inputs
-    workspace.republish_validation_candidate.return_value = SimpleNamespace(
-        digest="9" * 64,
-        path=tmp_path / "parallel-handoff.tar.gz",
-        url="http://root.example/parallel-handoff",
-    )
 
     def report(branch_id, leaf_ids):
         return NwdafMLModelTrainNotif(
@@ -1458,11 +1446,6 @@ def test_protocol_root_reparents_confirmed_leaves_without_rebuilding_other_edges
             )
         )
     artifacts.publish_round_input.side_effect = round_inputs
-    workspace.republish_validation_candidate.return_value = SimpleNamespace(
-        digest="9" * 64,
-        path=tmp_path / "reparent-handoff.tar.gz",
-        url="http://root.example/reparent-handoff",
-    )
     server.collect_hierarchy_preparation.side_effect = lambda process_id: (
         two_group_preparation_collection(server, process_id)
     )

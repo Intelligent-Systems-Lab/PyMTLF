@@ -6,7 +6,6 @@ import pytest
 from conftest import build_bundle
 
 from py_mtlf.core.artifacts import (
-    ArtifactConflictError,
     ArtifactRepository,
     InvalidArtifactError,
 )
@@ -26,23 +25,7 @@ def test_publish_is_content_addressed_and_idempotent(settings, bundle_path):
     assert first == second
     assert first.key == hashlib.sha256(bundle_path.read_bytes()).hexdigest()
     assert first.path.read_bytes() == bundle_path.read_bytes()
-    assert repository.inventory() == [first]
-
-
-def test_protected_delete_requires_unreferenced_key(settings, bundle_path):
-    repository = ArtifactRepository(
-        settings.storage.artifact_root,
-        settings.artifact,
-        settings.external_server.base_url,
-    )
-    repository.open()
-    artifact = repository.publish(bundle_path)
-
-    with pytest.raises(ArtifactConflictError):
-        repository.protected_delete(artifact.key, {artifact.key})
-
-    assert repository.protected_delete(artifact.key, set())
-    assert not repository.protected_delete(artifact.key, set())
+    assert repository.metadata(first.key) == first
 
 
 def test_reopen_retains_published_artifact(settings, bundle_path):
@@ -62,7 +45,6 @@ def test_reopen_retains_published_artifact(settings, bundle_path):
     reopened.open()
 
     assert reopened.metadata(artifact.key) == artifact
-    assert reopened.inventory() == [artifact]
 
 
 def test_publish_rejects_unsafe_or_unexpected_entry(settings, tmp_path):

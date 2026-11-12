@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,7 +76,6 @@ class PublicationCoordinator:
         adrf_resolver: AdrfResolver,
         nwdaf_context: NwdafContextClient,
         client: httpx.Client | None = None,
-        on_published: Callable[[PendingPublication, CatalogModel], None] | None = None,
     ) -> None:
         self._settings = settings
         self._state = state
@@ -86,7 +84,6 @@ class PublicationCoordinator:
         self._workspace = workspace
         self._adrf_resolver = adrf_resolver
         self._nwdaf_context = nwdaf_context
-        self._on_published = on_published or (lambda _publication, _model: None)
         self._loader = TrustedBundleLoader()
         self._client = client or httpx.Client(
             timeout=settings.request_timeout_seconds,
@@ -94,38 +91,17 @@ class PublicationCoordinator:
         )
         self._owns_client = client is None
         self._condition = threading.Condition(threading.RLock())
-        self._advance_lock = threading.RLock()
         self._closing = False
-        self._recovery_enabled = False
-        self._worker: threading.Thread | None = None
-        self._announced: set[str] = set()
 
     def open(self) -> None:
         self._settings.directory.mkdir(parents=True, exist_ok=True)
         with self._condition:
             self._closing = False
 
-    def resume(self) -> None:
-        with self._condition:
-            if self._worker is None:
-                self._worker = threading.Thread(
-                    target=self._recovery_loop,
-                    name="model-publication-reconciler",
-                    daemon=True,
-                )
-                self._worker.start()
-            self._recovery_enabled = True
-            self._condition.notify_all()
-
     def stop(self) -> None:
         with self._condition:
             self._closing = True
             self._condition.notify_all()
-            worker = self._worker
-        if worker is not None:
-            worker.join(timeout=self._settings.request_timeout_seconds + 1)
-        with self._condition:
-            self._worker = None
 
     def close(self) -> None:
         self.stop()
@@ -137,10 +113,7 @@ class PublicationCoordinator:
         delay = self._settings.retry_interval_seconds
         while True:
             try:
-                with self._advance_lock:
-                    publication, model = self._advance(publication)
-                with self._condition:
-                    self._announced.add(publication.publication_id)
+                publication, model = self._advance(publication)
                 return model
             except RecoverablePublicationError as error:
                 publication = self._record_retry(publication.publication_id, error)
@@ -627,19 +600,6 @@ class PublicationCoordinator:
         )
         return publication, model
 
-    def _announce(self, publication: PendingPublication, model: CatalogModel) -> None:
-        with self._condition:
-            if publication.publication_id in self._announced:
-                return
-        try:
-            self._on_published(publication, model)
-        except Exception as error:
-            raise RecoverablePublicationError(
-                "published model handoff to cutover reconciliation failed"
-            ) from error
-        with self._condition:
-            self._announced.add(publication.publication_id)
-
     def _record_retry(
         self,
         publication_id: str,
@@ -702,82 +662,6 @@ class PublicationCoordinator:
             )
 
         self._state.update(update)
-
-    def _recovery_loop(self) -> None:
-        delay = self._settings.retry_interval_seconds
-        while True:
-            with self._condition:
-                while not self._closing and not self._recovery_enabled:
-                    self._condition.wait()
-                if self._closing:
-                    return
-            recoverable = [
-                item
-                for item in self._state.snapshot().pending_publications
-                if item.state
-                not in {
-                    PublicationState.COMPLETE,
-                    PublicationState.FAILED_TERMINAL,
-                }
-                and item.publication_id not in self._announced
-            ]
-            if not recoverable:
-                with self._condition:
-                    self._condition.wait()
-                delay = self._settings.retry_interval_seconds
-                continue
-            made_progress = False
-            for publication in recoverable:
-                try:
-                    with self._advance_lock:
-                        publication = next(
-                            (
-                                item
-                                for item in self._state.snapshot().pending_publications
-                                if item.publication_id == publication.publication_id
-                            ),
-                            publication,
-                        )
-                        if publication.state in {
-                            PublicationState.COMPLETE,
-                            PublicationState.FAILED_TERMINAL,
-                        }:
-                            continue
-                        with self._condition:
-                            if publication.publication_id in self._announced:
-                                continue
-                        if publication.state not in {
-                            PublicationState.CATALOG_COMMITTED,
-                            PublicationState.CUTOVER_PENDING,
-                        }:
-                            self._catalog.restore_reserved_version(
-                                self._catalog.family_key_for_id(publication.family_id),
-                                publication.reserved_model_id,
-                            )
-                        publication, model = self._advance(publication)
-                    self._announce(publication, model)
-                    made_progress = True
-                except RecoverablePublicationError as error:
-                    self._record_retry(publication.publication_id, error)
-                    logger.warning(
-                        "Durable publication recovery will retry publication_id=%s error=%s",
-                        publication.publication_id,
-                        error,
-                    )
-                except Exception as error:
-                    self._mark_terminal(publication.publication_id, error)
-                    logger.exception(
-                        "Durable ML model publication recovery failed terminally publication_id=%s",
-                        publication.publication_id,
-                    )
-            if made_progress:
-                delay = self._settings.retry_interval_seconds
-                continue
-            with self._condition:
-                if self._closing:
-                    return
-                self._condition.wait(timeout=delay)
-            delay = min(delay * 2, self._settings.retry_max_interval_seconds)
 
     def _go_base(self) -> str:
         return self._nwdaf_context.get().internal_api_root

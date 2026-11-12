@@ -101,10 +101,6 @@ class ProvisionNotificationDispatcher:
             self.enqueue(resource)
         return len(resources)
 
-    def delivered_version(self, subscription_id: str) -> DeliveryVersion | None:
-        with self._condition:
-            return self._delivered.get(subscription_id)
-
     def cancel(self, subscription_id: str) -> None:
         with self._condition:
             self._desired.pop(subscription_id, None)
@@ -121,18 +117,6 @@ class ProvisionNotificationDispatcher:
             executor.shutdown(wait=True, cancel_futures=True)
         with self._condition:
             self._active.clear()
-
-    def _deliver(self, resource: ProvisionResource) -> int:
-        """Perform one synchronous delivery attempt for focused contract tests."""
-        payload = self._payload(resource)
-        if not payload:
-            return 0
-        with httpx.Client(
-            timeout=self._settings.request_timeout_seconds,
-            follow_redirects=False,
-        ) as client:
-            response = self._post(client, resource, payload)
-        return response.status_code
 
     def _deliver_loop(self, subscription_id: str) -> None:
         attempt = 0

@@ -24,12 +24,6 @@
       "reason": "2671 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
     },
     {
-      "path": "src/py_mtlf/core/fl_workspace.py",
-      "rule": "file-lines",
-      "max": 928,
-      "reason": "928 lines now: workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup; removed by U6"
-    },
-    {
       "path": "tests/test_fl_client.py",
       "rule": "file-lines",
       "max": 2333,
@@ -228,13 +222,6 @@
       "function": "FLServerEngine._evaluate_final_validation",
       "max": 112,
       "reason": "112 lines now: flat _run and hierarchy methods are replaced by FLProcedure; removed by U4"
-    },
-    {
-      "path": "src/py_mtlf/core/fl_workspace.py",
-      "rule": "function-lines",
-      "function": "FLWorkspace.republish_validation_candidate",
-      "max": 89,
-      "reason": "89 lines now: test-only code (O-03) is deleted; removed by U1"
     },
     {
       "path": "src/py_mtlf/core/fl_workspace.py",

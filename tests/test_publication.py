@@ -1,5 +1,4 @@
 import json
-import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -272,50 +271,6 @@ def test_store_in_flight_probes_existing_record_without_reposting():
     client.close()
 
 
-@pytest.mark.harness_logs("model_published")
-def test_restart_reannounces_cutover_pending_publication():
-    cutover = pending_publication().model_copy(
-        update={
-            "state": PublicationState.CUTOVER_PENDING,
-            "selected_adrf_target": "http://adrf.example",
-            "selected_adrf_instance_id": ADRF_ID,
-            "store_trans_id": "store-a",
-            "resource_location": (
-                "http://adrf.example/nadrf-mlmodelmanagement/v1/mlmodel-store-records/store-a"
-            ),
-        }
-    )
-    state = Mock()
-    state.snapshot.return_value = SimpleNamespace(pending_publications=(cutover,))
-    catalog = Mock()
-    catalog.family_key_for_id.return_value = cutover.family_id
-    model = Mock(model_id=cutover.reserved_model_id)
-    catalog.current.return_value = model
-    announced = threading.Event()
-    coordinator = PublicationCoordinator(
-        PublicationSettings(
-            retry_interval_seconds=0.01,
-            retry_max_interval_seconds=0.02,
-        ),
-        state,
-        catalog,
-        Mock(),
-        Mock(),
-        Mock(),
-        nwdaf_context_client(),
-        httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500))),
-        on_published=lambda publication, current: announced.set(),
-    )
-
-    coordinator.open()
-    try:
-        assert coordinator._worker is None
-        coordinator.resume()
-        assert announced.wait(timeout=1)
-    finally:
-        coordinator.close()
-
-
 def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path):
     state = Mock()
     coordinator = PublicationCoordinator(
@@ -331,8 +286,6 @@ def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path)
 
     coordinator.open()
     try:
-        assert coordinator._worker is None
-        assert coordinator._recovery_enabled is False
         state.snapshot.assert_not_called()
         state.update.assert_not_called()
     finally:

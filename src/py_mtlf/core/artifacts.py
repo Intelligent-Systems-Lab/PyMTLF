@@ -120,15 +120,6 @@ class ArtifactRepository:
             url=f"{self._base_url}/internal/v1/artifacts/{key}",
         )
 
-    def inventory(self) -> list[ArtifactMetadata]:
-        artifacts = []
-        if not self._root.exists():
-            return artifacts
-        for path in sorted(self._root.glob("[0-9a-f][0-9a-f]/*")):
-            if path.is_file() and SHA256_PATTERN.fullmatch(path.name):
-                artifacts.append(self.metadata(path.name))
-        return artifacts
-
     def manifest(self, key: str) -> dict[str, object]:
         metadata = self.metadata(key)
         try:
@@ -143,16 +134,6 @@ class ArtifactRepository:
         if not isinstance(value, dict):
             raise InvalidArtifactError("artifact manifest must contain an object")
         return value
-
-    def protected_delete(self, key: str, protected_keys: set[str]) -> bool:
-        self._validate_key(key)
-        if key in protected_keys:
-            raise ArtifactConflictError("artifact is protected by durable state")
-        path = self._path_for_key(key)
-        if not path.exists():
-            return False
-        path.unlink()
-        return True
 
     def _path_for_key(self, key: str) -> Path:
         self._validate_key(key)
@@ -289,6 +270,7 @@ class ArtifactRepository:
             except WorkloadContractError as exc:
                 raise InvalidArtifactError(str(exc)) from exc
         return config
+
     @staticmethod
     def _fsync_directory(path: Path) -> None:
         try:

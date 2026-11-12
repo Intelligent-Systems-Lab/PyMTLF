@@ -452,31 +452,3 @@ def wape(components: WapeComponents) -> float | None:
         return None
     return components.absolute_error_sum / components.absolute_actual_sum
 
-
-class TensorStateEntry(ArtifactContractModel):
-    name: str = Field(min_length=1)
-    shape: tuple[int, ...]
-    dtype: str = Field(min_length=1)
-    floating: bool
-
-
-def validate_tensor_compatibility(
-    base: tuple[TensorStateEntry, ...],
-    candidate: tuple[TensorStateEntry, ...],
-) -> None:
-    """Validate the state contract before a later FedAvg implementation uses it."""
-
-    if len({entry.name for entry in base}) != len(base):
-        raise ValueError("base tensor names must be unique")
-    if len({entry.name for entry in candidate}) != len(candidate):
-        raise ValueError("candidate tensor names must be unique")
-    if len(base) != len(candidate):
-        raise ValueError("candidate tensor state does not match the base model")
-    for base_entry, candidate_entry in zip(base, candidate, strict=True):
-        if (
-            base_entry.name != candidate_entry.name
-            or base_entry.shape != candidate_entry.shape
-            or base_entry.dtype != candidate_entry.dtype
-            or base_entry.floating != candidate_entry.floating
-        ):
-            raise ValueError("candidate tensor contract does not match the base model")

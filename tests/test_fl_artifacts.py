@@ -7,11 +7,9 @@ from py_mtlf.core.fl_artifacts import (
     FinalModelArtifact,
     RoundInputArtifact,
     RoundLocalArtifact,
-    TensorStateEntry,
     WapeComponents,
     validate_fl_artifact,
     validate_fl_artifact_manifest,
-    validate_tensor_compatibility,
     wape,
 )
 
@@ -413,16 +411,3 @@ def test_complete_manifest_projection_rejects_incompatible_role_fields() -> None
     }
     with pytest.raises(ValueError, match="incompatible fields"):
         validate_fl_artifact_manifest(manifest)
-
-
-def test_tensor_compatibility_accepts_values_but_rejects_contract_changes() -> None:
-    base = (
-        TensorStateEntry(name="weight", shape=(2, 2), dtype="float32", floating=True),
-        TensorStateEntry(
-            name="num_batches_tracked", shape=(), dtype="int64", floating=False
-        ),
-    )
-    validate_tensor_compatibility(base, base)
-    changed = (base[0].model_copy(update={"shape": (3, 2)}), base[1])
-    with pytest.raises(ValueError, match="tensor contract"):
-        validate_tensor_compatibility(base, changed)

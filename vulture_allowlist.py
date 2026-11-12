@@ -71,13 +71,6 @@ _.cutover  # unused variable
 # config.py: permanent, called from run.py and tools/, outside the scanned src/
 _.load_settings  # unused function
 
-# core/accuracy_policy.py: field written but never read in src/; removed by U1
-_.report_count  # unused variable
-
-# core/artifacts.py: called only from tests (O-03); removed by U1
-_.inventory  # unused method
-_.protected_delete  # unused method
-
 # core/bundle_builder.py, core/fl_workspace.py, core/seed_import.py: permanent, assigned on
 #  tarfile.TarInfo, read by tarfile
 _.mtime  # unused attribute
@@ -89,15 +82,13 @@ _.gid  # unused attribute
 _.uname  # unused attribute
 _.gname  # unused attribute
 
-# core/fl_artifacts.py: field written but never read in src/; removed by U1
+# core/fl_artifacts.py: permanent, artifact manifest fields validated with extra="forbid";
+#  peers write them and the deployment harnesses read artifact_role and model_identity
 _.local_artifact_digest  # unused variable
 _.lower_round_ind  # unused variable
 _.lower_global_artifact_digest  # unused variable
 _.artifact_role  # unused variable
 _.model_identity  # unused variable
-
-# core/fl_artifacts.py: called only from tests (O-03); removed by U1
-_.validate_tensor_compatibility  # unused function
 
 # core/fl_client.py: field written but never read in src/; removed by U3
 _.protocol_image_dataset  # unused variable
@@ -129,47 +120,15 @@ _.termination_cleanup_failure  # unused variable
 # core/fl_server.py: no callers; removed by U4
 _._set_hierarchy_state  # unused method
 
-# core/fl_workspace.py: no callers; removed by U1
-_.FLArtifactUnavailableError  # unused class
-
-# core/fl_workspace.py: called only from tests (O-03); removed by U1
-_.inspect_artifact  # unused method
-
-# core/fl_workspace.py: no callers; removed by U1
-_.claim_artifact  # unused method
-
-# core/fl_workspace.py: called only from tests (O-03); removed by U1
-_.republish_validation_candidate  # unused method
-
-# core/image_classification.py: field written but never read in src/; removed by U1
+# core/image_classification.py: permanent, called and read from tools/evaluate_image_model.py,
+#  outside the scanned src/
 _.test_sample_count  # unused variable
 _.evaluated_at  # unused variable
-
-# core/image_classification.py: called only from tests (O-03); removed by U1
 _.evaluate  # unused method
 
-# core/model_records.py: called only from tests (O-03); removed by U1
-_.initialize_seed_catalog  # unused function
-_.validate_catalog_publications  # unused function
-
-# core/monitor_store.py: no callers; removed by U1
-_.find_for_subscription  # unused method
-
-# core/notification_delivery.py: field written but never read in src/; removed by U1
+# core/notification_delivery.py: permanent, compared through DeliveryVersion equality so a changed
+#  Provision subscription is delivered again
 _.resource_revision  # unused variable
-
-# core/notification_delivery.py: called only from tests (O-03); removed by U1
-_.delivered_version  # unused method
-_._deliver  # unused method
-
-# core/publication.py: called only from tests (O-03); removed by U1
-_.resume  # unused method
-
-# core/seed_catalog.py: field written but never read in src/; removed by U1
-_.SeedModel  # unused variable
-
-# core/seed_catalog.py: no callers; removed by U1
-_.version_entry  # unused method
 
 # core/seed_import.py: permanent, called from tools/import_seed_model.py, outside the scanned src/
 _.build_seed_bundle  # unused function
