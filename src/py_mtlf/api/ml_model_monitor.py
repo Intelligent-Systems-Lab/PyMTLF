@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
-from py_mtlf.api.problems import problem_response
+from py_mtlf.api.problems import context_unavailable_response, problem_response
 from py_mtlf.wire.internal_api import ML_MODEL_MONITOR_REGISTRATIONS_PATH, MONITOR_CALLBACK_PATH
 from py_mtlf.wire.ml_model_monitor import (
     MLModelMonitorNotification,
@@ -30,14 +30,15 @@ def create_monitor_registration(
             "consumerSetId resolution is not supported by this MTLF backend",
             cause="SERVICE_NOT_AVAILABLE",
         )
+    try:
+        api_root = request.app.state.nwdaf_context.get().api_root
+    except RuntimeError as error:
+        return context_unavailable_response(error)
     resource = request.app.state.monitor_registrations.create(payload)
     request.app.state.model_catalog.observe_external_model_ids({payload.model_id})
     request.app.state.accuracy_policy.record_registration(payload)
     request.app.state.monitor_reconciler.refresh()
-    location = (
-        request.app.state.nwdaf_context.get().api_root
-        + f"{ML_MODEL_MONITOR_REGISTRATIONS_PATH}/{resource.registration_id}"
-    )
+    location = f"{api_root}{ML_MODEL_MONITOR_REGISTRATIONS_PATH}/{resource.registration_id}"
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
         content=resource.representation.model_dump(

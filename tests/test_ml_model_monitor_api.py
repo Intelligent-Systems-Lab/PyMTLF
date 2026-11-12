@@ -1,5 +1,5 @@
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client
+from nwdaf_context import context_client, recovering_context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
@@ -66,6 +66,22 @@ def test_registration_resource_uses_standard_create_and_delete_semantics(setting
     assert deleted.status_code == 204
     assert missing.status_code == 404
     assert missing.headers["content-type"].startswith("application/problem+json")
+
+
+def test_registration_is_not_created_when_go_api_root_is_unavailable(settings):
+    context, recover = recovering_context_client()
+    app = create_app(settings, nwdaf_context_client=context)
+    with TestClient(app) as client:
+        rejected = client.post("/nnwdaf-mlmodelmonitor/v1/registrations", json=registration_body())
+        stored_after_rejection = app.state.monitor_registrations.snapshot()
+        recover()
+        created = client.post("/nnwdaf-mlmodelmonitor/v1/registrations", json=registration_body())
+
+    assert rejected.status_code == 503
+    assert rejected.headers["content-type"].startswith("application/problem+json")
+    assert stored_after_rejection == ()
+    assert created.status_code == 201
+    assert len(app.state.monitor_registrations.snapshot()) == 1
 
 
 def test_consumer_set_registration_is_rejected_before_resource_creation(settings):

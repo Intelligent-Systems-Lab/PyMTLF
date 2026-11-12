@@ -3,7 +3,7 @@ from uuid import UUID
 
 import httpx
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client
+from nwdaf_context import context_client, recovering_context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
@@ -201,6 +201,28 @@ def test_generic_seed_is_reported_once_for_multiple_covered_demands(
 
     assert response.status_code == 201
     assert len(response.json()["mLEventNotifs"]) == 1
+
+
+def test_provision_subscription_is_not_created_when_go_api_root_is_unavailable(settings):
+    context, recover = recovering_context_client()
+    app = create_app(settings, nwdaf_context_client=context)
+    with TestClient(app) as client:
+        rejected = client.post(
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
+            json=_subscription(immediate=False),
+        )
+        stored_after_rejection = app.state.provision_store.snapshot()
+        recover()
+        created = client.post(
+            "/nnwdaf-mlmodelprovision/v1/subscriptions",
+            json=_subscription(immediate=False),
+        )
+
+    assert rejected.status_code == 503
+    assert rejected.headers["content-type"].startswith("application/problem+json")
+    assert stored_after_rejection == ()
+    assert created.status_code == 201
+    assert len(app.state.provision_store.snapshot()) == 1
 
 
 def test_standard_route_validation_is_problem_details_400(settings):

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
-from py_mtlf.api.problems import problem_response
+from py_mtlf.api.problems import context_unavailable_response, problem_response
 from py_mtlf.core.provision_store import ProvisionResource
 from py_mtlf.core.seed_catalog import ModelCatalog
 from py_mtlf.wire.features import (
@@ -68,6 +68,10 @@ def create_ml_model_provision_subscription(
     payload: MLModelProvisionSubscription,
     request: Request,
 ) -> JSONResponse:
+    try:
+        api_root = request.app.state.nwdaf_context.get().api_root
+    except RuntimeError as error:
+        return context_unavailable_response(error)
     resource = request.app.state.provision_store.create(payload)
     immediate = bool(payload.event_request is not None and payload.event_request.immediate_report)
     response = _representation(
@@ -77,10 +81,7 @@ def create_ml_model_provision_subscription(
     )
     if not immediate:
         request.app.state.provision_notifications.enqueue(resource)
-    location = (
-        request.app.state.nwdaf_context.get().api_root
-        + f"{ML_MODEL_PROVISION_SUBSCRIPTIONS_PATH}/{resource.subscription_id}"
-    )
+    location = f"{api_root}{ML_MODEL_PROVISION_SUBSCRIPTIONS_PATH}/{resource.subscription_id}"
     return _json_response(response, status.HTTP_201_CREATED, location=location)
 
 

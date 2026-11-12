@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, Response
 
-from py_mtlf.api.problems import problem_response
+from py_mtlf.api.problems import context_unavailable_response, problem_response
 from py_mtlf.core.fl_client import FLClientCapacityError, FLClientResource
 from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH, TRAINING_CALLBACK_PATH
 from py_mtlf.wire.ml_model_training import (
@@ -140,6 +140,11 @@ def create_training_subscription(
 ) -> Response:
     if request.app.state.fl_client is None:
         return _role_unavailable("FL Client")
+    # Contract section 3.3: the backend builds Location from Go's external API root.
+    try:
+        api_root = request.app.state.nwdaf_context.get().api_root
+    except RuntimeError as error:
+        return context_unavailable_response(error)
     try:
         resource = request.app.state.fl_client.create(str(uuid4()), payload)
     except InvalidMessageError as error:
@@ -167,11 +172,7 @@ def create_training_subscription(
             str(error),
             cause="UNAVAILABLE_ML_MODEL_TRAINING_FOR_ALLEVENTS",
         )
-    # Contract section 3.3: the backend builds Location from Go's external API root.
-    location = (
-        request.app.state.nwdaf_context.get().api_root
-        + f"{ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH}/{resource.subscription_id}"
-    )
+    location = f"{api_root}{ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH}/{resource.subscription_id}"
     return _resource_response(resource, status.HTTP_201_CREATED, location=location)
 
 

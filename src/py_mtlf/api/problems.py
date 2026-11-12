@@ -1,3 +1,4 @@
+from fastapi import status
 from fastapi.responses import JSONResponse
 
 from py_mtlf.wire.ml_model import ProblemDetails
@@ -22,6 +23,16 @@ def validation_error_invalid_params(errors: list[dict]) -> list[dict[str, str]]:
             }
         )
     return invalid_params
+
+
+def context_unavailable_response(error: Exception) -> JSONResponse:
+    """The containing NWDAF's API root is needed for Location and could not be read."""
+    return problem_response(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "Service Unavailable",
+        str(error),
+        cause="SERVICE_NOT_AVAILABLE",
+    )
 
 
 def problem_response(

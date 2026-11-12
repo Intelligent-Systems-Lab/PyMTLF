@@ -3,6 +3,7 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
+from nwdaf_context import recovering_context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.config import FederatedLearningSettings, FLClientSettings, Settings
@@ -94,6 +95,23 @@ def test_training_create_returns_backend_owned_id_under_go_api_root(settings, tm
         assert duplicate.status_code == 403
 
 
+def test_training_create_creates_nothing_when_go_api_root_is_unavailable(settings, tmp_path):
+    configured = candidate_settings(settings, tmp_path)
+    context, recover = recovering_context_client(
+        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        api_root="http://nwdaf.example",
+    )
+    with TestClient(create_app(configured, nwdaf_context_client=context)) as client:
+        rejected = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=candidate_payload())
+        recover()
+        # A resource left behind by the rejected request would make this a duplicate (403).
+        created = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=candidate_payload())
+
+    assert rejected.status_code == 503
+    assert rejected.headers["content-type"].startswith("application/problem+json")
+    assert created.status_code == 201
+
+
 def test_receiving_create_records_actual_subscription_and_rejection(settings, tmp_path):
     configured = candidate_settings(settings, tmp_path)
     values = configured.model_dump(mode="python")
@@ -160,7 +178,7 @@ def test_training_requirements_failure_identifies_invalid_parameters(
         ),
     )
     configured = Settings.model_validate(payload)
-    with TestClient(create_app(configured)) as client:
+    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
         response = client.post(
             "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json={
