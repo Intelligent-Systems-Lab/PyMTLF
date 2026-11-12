@@ -490,6 +490,43 @@ def test_tracked_engine_profiles_are_valid(profile, mode):
     assert load_settings(path).runtime.mode == mode
 
 
+GO_REQUEST_TIMEOUT_SECONDS = 35
+TIMEOUTS_VIA_GO = [
+    "containing_nwdaf.request_timeout_seconds",
+    "notification.request_timeout_seconds",
+    "model_monitor.request_timeout_seconds",
+    "model_monitor.discovery_timeout_seconds",
+    "adrf.discovery_timeout_seconds",
+    "adrf.request_timeout_seconds",
+    "publication.request_timeout_seconds",
+    "dataset.fetch_timeout_seconds",
+    "federated_learning.request_timeout_seconds",
+]
+
+
+def _setting(settings: Settings, dotted: str) -> float:
+    value = settings
+    for name in dotted.split("."):
+        value = getattr(value, name)
+    return value
+
+
+@pytest.mark.parametrize("dotted", TIMEOUTS_VIA_GO)
+def test_default_timeouts_via_go_exceed_go_request_timeout(dotted):
+    assert _setting(Settings(), dotted) > GO_REQUEST_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("dotted", TIMEOUTS_VIA_GO)
+@pytest.mark.parametrize(
+    "profile",
+    sorted(path.name for path in (Path(__file__).parents[1] / "config").glob("*.yaml")),
+)
+def test_tracked_profile_timeouts_via_go_exceed_go_request_timeout(profile, dotted):
+    loaded = load_settings(Path(__file__).parents[1] / "config" / profile)
+
+    assert _setting(loaded, dotted) > GO_REQUEST_TIMEOUT_SECONDS
+
+
 def test_tracked_hierarchy_profile_references_a_valid_topology():
     path = Path(__file__).parents[1] / "config" / "fl-server-hierarchy.yaml"
     loaded = load_settings(path)

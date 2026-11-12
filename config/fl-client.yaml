@@ -20,7 +20,7 @@ runtime:
 
 containing_nwdaf:
   internal_api_root: "http://127.0.0.1:8091"
-  request_timeout_seconds: 30
+  request_timeout_seconds: 40
 
 storage:
   # Local immutable artifact cache used by backend infrastructure.
@@ -89,7 +89,7 @@ federated_learning:
 
 notification:
   # Delivery policy for preparation, delay, round, and validation callbacks.
-  request_timeout_seconds: 5
+  request_timeout_seconds: 40
   max_attempts: 3
   initial_backoff_seconds: 0.2
   max_backoff_seconds: 2
@@ -100,7 +100,7 @@ adrf:
   mode: "nrf"
   configured_endpoint: ""
   configured_nf_instance_id: ""
-  discovery_timeout_seconds: 30
+  discovery_timeout_seconds: 40
   request_timeout_seconds: 120
   retry_initial_backoff_seconds: 2
   retry_max_backoff_seconds: 30

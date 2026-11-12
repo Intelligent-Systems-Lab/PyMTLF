@@ -100,7 +100,7 @@ class RuntimeSettings(FrozenSettings):
 
 class ContainingNwdafSettings(FrozenSettings):
     internal_api_root: str = "http://127.0.0.1:8091"
-    request_timeout_seconds: float = Field(default=30, gt=0, le=3600)
+    request_timeout_seconds: float = Field(default=40, gt=0, le=3600)
 
     @field_validator("internal_api_root")
     @classmethod
@@ -512,7 +512,7 @@ class ModelProvisionSettings(FrozenSettings):
 
 
 class NotificationSettings(FrozenSettings):
-    request_timeout_seconds: float = Field(default=5.0, gt=0, le=300)
+    request_timeout_seconds: float = Field(default=40, gt=0, le=300)
     max_attempts: int = Field(default=3, ge=1, le=10)
     initial_backoff_seconds: float = Field(default=0.2, ge=0, le=60)
     max_backoff_seconds: float = Field(default=2.0, ge=0, le=300)
@@ -528,8 +528,8 @@ class ModelMonitorSettings(FrozenSettings):
     report_period_seconds: int = Field(default=90, gt=0)
     missed_report_threshold: int = Field(default=2, gt=0, le=20)
     watchdog_grace_seconds: int = Field(default=30, ge=0, le=3600)
-    request_timeout_seconds: float = Field(default=30, gt=0, le=300)
-    discovery_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    request_timeout_seconds: float = Field(default=40, gt=0, le=300)
+    discovery_timeout_seconds: float = Field(default=40, gt=0, le=300)
     retry_interval_seconds: float = Field(default=1, gt=0, le=300)
     retry_max_interval_seconds: float = Field(default=30, gt=0, le=600)
 
@@ -566,7 +566,7 @@ class AdrfSettings(FrozenSettings):
     mode: str = "nrf"
     configured_endpoint: str = ""
     configured_nf_instance_id: str = ""
-    discovery_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    discovery_timeout_seconds: float = Field(default=40, gt=0, le=300)
     request_timeout_seconds: float = Field(default=120, gt=0, le=600)
     retry_initial_backoff_seconds: float = Field(default=2, ge=0, le=60)
     retry_max_backoff_seconds: float = Field(default=30, gt=0, le=600)

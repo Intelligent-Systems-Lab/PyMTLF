@@ -20,7 +20,7 @@ runtime:
 
 containing_nwdaf:
   internal_api_root: "http://127.0.0.1:8091"
-  request_timeout_seconds: 30
+  request_timeout_seconds: 40
 
 storage:
   # Immutable, content-addressed completed-model bundles.
@@ -111,7 +111,7 @@ model_provision:
 
 notification:
   # Delivery policy for Model Provision notifications.
-  request_timeout_seconds: 5
+  request_timeout_seconds: 40
   max_attempts: 3
   initial_backoff_seconds: 0.2
   max_backoff_seconds: 2
@@ -121,8 +121,8 @@ model_monitor:
   # Cancel the monitor after two missed periods plus a 30-second grace window.
   missed_report_threshold: 2
   watchdog_grace_seconds: 30
-  request_timeout_seconds: 30
-  discovery_timeout_seconds: 30
+  request_timeout_seconds: 40
+  discovery_timeout_seconds: 40
   retry_interval_seconds: 1
   retry_max_interval_seconds: 30
 
@@ -143,7 +143,7 @@ adrf:
   mode: "nrf"
   configured_endpoint: ""
   configured_nf_instance_id: ""
-  discovery_timeout_seconds: 30
+  discovery_timeout_seconds: 40
   request_timeout_seconds: 120
   retry_initial_backoff_seconds: 2
   retry_max_backoff_seconds: 30

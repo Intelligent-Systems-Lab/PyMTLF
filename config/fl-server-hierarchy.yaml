@@ -17,7 +17,7 @@ runtime:
 
 containing_nwdaf:
   internal_api_root: "http://127.0.0.1:8091"
-  request_timeout_seconds: 30
+  request_timeout_seconds: 40
 
 storage:
   artifact_root: "data/artifacts"
