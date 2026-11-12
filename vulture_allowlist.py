@@ -91,12 +91,15 @@ _.uname  # unused attribute
 _.gname  # unused attribute
 
 # core/fl_artifacts.py: permanent, artifact manifest fields validated with extra="forbid";
-#  peers write them and the deployment harnesses read artifact_role and model_identity
+#  peers write them and the deployment harnesses read them
+_.artifact_role  # unused variable
+_.model_identity  # unused variable
+
+# core/fl_artifacts.py: artifact manifest fields only PyMTLF writes and nothing reads; removed by
+#  U4
 _.local_artifact_digest  # unused variable
 _.lower_round_ind  # unused variable
 _.lower_global_artifact_digest  # unused variable
-_.artifact_role  # unused variable
-_.model_identity  # unused variable
 
 # core/fl_client.py: field written but never read in src/; removed by U3
 _.protocol_image_dataset  # unused variable
