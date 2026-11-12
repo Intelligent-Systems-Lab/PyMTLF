@@ -65,12 +65,11 @@ _.create_app  # unused function
 # config.py: permanent, called from run.py and tools/, outside the scanned src/
 _.load_settings  # unused function
 
-# core/bundle_builder.py, core/fl/workspace.py, core/seed_import.py: permanent, assigned on
-#  tarfile.TarInfo, read by tarfile
+# core/fl/workspace.py, core/seed_import.py: permanent, assigned on tarfile.TarInfo, read by
+#  tarfile
 _.mtime  # unused attribute
 
-# core/bundle_builder.py, core/seed_import.py: permanent, assigned on tarfile.TarInfo, read by
-#  tarfile
+# core/seed_import.py: permanent, assigned on tarfile.TarInfo, read by tarfile
 _.uid  # unused attribute
 _.gid  # unused attribute
 _.uname  # unused attribute
