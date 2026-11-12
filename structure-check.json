@@ -231,13 +231,6 @@
       "reason": "85 lines now: workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup; removed by U6"
     },
     {
-      "path": "src/py_mtlf/core/notification_delivery.py",
-      "rule": "function-lines",
-      "function": "ProvisionNotificationDispatcher._deliver_loop",
-      "max": 101,
-      "reason": "101 lines now: closed-loop delivery module outside the unification; HTTP moves to clients/model_provision.py in U1, the loop is split during the final cleanup; removed by U6"
-    },
-    {
       "path": "src/py_mtlf/core/nwdaf_discovery.py",
       "rule": "function-lines",
       "function": "NwdafMonitorResolver.resolve",

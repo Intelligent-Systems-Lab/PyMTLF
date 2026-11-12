@@ -568,7 +568,8 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
     ("failure_mode", "expected_attempts", "old_resource_retained"),
     (
         ("explicit-response", 1, False),
-        ("transport-error", 2, True),
+        # A-S9: the old parent is told once; an undelivered termination is not retried.
+        ("transport-error", 1, True),
     ),
 )
 def test_protocol_leaf_rebind_handles_termination_delivery_failure(
@@ -1944,6 +1945,60 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
     assert notifications[0]["outcome"] == "SUCCESS"
     assert notifications[0]["subscriptionId"] == resource.subscription_id
     assert notifications[0]["message"]["notifCorreId"] == "prep-client-a"
+
+
+def test_callback_outbox_gives_up_when_max_response_time_has_passed(tmp_path):
+    datasets = Mock()
+    datasets.submit_external.return_value = "dataset-job-1"
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(502, request=request, headers={"X-NWDAF-Response-Source": "GO"})
+
+    service = FLClientEngine(
+        fl_settings(tmp_path),
+        client_settings().model_copy(update={"callback_deadline_margin_seconds": 1}),
+        NotificationSettings(
+            max_attempts=1, initial_backoff_seconds=0.05, max_backoff_seconds=0.05
+        ),
+        context_client(),
+        datasets,
+        Mock(),
+        training=ModelTrainingClient(go_api(handler), 30),
+    )
+    service._loader = Mock()
+    service._loader.load.return_value.manifest = {
+        "analytics_event": "UE_COMMUNICATION",
+        "model_interoperability": "001122",
+    }
+    try:
+        subscription = preparation_payload()
+        subscription["mLTrainRepInfo"] = {"maxResTime": 2}
+        resource = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(subscription))
+        live = service._resources[resource.subscription_id]
+        notification = NwdafMLModelTrainNotif.model_validate(
+            {
+                "notifCorreId": "prep-client-a",
+                "mlCorreId": subscription["mlCorreId"],
+                "mLModelInfos": [
+                    {
+                        "event": "UE_COMMUNICATION",
+                        "mLFileAddr": {"mLModelUrl": "http://server.example/base.tar.gz"},
+                    }
+                ],
+            }
+        )
+        service._enqueue_delivery(live, notification, FLClientState.PREPARED)
+        deadline = time.monotonic() + 4
+        while service.get(resource.subscription_id).state is not FLClientState.FAILED:
+            assert time.monotonic() < deadline, "callback outbox did not give up at maxResTime"
+            time.sleep(0.01)
+        assert len(requests) > 1
+        assert live.last_error == "callback delivery gave up: callback returned 502"
+        assert live.callback_slot_owned is False
+    finally:
+        service.close()
 
 
 def test_duplicate_round_patch_is_idempotent_and_conflict_is_rejected(tmp_path):

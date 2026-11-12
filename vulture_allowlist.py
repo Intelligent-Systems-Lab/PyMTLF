@@ -57,6 +57,7 @@ _.notification_flag  # unused variable
 _.notification_flag_instruction  # unused variable
 _.muting_setting  # unused variable
 _.validity_period  # unused variable
+_.retryable  # unused variable
 
 # app.py: permanent, called from run.py, outside the scanned src/
 _.create_app  # unused function
@@ -65,6 +66,7 @@ _.create_app  # unused function
 #  reduction
 _.binding_host  # unused variable
 _.probe_attempts  # unused variable
+_.retry_backoff_seconds  # unused variable
 _.level  # unused variable
 _.cutover  # unused variable
 

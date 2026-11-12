@@ -4,8 +4,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.go import Reply, TransportError
 from py_mtlf.clients.model_provision import ModelProvisionClient
+from py_mtlf.clients.retry import Backoff, RetryAbandoned, retry_unavailable
 from py_mtlf.config import NotificationSettings
 from py_mtlf.core.provision_store import ProvisionResource, ProvisionResourceStore
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog, ModelVersionKey
@@ -36,7 +37,8 @@ class ProvisionNotificationDispatcher:
         provision: ModelProvisionClient,
         on_delivered: Callable[[tuple[FamilyKey, ...]], None] | None = None,
     ) -> None:
-        self._settings = settings
+        self._attempts = settings.max_attempts
+        self._backoff = Backoff(settings.initial_backoff_seconds, settings.max_backoff_seconds)
         self._provision = provision
         self._store = store
         self._catalog = catalog
@@ -46,13 +48,14 @@ class ProvisionNotificationDispatcher:
         self._desired: dict[str, DesiredDelivery] = {}
         self._delivered: dict[str, DeliveryVersion] = {}
         self._active: set[str] = set()
-        self._closed = True
+        self._closed = threading.Event()
+        self._closed.set()
 
     def open(self) -> None:
         with self._condition:
             if self._executor is not None:
                 return
-            self._closed = False
+            self._closed.clear()
             self._executor = ThreadPoolExecutor(
                 max_workers=2,
                 thread_name_prefix="model-provision-notify",
@@ -79,7 +82,7 @@ class ProvisionNotificationDispatcher:
             ),
         )
         with self._condition:
-            if self._closed or self._executor is None:
+            if self._closed.is_set() or self._executor is None:
                 return
             if self._delivered.get(resource.subscription_id) == desired.version:
                 return
@@ -103,7 +106,7 @@ class ProvisionNotificationDispatcher:
 
     def shutdown(self) -> None:
         with self._condition:
-            self._closed = True
+            self._closed.set()
             self._condition.notify_all()
             executor = self._executor
             self._executor = None
@@ -113,101 +116,77 @@ class ProvisionNotificationDispatcher:
             self._active.clear()
 
     def _deliver_loop(self, subscription_id: str) -> None:
-        attempt = 0
-        observed: DeliveryVersion | None = None
         try:
-            while True:
-                with self._condition:
-                    if self._closed:
-                        return
-                    desired = self._desired.get(subscription_id)
-                    if desired is None:
-                        return
-                    if desired.version != observed:
-                        observed = desired.version
-                        attempt = 0
-                if not self._store.is_current(
-                    subscription_id,
-                    desired.resource.revision,
-                ):
-                    with self._condition:
-                        if self._desired.get(subscription_id) == desired:
-                            self._desired.pop(subscription_id, None)
-                    return
-
-                payload = self._payload(desired.resource)
-                if not payload:
-                    with self._condition:
-                        if self._desired.get(subscription_id) == desired:
-                            self._desired.pop(subscription_id, None)
-                    return
-                retryable = False
-                try:
-                    response = self._provision.notify(
-                        str(desired.resource.representation.notification_uri), payload
-                    )
-                    if response.status_code == 204:
-                        delivered_keys = tuple(
-                            sorted(
-                                {
-                                    key
-                                    for (
-                                        key,
-                                        _version,
-                                        _generation,
-                                        _artifact,
-                                    ) in desired.version.models
-                                }
-                            )
-                        )
-                        with self._condition:
-                            if self._desired.get(subscription_id) != desired:
-                                continue
-                            self._delivered[subscription_id] = desired.version
-                            self._desired.pop(subscription_id, None)
-                        self._on_delivered(delivered_keys)
-                        return
-                    retryable = response.status_code >= 500 or response.status_code == 429
-                    if not retryable:
-                        logger.warning(
-                            "Model Provision notification rejected subscription_id=%s status=%s",
-                            subscription_id,
-                            response.status_code,
-                        )
-                        with self._condition:
-                            if self._desired.get(subscription_id) == desired:
-                                self._desired.pop(subscription_id, None)
-                        return
-                except TransportError as error:
-                    retryable = True
-                    logger.warning(
-                        "Model Provision notification transport failure "
-                        "subscription_id=%s attempt=%s error=%s",
-                        subscription_id,
-                        attempt + 1,
-                        type(error).__name__,
-                    )
-                if not retryable:
-                    return
-                attempt += 1
-                backoff = min(
-                    self._settings.initial_backoff_seconds * (2 ** max(attempt - 1, 0)),
-                    self._settings.max_backoff_seconds,
-                )
-                with self._condition:
-                    if self._closed:
-                        return
-                    self._condition.wait(timeout=max(backoff, 0.001))
+            while self._deliver_latest(subscription_id):
+                pass
         finally:
             with self._condition:
                 self._active.discard(subscription_id)
                 if (
-                    not self._closed
+                    not self._closed.is_set()
                     and subscription_id in self._desired
                     and self._executor is not None
                 ):
                     self._active.add(subscription_id)
                     self._executor.submit(self._deliver_loop, subscription_id)
+
+    def _deliver_latest(self, subscription_id: str) -> bool:
+        """Deliver the desired version once; True when a newer one arrived meanwhile."""
+        sent: DesiredDelivery | None = None
+
+        def send() -> Reply:
+            nonlocal sent
+            with self._condition:
+                sent = self._desired.get(subscription_id)
+            if (
+                self._closed.is_set()
+                or sent is None
+                or not self._store.is_current(subscription_id, sent.resource.revision)
+            ):
+                raise RetryAbandoned
+            payload = self._payload(sent.resource)
+            if not payload:
+                raise RetryAbandoned
+            return self._provision.notify(
+                str(sent.resource.representation.notification_uri), payload
+            )
+
+        try:
+            response = retry_unavailable(
+                send, attempts=self._attempts, backoff=self._backoff, stop=self._closed
+            )
+        except RetryAbandoned:
+            self._discard(subscription_id, sent)
+            return False
+        except TransportError as error:
+            logger.warning(
+                "Model Provision notification transport failure subscription_id=%s error=%s",
+                subscription_id,
+                type(error.__cause__).__name__,
+            )
+            self._discard(subscription_id, sent)
+            return False
+        if response.status_code != 204:
+            logger.warning(
+                "Model Provision notification rejected subscription_id=%s status=%s",
+                subscription_id,
+                response.status_code,
+            )
+            self._discard(subscription_id, sent)
+            return False
+        assert sent is not None
+        with self._condition:
+            if self._desired.get(subscription_id) != sent:
+                return True
+            self._delivered[subscription_id] = sent.version
+            self._desired.pop(subscription_id, None)
+        self._on_delivered(tuple(sorted({key for key, *_ in sent.version.models})))
+        return False
+
+    def _discard(self, subscription_id: str, sent: DesiredDelivery | None) -> None:
+        with self._condition:
+            if sent is not None and self._desired.get(subscription_id) == sent:
+                self._desired.pop(subscription_id, None)
 
     def _payload(self, resource: ProvisionResource) -> list[dict]:
         notifications = self._catalog.notifications(

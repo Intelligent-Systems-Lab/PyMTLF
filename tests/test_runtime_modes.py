@@ -326,12 +326,11 @@ def test_new_app_construction_uses_a_fresh_experiment_registry(settings, tmp_pat
         assert second.state.fl_experiments.active() is None
 
 
-def test_registry_fences_admission_before_server_and_publication_stop(settings, tmp_path):
+def test_registry_fences_admission_before_server_close(settings, tmp_path):
     app = create_app(with_engines(settings, tmp_path / "server", server=True))
     shutdown_order = []
     shutdown_registry = app.state.fl_experiments.shutdown
     close_server = app.state.fl_server.close
-    stop_publication = app.state.publication.stop
 
     def record_registry_shutdown():
         shutdown_order.append("registry")
@@ -341,22 +340,13 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
         shutdown_order.append("server")
         close_server()
 
-    def record_publication_stop():
-        shutdown_order.append("publication-stop")
-        stop_publication()
-
     app.state.fl_experiments.shutdown = record_registry_shutdown
     app.state.fl_server.close = record_server_close
-    app.state.publication.stop = record_publication_stop
 
     with TestClient(app):
         pass
 
-    assert shutdown_order == [
-        "publication-stop",
-        "registry",
-        "server",
-    ]
+    assert shutdown_order == ["registry", "server"]
 
 
 def test_non_owner_or_disabled_federated_profile_atomically_discards_intents():

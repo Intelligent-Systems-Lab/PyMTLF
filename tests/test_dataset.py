@@ -139,16 +139,26 @@ def test_job_fails_when_no_record_matches_the_scope_area():
 
 
 def test_fetch_follows_a_same_origin_redirect_and_retrieval_subscriptions_are_deleted():
-    fake = three_ue_fake(redirect_fetch=True, delete_failures=1)
-    coordinator = new_coordinator(fake, max_retry_attempts=2)
+    fake = three_ue_fake(redirect_fetch=True)
+    coordinator = new_coordinator(fake)
 
     job = run_external(coordinator, intent_for(scope_for({"supis": ["imsi-1"]})))
 
     assert job.state is DatasetJobState.READY
     assert fake.requests_to("GET", "/redirected-records")
-    # The first DELETE answered 503; the retry removed the subscription.
-    assert sum(r.method == "DELETE" for r in fake.requests) == 2
+    assert sum(r.method == "DELETE" for r in fake.requests) == 1
     assert job.cleanup_failure == ""
+
+
+def test_failed_retrieval_subscription_delete_is_recorded_not_retried():
+    fake = three_ue_fake(delete_failures=1)
+    coordinator = new_coordinator(fake, max_retry_attempts=3)
+
+    job = run_external(coordinator, intent_for(scope_for({"supis": ["imsi-1"]})))
+
+    assert job.state is DatasetJobState.READY
+    assert sum(r.method == "DELETE" for r in fake.requests) == 1
+    assert "status=503" in job.cleanup_failure
 
 
 def test_job_fails_when_adrf_notifies_more_fetch_ids_than_the_job_limit():

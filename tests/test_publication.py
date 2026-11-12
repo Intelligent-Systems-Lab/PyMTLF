@@ -283,11 +283,9 @@ def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path)
     )
 
     coordinator.open()
-    try:
-        state.snapshot.assert_not_called()
-        state.update.assert_not_called()
-    finally:
-        coordinator.stop()
+
+    state.snapshot.assert_not_called()
+    state.update.assert_not_called()
 
 
 def test_final_bundle_receives_durable_hierarchy_validation(

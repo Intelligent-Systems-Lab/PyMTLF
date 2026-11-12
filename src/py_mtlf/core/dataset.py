@@ -11,6 +11,7 @@ from uuid import uuid4
 from py_mtlf.clients.adrf import AdrfRetrievalClient
 from py_mtlf.clients.artifacts import AdrfRecordFetcher
 from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.retry import Backoff, RetryAbandoned, retry_unavailable
 from py_mtlf.clients.udm import UdmGroupClient
 from py_mtlf.config import DatasetSettings
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
@@ -111,6 +112,9 @@ class DatasetCoordinator:
         self._groups = groups
         self._retrievals = retrievals
         self._fetcher = fetcher
+        self._backoff = Backoff(
+            settings.retry_initial_backoff_seconds, settings.retry_max_backoff_seconds
+        )
         self._retrieval_notification_uri = retrieval_notification_uri
         self._clock = clock
         self._lock = threading.RLock()
@@ -306,41 +310,28 @@ class DatasetCoordinator:
                 deadline = time.monotonic() + self._settings.watchdog_timeout_seconds
 
     def _fetch_one(self, job: DatasetJob, route: AdrfRoute, api_root: str, fetch_id: str) -> None:
-        last_status = 0
-        last_error = ""
-        for attempt in range(self._settings.max_retry_attempts):
-            if self._closing.is_set():
-                raise RuntimeError("dataset coordinator is shutting down")
-            try:
-                response = self._fetcher.fetch(api_root, fetch_id)
-            except TransportError as error:
-                last_error = str(error)
-                response = None
-            if response is None:
-                retryable = True
-            else:
-                last_error = ""
-                last_status = response.status_code
-                retryable = response.status_code in {429, 500, 502, 503, 504}
-            if response is None:
-                pass
-            elif response.status_code == 204:
-                return
-            elif response.status_code == 200:
-                record = NadrfDataStoreRecord.model_validate(response.json())
-                returned_supi = str(record.data_sub[0].smf_data_sub.get("supi", "")).strip()
-                if returned_supi != route.resource.supi:
-                    raise RuntimeError("ADRF returned a data-store record for a different SUPI")
-                self._append_record(job, route.resource, record, fetch_id)
-                return
-            elif not retryable:
-                break
-            if attempt + 1 == self._settings.max_retry_attempts:
-                break
-            self._wait_for_retry(attempt, honor_shutdown=True)
-        if last_error:
-            raise RuntimeError(f"ADRF fetch {fetch_id} failed: {last_error}")
-        raise RuntimeError(f"ADRF fetch {fetch_id} failed with {last_status}")
+        if self._closing.is_set():
+            raise RuntimeError("dataset coordinator is shutting down")
+        try:
+            response = retry_unavailable(
+                lambda: self._fetcher.fetch(api_root, fetch_id),
+                attempts=self._settings.max_retry_attempts,
+                backoff=self._backoff,
+                stop=self._closing,
+            )
+        except TransportError as error:
+            raise RuntimeError(f"ADRF fetch {fetch_id} failed: {error}") from error
+        except RetryAbandoned as error:
+            raise RuntimeError("dataset coordinator is shutting down") from error
+        if response.status_code == 204:
+            return
+        if response.status_code != 200:
+            raise RuntimeError(f"ADRF fetch {fetch_id} failed with {response.status_code}")
+        record = NadrfDataStoreRecord.model_validate(response.json())
+        returned_supi = str(record.data_sub[0].smf_data_sub.get("supi", "")).strip()
+        if returned_supi != route.resource.supi:
+            raise RuntimeError("ADRF returned a data-store record for a different SUPI")
+        self._append_record(job, route.resource, record, fetch_id)
 
     @staticmethod
     def _record_in_scope(scope: ScopeReference, record: NadrfDataStoreRecord) -> bool:
@@ -415,43 +406,21 @@ class DatasetCoordinator:
             with self._lock:
                 self._routes.pop(route.correlation_id, None)
 
-    def _delete_retrieval_subscription(
-        self,
-        job: DatasetJob,
-        route: AdrfRoute,
-    ) -> None:
-        attempts = self._settings.max_retry_attempts
-        last_status = 0
-        for attempt in range(attempts):
-            try:
-                response = self._retrievals.unsubscribe(route.location)
-            except TransportError:
-                pass
-            else:
-                last_status = response.status_code
-                if last_status in {204, 404}:
-                    route.cleanup_complete = True
-                    if all(
-                        item.cleanup_complete or not item.location for item in job.routes.values()
-                    ):
-                        job.cleanup_failure = ""
-                    return
-                if last_status not in {429, 500, 502, 503, 504}:
-                    break
-            if attempt + 1 < attempts:
-                self._wait_for_retry(attempt, honor_shutdown=False)
+    def _delete_retrieval_subscription(self, job: DatasetJob, route: AdrfRoute) -> None:
+        """DELETE once; a failure is logged, not retried (unification design section 3.5)."""
+        try:
+            status = self._retrievals.unsubscribe(route.location).status_code
+        except TransportError as error:
+            status = 0
+            detail = str(error)
+        else:
+            detail = ""
+        if status in {204, 404}:
+            route.cleanup_complete = True
+            if all(item.cleanup_complete or not item.location for item in job.routes.values()):
+                job.cleanup_failure = ""
+            return
         job.cleanup_failure = (
-            f"ADRF cleanup did not converge status={last_status} location={route.location}"
+            f"ADRF cleanup failed status={status} location={route.location} {detail}".rstrip()
         )
         logger.warning("%s", job.cleanup_failure)
-
-    def _wait_for_retry(self, attempt: int, *, honor_shutdown: bool) -> None:
-        delay = min(
-            self._settings.retry_initial_backoff_seconds * (2**attempt),
-            self._settings.retry_max_backoff_seconds,
-        )
-        if honor_shutdown:
-            if self._closing.wait(delay):
-                raise RuntimeError("dataset coordinator is shutting down")
-        else:
-            time.sleep(delay)

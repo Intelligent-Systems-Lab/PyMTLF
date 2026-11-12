@@ -314,7 +314,6 @@ def create_app(
             yield
         finally:
             runtime.accepting_requests = False
-            publication.stop()
             if fl_coordinator is not None:
                 fl_coordinator.close()
             if fl_branch is not None:

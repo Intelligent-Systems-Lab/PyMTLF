@@ -2022,29 +2022,27 @@ class FLServerEngine:
         process: FLProcess,
         participant: FLParticipant,
     ) -> str:
-        last_error = ""
-        for attempt in range(self._server_settings.cleanup.max_attempts):
-            try:
-                response = self._send_training_operation(
-                    process,
-                    participant,
-                    "DELETE",
-                    lambda: self._training.unsubscribe(participant.resource_location),
+        # DELETE is sent once; a failure is logged, not retried (design section 3.5).
+        try:
+            response = self._send_training_operation(
+                process,
+                participant,
+                "DELETE",
+                lambda: self._training.unsubscribe(participant.resource_location),
+            )
+        except TransportError as error:
+            last_error = str(error)
+        else:
+            if response.status_code in {200, 204, 404}:
+                logger.info(
+                    "FL participant resource deleted process_id=%s nf=%s location=%s status=%s",
+                    process.process_id,
+                    participant.candidate.target.nf_instance_id,
+                    participant.resource_location,
+                    response.status_code,
                 )
-                if response.status_code in {200, 204, 404}:
-                    logger.info(
-                        "FL participant resource deleted process_id=%s nf=%s location=%s status=%s",
-                        process.process_id,
-                        participant.candidate.target.nf_instance_id,
-                        participant.resource_location,
-                        response.status_code,
-                    )
-                    return ""
-                last_error = f"cleanup returned {response.status_code}"
-            except TransportError as error:
-                last_error = str(error)
-            if attempt + 1 < self._server_settings.cleanup.max_attempts:
-                time.sleep(self._server_settings.cleanup.retry_backoff_seconds)
+                return ""
+            last_error = f"cleanup returned {response.status_code}"
         logger.warning(
             "FL participant cleanup failed process_id=%s nf=%s error=%s",
             process.process_id,

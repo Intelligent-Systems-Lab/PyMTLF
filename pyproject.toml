@@ -126,16 +126,10 @@ max-public-methods = 20
 "src/py_mtlf/core/monitor_reconciler.py" = [
     "PLR0913",  # too many parameters (__init__); U6
 ]
-# closed-loop delivery module outside the unification; the loop is split during the final cleanup (U6)
-"src/py_mtlf/core/notification_delivery.py" = [
-    "C901",  # too complex (_deliver_loop); U6
-    "PLR0915",  # too many statements (_deliver_loop); U6
-]
 # closed-loop publication module outside the unification; split during the final cleanup (U6)
 "src/py_mtlf/core/publication.py" = [
     "C901",  # too complex (_store_in_adrf); U6
     "PLR0915",  # too many statements (_store_in_adrf); U6
-    "PLR0913",  # too many parameters (__init__); U6
 ]
 # dataset builder is outside the unification; split during the final cleanup (U6)
 "src/py_mtlf/core/training_data.py" = [

@@ -2,15 +2,17 @@ import copy
 import logging
 import re
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 
-from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.go import Reply, TransportError
 from py_mtlf.clients.model_training import ModelTrainingClient
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
+from py_mtlf.clients.retry import Backoff, RetryAbandoned, retry_notify
 from py_mtlf.config import (
     FederatedLearningSettings,
     FLClientSettings,
@@ -192,7 +194,10 @@ class FLClientEngine:
     ) -> None:
         self._settings = settings
         self._client_settings = client_settings
-        self._notification_settings = notification_settings
+        self._notify_backoff = Backoff(
+            notification_settings.initial_backoff_seconds,
+            notification_settings.max_backoff_seconds,
+        )
         self._nwdaf_context = nwdaf_context
         self._datasets = datasets
         self._workspace = workspace
@@ -1407,6 +1412,9 @@ class FLClientEngine:
             if key in self._outbox_keys:
                 return
             self._outbox_keys.add(key)
+        deadline = time.monotonic() + self._response_seconds(
+            resource, preparing=success_state is FLClientState.PREPARED
+        )
         future = self._outbox_executor.submit(
             self._deliver_until_ack,
             resource.subscription_id,
@@ -1414,6 +1422,7 @@ class FLClientEngine:
             str(resource.representation.notification_uri),
             payload,
             success_state,
+            deadline,
         )
         with self._lock:
             self._outbox_futures.add(future)
@@ -1426,7 +1435,9 @@ class FLClientEngine:
         notification_uri: str,
         payload: dict,
         success_state: FLClientState,
+        deadline: float,
     ) -> None:
+        """Resend the notification until the parent answers or its maxResTime has passed."""
         started_at = datetime.now(UTC)
         with self._lock:
             recorded_resource = self._resources.get(subscription_id)
@@ -1436,63 +1447,51 @@ class FLClientEngine:
             else None
         )
         last_error = ""
-        attempt = 0
-        terminal = False
+        terminal = True
         outcome = "FAILED"
-        while not self._closing.is_set():
+
+        def send() -> Reply:
+            if self._closing.is_set() or not self._is_current(subscription_id, token):
+                raise RetryAbandoned
+            return self._training.notify(notification_uri, payload)
+
+        def still_pending(failure: Reply | TransportError) -> bool:
+            nonlocal last_error
+            last_error = _callback_failure(failure)
             with self._lock:
                 current = self._resources.get(subscription_id)
                 if current is None or current is not token:
-                    terminal = True
-                    break
-            try:
-                response = self._training.notify(notification_uri, payload)
-                if response.status_code == 204:
-                    outcome = "SUCCESS"
-                    superseded = ()
-                    with self._lock:
-                        current = self._resources.get(subscription_id)
-                        if current is not None and current is token:
-                            current.state = success_state
-                            if success_state is FLClientState.PREPARED:
-                                superseded = self._supersede_prepared_leaf_resource(
-                                    subscription_id,
-                                    token,
-                                )
-                    for old_resource in superseded:
-                        self._deliver_superseded_termination(old_resource)
-                    terminal = True
-                    break
-                last_error = f"callback returned {response.status_code}"
-                if 400 <= response.status_code < 500:
-                    outcome = "REJECTED"
-                    with self._lock:
-                        current = self._resources.get(subscription_id)
-                        if current is not None and current is token:
-                            current.state = FLClientState.FAILED
-                            current.last_error = f"callback rejected permanently: {last_error}"
-                    terminal = True
-                    break
-            except TransportError as error:
-                last_error = str(error)
-            with self._lock:
-                current = self._resources.get(subscription_id)
-                if current is None or current is not token:
-                    terminal = True
-                    break
+                    return False
                 current.state = FLClientState.RESULT_PENDING
                 current.last_error = f"callback delivery pending: {last_error}"
-            exponent = min(
-                attempt,
-                max(0, self._notification_settings.max_attempts - 1),
+            return True
+
+        try:
+            response = retry_notify(
+                send,
+                deadline=deadline,
+                backoff=self._notify_backoff,
+                stop=self._closing,
+                proceed=still_pending,
             )
-            delay = min(
-                self._notification_settings.initial_backoff_seconds * (2**exponent),
-                self._notification_settings.max_backoff_seconds,
-            )
-            attempt += 1
-            if self._closing.wait(delay):
-                break
+        except RetryAbandoned:
+            terminal = not self._closing.is_set()
+            response = None
+        except TransportError as error:
+            response = None
+            last_error = _callback_failure(error)
+            self._fail_delivery(subscription_id, token, f"callback delivery gave up: {last_error}")
+        if response is not None and response.status_code == 204:
+            outcome = "SUCCESS"
+            self._acknowledged(subscription_id, token, success_state)
+        elif response is not None:
+            last_error = _callback_failure(response)
+            if 400 <= response.status_code < 500:
+                outcome = "REJECTED"
+                detail = f"callback rejected permanently: {last_error}"
+            else:
+                detail = f"callback delivery gave up: {last_error}"
+            self._fail_delivery(subscription_id, token, detail)
         key = (subscription_id, id(token))
         with self._lock:
             self._outbox_keys.discard(key)
@@ -1514,6 +1513,22 @@ class FLClientEngine:
                 message=payload,
                 cause=(last_error or "DELIVERY_INTERRUPTED") if outcome != "SUCCESS" else None,
             )
+
+    def _acknowledged(
+        self,
+        subscription_id: str,
+        token: FLClientResource,
+        success_state: FLClientState,
+    ) -> None:
+        superseded = ()
+        with self._lock:
+            current = self._resources.get(subscription_id)
+            if current is not None and current is token:
+                current.state = success_state
+                if success_state is FLClientState.PREPARED:
+                    superseded = self._supersede_prepared_leaf_resource(subscription_id, token)
+        for old_resource in superseded:
+            self._deliver_superseded_termination(old_resource)
 
     def _supersede_prepared_leaf_resource(
         self,
@@ -1598,74 +1613,76 @@ class FLClientEngine:
         self,
         resource: FLClientResource,
     ) -> None:
+        """Tell the old parent once; a failed delivery does not affect the new parent (A-S9)."""
         payload = _termination(resource).model_dump(
             by_alias=True,
             exclude_none=True,
             mode="json",
         )
         started_at = datetime.now(UTC)
-        last_error = ""
-        for attempt in range(self._notification_settings.max_attempts):
-            with self._lock:
-                current = self._resources.get(resource.subscription_id)
-                if (
-                    current is None
-                    or current is not resource
-                    or current.state is not FLClientState.TERMINATING
-                ):
-                    return
-            try:
-                response = self._training.notify(
-                    str(resource.representation.notification_uri), payload
-                )
-                if response.status_code == 204:
-                    self._record_sent_notification(resource, payload, started_at, "SUCCESS")
-                    logger.info(
-                        "Delivered superseded FL Client termination subscription_id=%s",
-                        resource.subscription_id,
-                    )
-                    return
-                last_error = f"termination delivery returned {response.status_code}"
-                self._record_sent_notification(
-                    resource,
-                    payload,
-                    started_at,
-                    "REJECTED" if response.status_code < 500 else "FAILED",
-                    last_error,
-                )
-                self._discard_terminal_resource(resource.subscription_id, resource)
-                logger.info(
-                    "Discarded superseded FL Client resource after explicit delivery "
-                    "failure subscription_id=%s status=%s",
-                    resource.subscription_id,
-                    response.status_code,
-                )
-                return
-            except TransportError as error:
-                last_error = str(error)
-            if attempt + 1 < self._notification_settings.max_attempts:
-                delay = min(
-                    self._notification_settings.initial_backoff_seconds * (2**attempt),
-                    self._notification_settings.max_backoff_seconds,
-                )
-                if self._closing.wait(delay):
-                    break
         with self._lock:
             current = self._resources.get(resource.subscription_id)
             if (
-                current is not None
-                and current is resource
-                and current.state is FLClientState.TERMINATING
+                current is None
+                or current is not resource
+                or current.state is not FLClientState.TERMINATING
             ):
-                current.last_error = (
-                    f"superseded termination delivery remains pending: {last_error}"
-                )
-        logger.warning(
-            "Superseded FL Client termination delivery remains pending subscription_id=%s error=%s",
-            resource.subscription_id,
+                return
+        try:
+            response = self._training.notify(str(resource.representation.notification_uri), payload)
+        except TransportError as error:
+            last_error = str(error)
+            with self._lock:
+                current = self._resources.get(resource.subscription_id)
+                if (
+                    current is not None
+                    and current is resource
+                    and current.state is FLClientState.TERMINATING
+                ):
+                    current.last_error = (
+                        f"superseded termination delivery remains pending: {last_error}"
+                    )
+            logger.warning(
+                "Superseded FL Client termination delivery remains pending "
+                "subscription_id=%s error=%s",
+                resource.subscription_id,
+                last_error,
+            )
+            self._record_sent_notification(resource, payload, started_at, "FAILED", last_error)
+            return
+        if response.status_code == 204:
+            self._record_sent_notification(resource, payload, started_at, "SUCCESS")
+            logger.info(
+                "Delivered superseded FL Client termination subscription_id=%s",
+                resource.subscription_id,
+            )
+            return
+        last_error = f"termination delivery returned {response.status_code}"
+        self._record_sent_notification(
+            resource,
+            payload,
+            started_at,
+            "REJECTED" if response.status_code < 500 else "FAILED",
             last_error,
         )
-        self._record_sent_notification(resource, payload, started_at, "FAILED", last_error)
+        self._discard_terminal_resource(resource.subscription_id, resource)
+        logger.info(
+            "Discarded superseded FL Client resource after explicit delivery "
+            "failure subscription_id=%s status=%s",
+            resource.subscription_id,
+            response.status_code,
+        )
+
+    def _is_current(self, subscription_id: str, token: FLClientResource) -> bool:
+        with self._lock:
+            return self._resources.get(subscription_id) is token
+
+    def _fail_delivery(self, subscription_id: str, token: FLClientResource, detail: str) -> None:
+        with self._lock:
+            current = self._resources.get(subscription_id)
+            if current is not None and current is token:
+                current.state = FLClientState.FAILED
+                current.last_error = detail
 
     def _discard_terminal_resource(self, subscription_id: str, token: FLClientResource) -> None:
         with self._lock:
@@ -1701,16 +1718,19 @@ class FLClientEngine:
             raise RuntimeError("containing NWDAF identity is unavailable")
         return context.nf_instance_id
 
+    def _response_seconds(self, resource: FLClientResource, *, preparing: bool) -> int:
+        """maxResTime of the current request, or the configured fallback when it has none."""
+        report = resource.representation.ml_training_report_info
+        if report is not None and report.maximum_response_time is not None:
+            return report.maximum_response_time
+        fallback = self._client_settings.fallback_deadlines
+        return fallback.preparation_timeout_seconds if preparing else fallback.round_timeout_seconds
+
     def _schedule_delay(self, resource: FLClientResource) -> None:
         self._cancel_delay(resource.subscription_id)
-        report = resource.representation.ml_training_report_info
-        maximum = report.maximum_response_time if report is not None else None
-        if maximum is None:
-            maximum = (
-                self._client_settings.fallback_deadlines.preparation_timeout_seconds
-                if resource.state == FLClientState.PREPARING
-                else self._client_settings.fallback_deadlines.round_timeout_seconds
-            )
+        maximum = self._response_seconds(
+            resource, preparing=resource.state == FLClientState.PREPARING
+        )
         delay = max(
             0.001,
             maximum - self._client_settings.callback_deadline_margin_seconds,
@@ -1772,28 +1792,29 @@ class FLClientEngine:
     ) -> None:
         payload = notification.model_dump(by_alias=True, exclude_none=True, mode="json")
         started_at = datetime.now(UTC)
-        last_error = ""
-        last_status = None
-        for attempt in range(self._notification_settings.max_attempts):
-            try:
-                response = self._training.notify(
+        # The delay timer fires callback_deadline_margin_seconds before maxResTime ends.
+        deadline = time.monotonic() + self._client_settings.callback_deadline_margin_seconds
+        last: Reply | TransportError | None
+        try:
+            last = retry_notify(
+                lambda: self._training.notify(
                     str(resource.representation.notification_uri), payload
-                )
-                last_status = response.status_code
-                if response.status_code == 204:
-                    self._record_sent_notification(resource, payload, started_at, "SUCCESS")
-                    return
-                last_error = f"delay callback returned {response.status_code}"
-            except TransportError as error:
-                last_status = None
-                last_error = str(error)
-            if attempt + 1 < self._notification_settings.max_attempts:
-                delay = min(
-                    self._notification_settings.initial_backoff_seconds * (2**attempt),
-                    self._notification_settings.max_backoff_seconds,
-                )
-                if self._closing.wait(delay):
-                    break
+                ),
+                deadline=deadline,
+                backoff=self._notify_backoff,
+                stop=self._closing,
+            )
+        except TransportError as error:
+            last = error
+        except RetryAbandoned as abandoned:
+            last = abandoned.last
+        if isinstance(last, Reply) and last.status_code == 204:
+            self._record_sent_notification(resource, payload, started_at, "SUCCESS")
+            return
+        last_status = last.status_code if isinstance(last, Reply) else None
+        last_error = (
+            f"delay callback returned {last_status}" if last_status is not None else str(last)
+        )
         with self._lock:
             current = self._resources.get(resource.subscription_id)
             if current is not None and current is resource:
@@ -1989,6 +2010,12 @@ def _owner_plan_id(resource: FLClientResource) -> str | None:
     if not resource.candidate_contract:
         return None
     return resource.representation.ml_correlation_id
+
+
+def _callback_failure(failure: Reply | TransportError) -> str:
+    if isinstance(failure, TransportError):
+        return str(failure)
+    return f"callback returned {failure.status_code}"
 
 
 def _termination(resource: FLClientResource) -> NwdafMLModelTrainNotif:

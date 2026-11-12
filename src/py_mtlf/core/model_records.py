@@ -160,7 +160,6 @@ class PendingPublication(DurableRecord):
     resource_location: str | None = None
     required_cutover_scopes: tuple[str, ...] = ()
     adopted_cutover_scopes: tuple[str, ...] = ()
-    retry_count: int = Field(default=0, ge=0)
     last_error: str | None = None
     updated_at: AwareDatetime
 
