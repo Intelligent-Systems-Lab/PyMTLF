@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
@@ -52,10 +51,6 @@ class ProtocolBranchExecution:
     candidate_pool: CandidatePool
 
 
-class BranchPreparationCancelled(RuntimeError):
-    pass
-
-
 class FLBranchPreparationCoordinator:
     """Expand one validated Branch assignment into lower-tier preparation."""
 
@@ -67,11 +62,7 @@ class FLBranchPreparationCoordinator:
         artifact_service: HierarchyArtifactService,
         server: FLServerEngine,
         experiment_recorder: ExperimentRecorder | None = None,
-        tombstone_ttl_seconds: int = 3600,
-        clock=time.monotonic,
     ) -> None:
-        if tombstone_ttl_seconds <= 0:
-            raise ValueError("tombstone_ttl_seconds must be positive")
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._artifact_service = artifact_service
@@ -79,12 +70,8 @@ class FLBranchPreparationCoordinator:
         self._experiment_recorder = experiment_recorder
         self._loader = TrustedBundleLoader()
         self._lock = threading.RLock()
-        self._condition = threading.Condition(self._lock)
         self._protocol_executions: dict[str, ProtocolBranchExecution] = {}
         self._next_lower_round: dict[str, int] = {}
-        self._cancelled_plan_ids: dict[str, float] = {}
-        self._tombstone_ttl_seconds = tombstone_ttl_seconds
-        self._clock = clock
         self._closing = False
 
     def prepare_protocol(
@@ -270,7 +257,7 @@ class FLBranchPreparationCoordinator:
         if input_contract.fl_metadata.ml_corre_id != ml_correlation_id:
             raise RuntimeError("protocol Branch input belongs to another procedure")
         context = self._nwdaf_context.get()
-        with self._condition:
+        with self._lock:
             execution = self._protocol_executions.get(ml_correlation_id)
             if execution is None:
                 raise RuntimeError("protocol Branch lower process is unavailable")
@@ -346,23 +333,10 @@ class FLBranchPreparationCoordinator:
             upper_training_scope=upper_training_scope,
         )
 
-    def _ensure_dispatch_active(self, plan_id: str) -> None:
-        with self._lock:
-            self._prune_cancelled_locked()
-            if self._closing:
-                raise BranchPreparationCancelled(
-                    "Branch preparation coordinator is closing"
-                )
-            if plan_id in self._cancelled_plan_ids:
-                raise BranchPreparationCancelled("Branch preparation was cancelled")
-
     def cancel(self, plan_id: str, reason: str) -> None:
-        with self._condition:
-            self._prune_cancelled_locked()
-            self._cancelled_plan_ids[plan_id] = self._clock() + self._tombstone_ttl_seconds
+        with self._lock:
             protocol_execution = self._protocol_executions.pop(plan_id, None)
             self._next_lower_round.pop(plan_id, None)
-            self._condition.notify_all()
         if protocol_execution is not None:
             self._server.cancel_hierarchy_preparation(
                 protocol_execution.process_id,
@@ -370,41 +344,14 @@ class FLBranchPreparationCoordinator:
             )
 
     def close(self) -> None:
-        with self._condition:
+        with self._lock:
             self._closing = True
             protocol_executions = tuple(self._protocol_executions.values())
-            deadline = self._clock() + self._tombstone_ttl_seconds
-            self._cancelled_plan_ids.update(
-                {plan_id: deadline for plan_id in self._protocol_executions}
-            )
             self._protocol_executions.clear()
             self._next_lower_round.clear()
-            self._condition.notify_all()
         for execution in protocol_executions:
             self._server.cancel_hierarchy_preparation(
                 execution.process_id,
                 "Branch preparation coordinator is closing",
             )
         self._resolver.close()
-
-    def abort_generation(self, reason: str) -> None:
-        """Discard paired upper/lower state without closing the coordinator."""
-        with self._condition:
-            protocol_executions = tuple(self._protocol_executions.values())
-            self._protocol_executions.clear()
-            self._next_lower_round.clear()
-            self._cancelled_plan_ids.clear()
-            self._condition.notify_all()
-        for execution in protocol_executions:
-            try:
-                self._server.cancel_hierarchy_preparation(execution.process_id, reason)
-            except RuntimeError:
-                continue
-
-    def _prune_cancelled_locked(self) -> None:
-        now = self._clock()
-        self._cancelled_plan_ids = {
-            plan_id: deadline
-            for plan_id, deadline in self._cancelled_plan_ids.items()
-            if deadline > now
-        }

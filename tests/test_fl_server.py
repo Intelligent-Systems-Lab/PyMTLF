@@ -325,7 +325,6 @@ def test_protocol_preparation_carries_base_model_and_accepts_its_echo(caplog, tm
         assert collected.timed_out_participant_nf_instance_ids == ()
     finally:
         orchestrator.close()
-        registry.reset_generation()
         client.close()
         recorder.close()
     records = [
@@ -435,7 +434,6 @@ def test_protocol_feature_mismatch_is_a_participant_failure():
         assert [request.method for request in requests] == ["POST", "DELETE"]
     finally:
         orchestrator.close()
-        registry.reset_generation()
         client.close()
 
 
@@ -561,7 +559,6 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
         assert json.loads(requests[1].content)["mLModelInfos"] == [BASE_MODEL_JSON]
     finally:
         orchestrator.close()
-        registry.reset_generation()
         client.close()
 
 
@@ -2742,139 +2739,6 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
         orchestrator.close()
 
 
-def test_go_generation_reset_during_lower_patch_fences_remaining_fanout(tmp_path):
-    participant_ids = (
-        "11111111-1111-4111-8111-111111111111",
-        "22222222-2222-4222-8222-222222222222",
-    )
-    participants = [
-        FLParticipant(
-            scope=scope(f"scope-{index}", f"00000{index}", nf_id),
-            candidate=candidate(nf_id, f"00000{index}"),
-            notification_correlation_id=f"round-client-{index}",
-            resource_location=f"http://go.example{TRAINING}/resource-{index}",
-        )
-        for index, nf_id in enumerate(participant_ids, start=1)
-    ]
-    process = FLProcess(
-        process_id="process-1",
-        intent=None,
-        hierarchy_plan_id="11111111-1111-4111-8111-111111111112",
-        state=FLServerState.READY,
-        participants=participants,
-    )
-    patch_started = threading.Event()
-    allow_patch = threading.Event()
-    client = Mock()
-
-    def delayed_patch(*_args, **_kwargs):
-        patch_started.set()
-        assert allow_patch.wait(1)
-        return Mock(status_code=204)
-
-    client.patch.side_effect = delayed_patch
-    client.delete.return_value = Mock(status_code=404)
-    orchestrator = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path),
-        FLServerSettings(cleanup={"max_attempts": 1}),
-        context_client(),
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        client=client,
-    )
-    orchestrator._processes[process.process_id] = process
-    for participant in participants:
-        orchestrator._correlations[participant.notification_correlation_id] = process.process_id
-    failures = []
-
-    def execute_round():
-        try:
-            orchestrator.execute_hierarchy_round(
-                process_id=process.process_id,
-                round_indicator=0,
-                round_input_url="http://branch.example/round-input",
-                expected_result_type=RoundLocalResultType.TRAINING,
-            )
-        except Exception as error:
-            failures.append(str(error))
-
-    thread = threading.Thread(
-        target=execute_round,
-    )
-    thread.start()
-    assert patch_started.wait(1)
-    orchestrator.abort_generation("containing NWDAF process generation changed")
-    allow_patch.set()
-    thread.join(timeout=1)
-
-    try:
-        assert thread.is_alive() is False
-        assert failures == ["containing NWDAF process generation changed"]
-        assert client.patch.call_count == 1
-        assert orchestrator.processes() == ()
-    finally:
-        orchestrator.close()
-
-
-def test_go_generation_reset_discards_server_process_and_callbacks(tmp_path):
-    registry = FLExperimentRegistry()
-    reservation = registry.reserve_server("process-1")
-    policy = Mock()
-    participant = FLParticipant(
-        scope=scope(
-            "scope-a",
-            "000001",
-            "11111111-1111-4111-8111-111111111111",
-        ),
-        candidate=candidate(
-            "11111111-1111-4111-8111-111111111111",
-            "000001",
-        ),
-        notification_correlation_id="old-callback",
-        resource_location=f"http://go.example{TRAINING}/old-resource",
-    )
-    family_key = ("UE_COMMUNICATION", "001122")
-    process = FLProcess(
-        process_id="process-1",
-        intent=None,
-        execution=flat_execution(family_key, (participant.scope,)),
-        experiment_reservation_id=reservation.reservation_id,
-        participants=[participant],
-    )
-    client = Mock()
-    client.delete.return_value = Mock(status_code=404)
-    orchestrator = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path),
-        FLServerSettings(cleanup={"max_attempts": 1}),
-        context_client(),
-        policy,
-        Mock(),
-        Mock(),
-        Mock(),
-        client=client,
-        experiments=registry,
-    )
-    orchestrator._processes[process.process_id] = process
-    orchestrator._correlations[participant.notification_correlation_id] = process.process_id
-    old_location = participant.resource_location
-
-    try:
-        orchestrator.abort_generation("containing NWDAF process generation changed")
-
-        assert orchestrator.processes() == ()
-        with pytest.raises(KeyError):
-            orchestrator.receive_notification(
-                NwdafMLModelTrainNotif(notifCorreId="old-callback", termTrainReq="STOP")
-            )
-        assert client.delete.call_args_list == [go_delete(old_location)]
-        policy.complete_retrain.assert_called_once_with(family_key)
-    finally:
-        registry.reset_generation()
-        orchestrator.close()
-
-
 def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_path):
     registry = FLExperimentRegistry()
     plan_id = "11111111-1111-4111-8111-111111111112"
@@ -2931,85 +2795,6 @@ def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_pa
                 )
             )
     finally:
-        registry.reset_generation()
-        orchestrator.close()
-
-
-def test_go_generation_reset_cleans_preparation_created_during_abort(tmp_path):
-    registry = FLExperimentRegistry()
-    plan_id = "11111111-1111-4111-8111-111111111112"
-    reservation = registry.reserve_root(plan_id)
-    request_started = threading.Event()
-    allow_response = threading.Event()
-    client = Mock()
-
-    def create_after_abort(*_args, **_kwargs):
-        request_started.set()
-        assert allow_response.wait(1)
-        return Mock(
-            status_code=201,
-            headers={"Location": f"http://go.example{TRAINING}/late-resource"},
-        )
-
-    client.post.side_effect = create_after_abort
-    client.delete.return_value = Mock(status_code=204)
-    orchestrator = FLServerEngine(
-        FederatedLearningSettings(workspace_root=tmp_path),
-        FLServerSettings(cleanup={"max_attempts": 1}),
-        context_client(),
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        client=client,
-        experiments=registry,
-    )
-    failures = []
-
-    def dispatch():
-        try:
-            orchestrator.start_protocol_preparation(
-                ml_correlation_id=plan_id,
-                reservation_id=reservation.reservation_id,
-                ml_event="X_IMAGE_CLASSIFICATION",
-                ml_event_filter={},
-                model_interoperability="pymtlf-image-classification-mnist",
-                base_model=MLEventNotification.model_validate(BASE_MODEL_JSON),
-                targets=(
-                    ProtocolPreparationTarget(
-                        participant_nf_instance_id=(
-                            "22222222-2222-4222-8222-222222222222"
-                        ),
-                        candidate=candidate(
-                            "22222222-2222-4222-8222-222222222222",
-                            "000001",
-                        ),
-                        topology=FlTopologyNode(
-                            nfInstanceId="22222222-2222-4222-8222-222222222222"
-                        ),
-                    ),
-                ),
-            )
-        except Exception as error:
-            failures.append(str(error))
-
-    thread = threading.Thread(target=dispatch)
-    thread.start()
-    assert request_started.wait(1)
-    orchestrator.abort_generation("containing NWDAF process generation changed")
-    allow_response.set()
-    thread.join(timeout=1)
-
-    try:
-        assert thread.is_alive() is False
-        assert failures == []
-        assert client.delete.call_args_list == [
-            go_delete(f"http://go.example{TRAINING}/late-resource")
-        ]
-        assert orchestrator.processes() == ()
-        assert registry.active().server_process_id is None
-    finally:
-        registry.reset_generation()
         orchestrator.close()
 
 

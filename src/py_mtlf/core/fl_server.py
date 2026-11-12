@@ -170,7 +170,6 @@ class FLProcess:
     process_id: str
     intent: RetrainIntent | None
     execution: FlatExecutionRequest | None = None
-    generation: int = 0
     state: FLServerState = FLServerState.CREATED
     current_round: int | None = None
     completed_rounds: int = 0
@@ -366,7 +365,6 @@ class FLServerEngine:
         self._lock = threading.RLock()
         self._processes: dict[str, FLProcess] = {}
         self._correlations: dict[str, str] = {}
-        self._generation = 0
         self._executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="fl-server",
@@ -393,48 +391,13 @@ class FLServerEngine:
         if self._owns_client:
             self._client.close()
 
-    def abort_generation(self, reason: str) -> None:
-        """Discard all Training processes owned by the previous Go lifetime."""
-        with self._lock:
-            self._generation += 1
-            processes = tuple(self._processes.values())
-        for process in processes:
-            with process.condition:
-                process.state = FLServerState.FAILED
-                if not process.failure:
-                    process.failure = reason
-                process.condition.notify_all()
-        for process in processes:
-            if process.hierarchy_plan_id:
-                self.close_hierarchy_training(
-                    process.process_id,
-                )
-            else:
-                for participant in process.participants:
-                    if participant.resource_location:
-                        failure = self._cleanup_participant(process, participant)
-                        if failure:
-                            process.cleanup_failure = f"{process.cleanup_failure}; {failure}".strip(
-                                "; "
-                            )
-                        participant.resource_location = ""
-                family_key = _flat_family_key(process)
-                if family_key is not None:
-                    self._policy.complete_retrain(family_key)
-        with self._lock:
-            self._processes.clear()
-            self._correlations.clear()
-
     def start_flat(self, execution: FlatExecutionRequest) -> FLProcess:
         if self._closing.is_set():
             raise FLServerAdmissionClosedError("FL Server is closing")
-        with self._lock:
-            generation = self._generation
         process = FLProcess(
             process_id=str(uuid4()),
             intent=None,
             execution=execution,
-            generation=generation,
         )
         try:
             reservation = self._experiments.reserve_server(process.process_id)
@@ -442,14 +405,7 @@ class FLServerEngine:
         except ExperimentRegistryError as error:
             raise FLServerProcessConflictError(str(error)) from error
         with self._lock:
-            stale_generation = process.generation != self._generation
-            if not stale_generation:
-                self._processes[process.process_id] = process
-        if stale_generation:
-            process.state = FLServerState.FAILED
-            process.failure = "containing NWDAF process generation changed"
-            self._finish_experiment(process)
-            raise FLServerAdmissionClosedError(process.failure)
+            self._processes[process.process_id] = process
         try:
             future = self._executor.submit(self._run, process)
         except Exception as error:
@@ -478,7 +434,6 @@ class FLServerEngine:
         with self._lock:
             if self._closing.is_set():
                 raise RuntimeError("FL Server is closing")
-            generation = self._generation
             if ml_correlation_id in self._processes:
                 raise RuntimeError("protocol hierarchy process already exists")
         if not ml_correlation_id.strip():
@@ -489,7 +444,6 @@ class FLServerEngine:
         process = FLProcess(
             process_id=ml_correlation_id,
             intent=None,
-            generation=generation,
             experiment_reservation_id=reservation_id,
             hierarchy_plan_id=ml_correlation_id,
             protocol_hierarchy=True,
@@ -519,9 +473,6 @@ class FLServerEngine:
             for target in targets
         ]
         with self._lock:
-            if generation != self._generation:
-                self._experiments.detach_server(reservation_id, process.process_id)
-                raise RuntimeError("containing NWDAF process generation changed")
             self._processes[process.process_id] = process
             for participant in process.participants:
                 self._correlations[participant.notification_correlation_id] = process.process_id
@@ -577,7 +528,7 @@ class FLServerEngine:
             for target in targets
         ]
         with self._lock:
-            self._ensure_process_generation(process)
+            self._ensure_process_current(process)
             process.participants.extend(added)
             process.participants.sort(key=lambda item: item.candidate.target.nf_instance_id)
             for participant in added:
@@ -625,7 +576,7 @@ class FLServerEngine:
             preparation_in_progress=True,
         )
         with self._lock:
-            self._ensure_process_generation(process)
+            self._ensure_process_current(process)
             if any(
                 item.candidate.target.nf_instance_id == target.participant_nf_instance_id
                 for item in process.participants
@@ -1892,7 +1843,7 @@ class FLServerEngine:
         topology: FlTopologyNode,
     ) -> None:
         try:
-            self._ensure_process_generation(process)
+            self._ensure_process_current(process)
             self._create_protocol_preparation(
                 process,
                 participant,
@@ -2086,14 +2037,11 @@ class FLServerEngine:
             if process.failure:
                 raise RuntimeError(process.failure)
 
-    def _ensure_process_generation(self, process: FLProcess) -> None:
+    def _ensure_process_current(self, process: FLProcess) -> None:
         with self._lock:
-            current = (
-                process.generation == self._generation
-                and self._processes.get(process.process_id) is process
-            )
+            current = self._processes.get(process.process_id) is process
         if not current:
-            raise RuntimeError("containing NWDAF process generation changed")
+            raise RuntimeError("FL Server process is no longer registered")
         self._raise_if_failed(process)
 
     @staticmethod

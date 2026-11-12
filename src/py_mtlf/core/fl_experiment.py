@@ -354,12 +354,6 @@ class FLExperimentRegistry:
         with self._lock:
             self._shutting_down = True
 
-    def reset_generation(self) -> None:
-        """Discard all process-local experiment and replay state for a new Go boot."""
-        with self._lock:
-            self._active = None
-            self._retired_plan_ids.clear()
-
     def _ensure_admission_open(self) -> None:
         if self._shutting_down:
             raise ExperimentStateError("experiment registry is shutting down")

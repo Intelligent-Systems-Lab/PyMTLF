@@ -99,9 +99,6 @@ _.model_identity  # unused variable
 # core/fl_artifacts.py: called only from tests (O-03); removed by U1
 _.validate_tensor_compatibility  # unused function
 
-# core/fl_branch.py: no callers; removed by U4
-_._ensure_dispatch_active  # unused method
-
 # core/fl_client.py: field written but never read in src/; removed by U3
 _.protocol_image_dataset  # unused variable
 

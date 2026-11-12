@@ -323,28 +323,6 @@ class FLWorkspace:
         if failures:
             raise FLWorkspaceError("FL plan workspace release failed")
 
-    def reset_generation(self) -> None:
-        """Release every scratch artifact owned by the previous containing Go boot."""
-        if not self._root.exists():
-            with self._lock:
-                self._owned_directories.clear()
-                self._pending_release.clear()
-                self._cleanup_failures.clear()
-            return
-        try:
-            directories = {
-                self._direct_child(child.name)
-                for child in self._root.iterdir()
-            }
-        except (OSError, FLWorkspaceError) as error:
-            raise FLWorkspaceError("FL workspace generation reset failed") from error
-        with self._lock:
-            self._owned_directories.clear()
-            self._pending_release.update(directories)
-        failures = self._release_directories(directories)
-        if failures:
-            raise FLWorkspaceError("FL workspace generation reset failed")
-
     def claim_artifact(self, owner_plan_id: str, artifact: ArtifactMetadata) -> None:
         try:
             relative = artifact.path.resolve().relative_to(self._root.resolve())

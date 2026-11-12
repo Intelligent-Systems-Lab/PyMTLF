@@ -209,7 +209,6 @@ class _RootRequestRecord:
     terminal_at: float | None = None
     terminal_deadline: float | None = None
     workspace_retained: bool = False
-    generation: int = 0
     future: Future | None = field(default=None, repr=False)
 
 
@@ -255,7 +254,6 @@ class FLRootCoordinator:
         self._condition = threading.Condition(threading.RLock())
         self._records: dict[str, _RootRequestRecord] = {}
         self._active_request_id: str | None = None
-        self._generation = 0
         self._closing = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fl-root")
         self._replacement_executor = ThreadPoolExecutor(
@@ -355,47 +353,6 @@ class FLRootCoordinator:
             self._release_retained_workspace(record)
         self._resolver.close()
 
-    def abort_generation(self, reason: str) -> None:
-        """Discard the old containing-Go Root request without closing this coordinator."""
-        with self._condition:
-            self._generation += 1
-            active = (
-                self._records.get(self._active_request_id)
-                if self._active_request_id is not None
-                else None
-            )
-            self._active_request_id = None
-            retained = tuple(
-                record for record in self._records.values() if record.workspace_retained
-            )
-            for record in retained:
-                record.workspace_retained = False
-            self._records.clear()
-            self._condition.notify_all()
-        for record in retained:
-            self._release_retained_workspace(record)
-        if active is None:
-            return
-        if active.server_process_id:
-            try:
-                self._server.cancel_hierarchy_preparation(
-                    active.server_process_id,
-                    reason,
-                )
-            except RuntimeError:
-                logger.exception(
-                    "Failed to cancel Root Server process during generation reset process_id=%s",
-                    active.server_process_id,
-                )
-        self._cleanup_attempt(
-            active,
-            cancel_server=False,
-            reason=reason,
-        )
-        active.state = RootRequestState.FAILED
-        active.failure_cause = RootFailureCause.SHUTDOWN.value
-        active.failure_detail = "containing NWDAF process generation changed"
-
     def _submit(
         self,
         *,
@@ -433,7 +390,6 @@ class FLRootCoordinator:
             record = _RootRequestRecord(
                 initiation=initiation,
                 reservation_id=reservation.reservation_id,
-                generation=self._generation,
             )
             self._records[request_id] = record
             self._active_request_id = request_id
@@ -541,9 +497,6 @@ class FLRootCoordinator:
             )
             self._cleanup_attempt(record, cancel_server=True, reason=str(error))
             with self._condition:
-                if record.generation != self._generation:
-                    self._condition.notify_all()
-                    return
                 if record.terminal_deadline is not None:
                     self._condition.notify_all()
                     return
@@ -747,7 +700,7 @@ class FLRootCoordinator:
                     )
             finally:
                 distribution.cleanup(record.initiation.plan_id, round_indicator)
-            self._ensure_active_generation(record)
+            self._ensure_active_request(record)
             failed_branches = tuple(
                 nf_id for nf_id in outcome.failed_participant_nf_instance_ids
                 if nf_id in expected_subordinates
@@ -810,7 +763,6 @@ class FLRootCoordinator:
             with self._condition:
                 if (
                     self._closing
-                    or record.generation != self._generation
                     or self._active_request_id != record.initiation.request_id
                 ):
                     raise RootCoordinatorUnavailableError("Root coordinator is closing")
@@ -837,7 +789,7 @@ class FLRootCoordinator:
             raise RuntimeError("protocol hierarchy completed without an aggregate")
         if final_accepted_round_indicator is None:
             raise RuntimeError("protocol hierarchy completed without an accepted round")
-        self._ensure_active_generation(record)
+        self._ensure_active_request(record)
         self._complete_protocol_training(
             record,
             process.process_id,
@@ -1103,7 +1055,7 @@ class FLRootCoordinator:
     def _wait_for_root_readiness(self, record: _RootRequestRecord, topology) -> None:
         with self._condition:
             while True:
-                self._ensure_active_generation(record)
+                self._ensure_active_request(record)
                 errors = [
                     group.replacement_error
                     for group in record.branch_groups
@@ -1248,7 +1200,7 @@ class FLRootCoordinator:
     ) -> None:
         try:
             while True:
-                self._ensure_active_generation(record)
+                self._ensure_active_request(record)
                 try:
                     intent, target = self._resolve_next_branch_target(
                         group,
@@ -1281,7 +1233,7 @@ class FLRootCoordinator:
                     target=target,
                 )
                 try:
-                    self._ensure_active_generation(record)
+                    self._ensure_active_request(record)
                 except RootCoordinatorError:
                     if outcome.resource_location:
                         try:
@@ -1332,7 +1284,7 @@ class FLRootCoordinator:
     ) -> None:
         leaf_id = leaf.nf_instance_id
         try:
-            self._ensure_active_generation(record)
+            self._ensure_active_request(record)
             if self._experiment_recorder is not None:
                 self._experiment_recorder.record_decision(
                     ml_correlation_id=record.initiation.plan_id,
@@ -1370,7 +1322,7 @@ class FLRootCoordinator:
                 model_interoperability=model_interoperability,
                 target=target,
             )
-            self._ensure_active_generation(record)
+            self._ensure_active_request(record)
             report = outcome.notification.fl_topology_report if outcome.notification else None
             if (
                 outcome.failure
@@ -1384,7 +1336,7 @@ class FLRootCoordinator:
                     self._condition.notify_all()
                 return
             with self._condition:
-                self._ensure_active_generation(record)
+                self._ensure_active_request(record)
                 record.direct_leaves[leaf_id] = _DirectLeaf(
                     nf_instance_id=leaf_id,
                     group_index=group_index,
@@ -1508,14 +1460,11 @@ class FLRootCoordinator:
             record.state = state
             self._condition.notify_all()
 
-    def _ensure_active_generation(self, record: _RootRequestRecord) -> None:
+    def _ensure_active_request(self, record: _RootRequestRecord) -> None:
         with self._condition:
             if self._closing:
                 raise RootCoordinatorUnavailableError("Root coordinator is closing")
-            if (
-                record.generation != self._generation
-                or self._active_request_id != record.initiation.request_id
-            ):
+            if self._active_request_id != record.initiation.request_id:
                 raise RootRequestConflictError("Root request is stale")
 
     def _set_round_state(
@@ -1568,7 +1517,6 @@ class FLRootCoordinator:
         with self._condition:
             if (
                 self._closing
-                or record.generation != self._generation
                 or self._active_request_id != record.initiation.request_id
             ):
                 raise RootCoordinatorUnavailableError("Root coordinator is closing")

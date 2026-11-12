@@ -30,12 +30,6 @@
       "reason": "928 lines now: workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup; removed by U6"
     },
     {
-      "path": "src/py_mtlf/core/publication.py",
-      "rule": "file-lines",
-      "max": 818,
-      "reason": "818 lines now: closed-loop publication module outside the unification; split during the final cleanup; removed by U6"
-    },
-    {
       "path": "tests/test_fl_client.py",
       "rule": "file-lines",
       "max": 2333,
@@ -360,13 +354,6 @@
       "function": "test_protocol_root_candidate_exhaustion_follows_remaining_readiness",
       "max": 104,
       "reason": "104 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
-    },
-    {
-      "path": "tests/test_fl_root.py",
-      "rule": "function-lines",
-      "function": "test_protocol_root_generation_reset_cleans_replacement_created_in_flight",
-      "max": 146,
-      "reason": "146 lines now: covers FLRootCoordinator, replaced by FLCoordinator; removed by U5"
     },
     {
       "path": "tests/test_fl_server.py",

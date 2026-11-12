@@ -562,8 +562,6 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
         assert callbacks[-1]["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
     finally:
         allow_supersede.set()
-        service.abort_generation("test cleanup")
-        registry.reset_generation()
         service.close()
         client.close()
 
@@ -659,10 +657,9 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
         else:
             with pytest.raises(KeyError):
                 service.get(first.subscription_id)
-            service.delete(first.subscription_id)
+            with pytest.raises(KeyError):
+                service.delete(first.subscription_id)
     finally:
-        service.abort_generation("test cleanup")
-        registry.reset_generation()
         service.close()
         client.close()
 
@@ -1000,7 +997,7 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
         service.close()
 
 
-def test_candidate_resource_delete_and_generation_reset_remove_contract(tmp_path):
+def test_candidate_resource_delete_removes_contract(tmp_path):
     context = Mock()
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -1027,19 +1024,11 @@ def test_candidate_resource_delete_and_generation_reset_remove_contract(tmp_path
             service.get(first.subscription_id)
         assert registry.active() is None
 
-        second_payload = candidate_preparation_payload()
-        second_payload["notifCorreId"] = "prep-client-b"
-        second = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(second_payload))
-        service.abort_generation("containing NWDAF process generation changed")
-        with pytest.raises(KeyError):
-            service.get(second.subscription_id)
-        registry.reset_generation()
         assert service._capacity.acquire(blocking=False)
         assert service._outbox_capacity.acquire(blocking=False)
         service._capacity.release()
         service._outbox_capacity.release()
     finally:
-        registry.reset_generation()
         service.close()
 
 
@@ -1164,89 +1153,6 @@ def test_create_failure_rolls_back_experiment_reservation(tmp_path, monkeypatch)
         service.close()
 
 
-def test_go_generation_reset_discards_idle_prepared_client_resource(
-    tmp_path,
-    monkeypatch,
-):
-    registry = FLExperimentRegistry()
-    workspace = Mock()
-    branch = Mock()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        workspace,
-        experiments=registry,
-        branch_coordinator=branch,
-    )
-
-    def finish_immediately(resource):
-        resource.state = FLClientState.READY
-        resource.callback_slot_owned = False
-        resource.work_slot_owned = False
-        service._capacity.release()
-        service._outbox_capacity.release()
-
-    monkeypatch.setattr(service, "_start_operation", finish_immediately)
-    resource = service.create(
-        str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    )
-    plan_id = "11111111-1111-4111-8111-111111111111"
-    registry.bind_plan(
-        resource.experiment_reservation_id,
-        plan_id,
-        ExperimentRole.LEAF,
-    )
-
-    try:
-        service.abort_generation("containing NWDAF process generation changed")
-
-        with pytest.raises(KeyError):
-            service.get(resource.subscription_id)
-        branch.abort_generation.assert_called_once()
-        workspace.release_plan.assert_called_once_with(plan_id)
-        assert service._closing.is_set() is False
-    finally:
-        registry.reset_generation()
-        service.close()
-
-
-def test_go_generation_reset_releases_active_client_capacity_for_new_work(
-    tmp_path,
-    monkeypatch,
-):
-    registry = FLExperimentRegistry()
-    service = FLClientEngine(
-        fl_settings(tmp_path),
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        experiments=registry,
-    )
-    monkeypatch.setattr(service, "_start_operation", Mock())
-
-    first = service.create(
-        str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-    )
-    service.abort_generation("containing NWDAF process generation changed")
-    registry.reset_generation()
-
-    try:
-        second_payload = preparation_payload()
-        second_payload["notifCorreId"] = "notify-new"
-        second = service.create(str(uuid4()), NwdafMLModelTrainSubsc.model_validate(second_payload))
-
-        assert second.subscription_id != first.subscription_id
-    finally:
-        service.abort_generation("test cleanup")
-        registry.reset_generation()
-        service.close()
-
-
 def test_delete_rolls_back_unbound_client_reservation(tmp_path, monkeypatch):
     registry = FLExperimentRegistry()
     service = FLClientEngine(
@@ -1270,7 +1176,7 @@ def test_delete_rolls_back_unbound_client_reservation(tmp_path, monkeypatch):
         service.close()
 
 
-def test_delete_cancels_bound_leaf_and_is_idempotent(tmp_path, monkeypatch):
+def test_delete_cancels_bound_leaf_and_releases_plan(tmp_path, monkeypatch):
     registry = FLExperimentRegistry()
     workspace = Mock()
     service = FLClientEngine(
@@ -1293,68 +1199,14 @@ def test_delete_cancels_bound_leaf_and_is_idempotent(tmp_path, monkeypatch):
         registry.bind_plan(active.reservation_id, plan_id, ExperimentRole.LEAF)
 
         service.delete(resource.subscription_id)
-        service.delete(resource.subscription_id)
 
         with pytest.raises(KeyError):
             service.get(resource.subscription_id)
+        with pytest.raises(KeyError):
+            service.delete(resource.subscription_id)
         assert registry.active() is None
         assert registry.is_retired(plan_id)
         workspace.release_plan.assert_called_once_with(plan_id)
-    finally:
-        service.close()
-
-
-def test_cancelled_client_resource_tombstone_is_pruned_lazily(tmp_path, monkeypatch):
-    now = [10.0]
-    registry = FLExperimentRegistry()
-    settings = FederatedLearningSettings(
-        workspace_root=tmp_path,
-        lifecycle={"tombstone_ttl_seconds": 5},
-    )
-    service = FLClientEngine(
-        settings,
-        client_settings(),
-        NotificationSettings(),
-        context_client(),
-        Mock(),
-        Mock(),
-        experiments=registry,
-        clock=lambda: now[0],
-    )
-    monkeypatch.setattr(service, "_start_operation", Mock())
-    try:
-        resource = service.create(
-            str(uuid4()), NwdafMLModelTrainSubsc.model_validate(preparation_payload())
-        )
-        active = registry.active()
-        registry.bind_plan(
-            active.reservation_id,
-            "11111111-1111-4111-8111-111111111111",
-            ExperimentRole.LEAF,
-        )
-        service.delete(resource.subscription_id)
-        service.delete(resource.subscription_id)
-
-        now[0] = 16.0
-
-        barrier = threading.Barrier(3)
-        outcomes = []
-
-        def delete_expired_tombstone():
-            barrier.wait()
-            try:
-                service.delete(resource.subscription_id)
-            except KeyError:
-                outcomes.append("not-found")
-
-        threads = [threading.Thread(target=delete_expired_tombstone) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        barrier.wait()
-        for thread in threads:
-            thread.join(timeout=1)
-
-        assert outcomes == ["not-found", "not-found"]
     finally:
         service.close()
 

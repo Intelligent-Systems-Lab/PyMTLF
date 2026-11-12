@@ -2,7 +2,6 @@ import copy
 import logging
 import re
 import threading
-import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -193,7 +192,6 @@ class FLClientEngine:
         branch_coordinator: BranchPreparationDispatcher | None = None,
         round_model_distribution: RoundModelDistribution | None = None,
         experiment_recorder: ExperimentRecorder | None = None,
-        clock=time.monotonic,
     ) -> None:
         self._settings = settings
         self._client_settings = client_settings
@@ -218,8 +216,6 @@ class FLClientEngine:
         self._lock = threading.RLock()
         self._resources: dict[str, FLClientResource] = {}
         self._deleting: set[str] = set()
-        self._cancelled_hierarchy_resources: dict[str, float] = {}
-        self._clock = clock
         self._executor = ThreadPoolExecutor(
             max_workers=client_settings.max_concurrent_jobs,
             thread_name_prefix="fl-client",
@@ -249,52 +245,6 @@ class FLClientEngine:
         self._outbox_executor.shutdown(wait=True, cancel_futures=False)
         if self._owns_client:
             self._client.close()
-
-    def abort_generation(self, reason: str) -> None:
-        """Fence all old-Go resources while leaving the engine ready for new work."""
-        active = self._experiments.active()
-        plan_id = active.plan_id if active is not None else None
-        release_callback_slots = 0
-        release_work_slots = 0
-        with self._lock:
-            resources = tuple(self._resources.values())
-            outbox_keys = set(self._outbox_keys)
-            for resource in resources:
-                key = (resource.subscription_id, resource.revision)
-                if resource.work_slot_owned:
-                    resource.work_slot_owned = False
-                    self._abandoned_work_keys.add(key)
-                    release_work_slots += 1
-                if resource.callback_slot_owned:
-                    if key in outbox_keys:
-                        self._abandoned_outbox_keys.add(key)
-                    resource.callback_slot_owned = False
-                    release_callback_slots += 1
-                resource.revision += 1
-                self._cancel_delay(resource.subscription_id)
-            self._resources.clear()
-            self._deleting.clear()
-            self._cancelled_hierarchy_resources.clear()
-        for _ in range(release_callback_slots):
-            self._outbox_capacity.release()
-        for _ in range(release_work_slots):
-            self._capacity.release()
-        if self._branch_coordinator is not None:
-            abort = getattr(self._branch_coordinator, "abort_generation", None)
-            if callable(abort):
-                abort(reason)
-                if plan_id is not None:
-                    self._branch_coordinator.cancel(plan_id, reason)
-            elif plan_id is not None:
-                self._branch_coordinator.cancel(plan_id, reason)
-        if plan_id is not None:
-            try:
-                self._workspace.release_plan(plan_id)
-            except RuntimeError:
-                logger.exception(
-                    "Failed to release FL Client workspace during generation reset plan_id=%s",
-                    plan_id,
-                )
 
     def create(self, subscription_id: str, value: NwdafMLModelTrainSubsc) -> FLClientResource:
         validate_fl_subscription(value)
@@ -502,17 +452,11 @@ class FLClientEngine:
 
     def delete(self, subscription_id: str) -> None:
         with self._lock:
-            self._prune_cancelled_resources_locked()
-            if subscription_id in self._cancelled_hierarchy_resources:
-                return
             resource = self._resources.get(subscription_id)
             if resource is not None and resource.state is FLClientState.TERMINATING:
                 self._cancel_delay(subscription_id)
                 self._resources.pop(subscription_id, None)
                 self._deleting.discard(subscription_id)
-                self._cancelled_hierarchy_resources[subscription_id] = (
-                    self._clock() + self._settings.lifecycle.tombstone_ttl_seconds
-                )
                 return
         experiment = self._experiments.for_client_subscription(subscription_id)
         with self._lock:
@@ -602,9 +546,6 @@ class FLClientEngine:
             with self._lock:
                 self._resources.pop(subscription_id, None)
                 self._deleting.discard(subscription_id)
-                self._cancelled_hierarchy_resources[subscription_id] = (
-                    self._clock() + self._settings.lifecycle.tombstone_ttl_seconds
-                )
             return
         try:
             if reservation_id:
@@ -1742,9 +1683,6 @@ class FLClientEngine:
                 return
             self._resources.pop(subscription_id, None)
             self._deleting.discard(subscription_id)
-            self._cancelled_hierarchy_resources[subscription_id] = (
-                self._clock() + self._settings.lifecycle.tombstone_ttl_seconds
-            )
 
     def _outbox_done(self, future: Future) -> None:
         with self._lock:
@@ -1999,14 +1937,6 @@ class FLClientEngine:
     def _ensure_mutable(resource: FLClientResource) -> None:
         if resource.state in {FLClientState.FAILED, FLClientState.TERMINATING}:
             raise RuntimeError("NOT_AVAILABLE_FOR_FL_PROCESS_ANYMORE")
-
-    def _prune_cancelled_resources_locked(self) -> None:
-        now = self._clock()
-        self._cancelled_hierarchy_resources = {
-            subscription_id: deadline
-            for subscription_id, deadline in self._cancelled_hierarchy_resources.items()
-            if deadline > now
-        }
 
     @staticmethod
     def _same_representation(

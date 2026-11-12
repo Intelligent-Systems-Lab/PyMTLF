@@ -26,9 +26,7 @@ from py_mtlf.core.model_records import (
     PublicationState,
 )
 from py_mtlf.core.publication import (
-    PublicationAbandonedError,
     PublicationCoordinator,
-    RecoverablePublicationError,
 )
 from py_mtlf.wire.private import SelectedTarget
 
@@ -339,52 +337,6 @@ def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path)
         state.update.assert_not_called()
     finally:
         coordinator.close()
-
-
-def test_generation_reset_wakes_retry_and_abandons_without_terminal_rewrite():
-    coordinator = PublicationCoordinator(
-        PublicationSettings(
-            retry_interval_seconds=30,
-            retry_max_interval_seconds=30,
-        ),
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        Mock(),
-        nwdaf_context_client(),
-        Mock(),
-    )
-    publication = pending_publication()
-    attempted = threading.Event()
-    coordinator._reserve = Mock(return_value=publication)
-
-    def fail_recoverably(_publication, *, generation):
-        del generation
-        attempted.set()
-        raise RecoverablePublicationError("ADRF unavailable")
-
-    coordinator._advance = Mock(side_effect=fail_recoverably)
-    coordinator._record_retry = Mock(return_value=publication)
-    coordinator._mark_terminal = Mock()
-    failures = []
-
-    thread = threading.Thread(
-        target=lambda: _capture_error(
-            failures,
-            lambda: coordinator.publish(Mock()),
-        )
-    )
-    thread.start()
-    assert attempted.wait(timeout=1)
-
-    coordinator.abort_generation()
-    thread.join(timeout=1)
-
-    assert not thread.is_alive()
-    assert len(failures) == 1
-    assert isinstance(failures[0], PublicationAbandonedError)
-    coordinator._mark_terminal.assert_not_called()
 
 
 def test_final_bundle_receives_durable_hierarchy_validation(

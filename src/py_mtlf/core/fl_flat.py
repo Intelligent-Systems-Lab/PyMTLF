@@ -40,7 +40,6 @@ _TERMINAL_STATES = {
 class _FlatRequestRecord:
     request_id: str
     process: FLProcess
-    generation: int
     terminal_at: float | None = None
 
 
@@ -67,7 +66,6 @@ class FlatFLCoordinator:
         self._lock = threading.RLock()
         self._records: dict[str, _FlatRequestRecord] = {}
         self._active_request_id: str | None = None
-        self._generation = 0
         self._failure_latched = False
         self._closing = False
 
@@ -104,14 +102,6 @@ class FlatFLCoordinator:
         with self._lock:
             self._closing = True
 
-    def abort_generation(self, reason: str) -> None:
-        del reason
-        with self._lock:
-            self._generation += 1
-            self._records.clear()
-            self._active_request_id = None
-            self._failure_latched = False
-
     def _start_locked(
         self,
         request_id: str,
@@ -126,7 +116,6 @@ class FlatFLCoordinator:
         record = _FlatRequestRecord(
             request_id=request_id,
             process=process,
-            generation=self._generation,
         )
         self._records[request_id] = record
         self._active_request_id = request_id
@@ -152,8 +141,6 @@ class FlatFLCoordinator:
     def _refresh_locked(self) -> None:
         now = self._clock()
         for record in self._records.values():
-            if record.generation != self._generation:
-                continue
             if record.process.state in _TERMINAL_STATES and record.terminal_at is None:
                 record.terminal_at = now
                 if self._active_request_id == record.request_id:

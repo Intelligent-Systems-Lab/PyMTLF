@@ -244,9 +244,6 @@ def create_app(
             nwdaf_context=nwdaf_context,
             artifact_service=HierarchyArtifactService(fl_workspace),
             server=fl_server,
-            tombstone_ttl_seconds=(
-                settings.federated_learning.lifecycle.tombstone_ttl_seconds
-            ),
             experiment_recorder=experiment_recorder,
         )
     fl_client = (
@@ -338,15 +335,9 @@ def create_app(
                 fl_branch.close()
             fl_experiments.shutdown()
             if fl_client is not None:
-                fl_client.abort_generation("PyMTLF is shutting down")
                 fl_client.close()
             if fl_server is not None:
                 fl_server.close()
-            fl_experiments.reset_generation()
-            try:
-                fl_workspace.reset_generation()
-            except RuntimeError:
-                logger.exception("FL workspace shutdown cleanup failed")
             publication.close()
             round_model_distribution.close()
             fl_workspace.close()

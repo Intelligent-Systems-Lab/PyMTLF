@@ -96,18 +96,6 @@ class RoundModelDistribution:
         if self._owns_client:
             self._client.close()
 
-    def abort_generation(self, _reason: str) -> None:
-        failures = []
-        for record in self.snapshot():
-            try:
-                self.cleanup(record.ml_correlation_id, record.round_indicator)
-            except RoundModelDistributionError as error:
-                failures.append(error)
-        if failures:
-            raise RoundModelDistributionError(
-                f"failed to clean {len(failures)} temporary ADRF round record(s)"
-            ) from failures[0]
-
     def snapshot(self) -> tuple[RoundModelRecord, ...]:
         with self._lock:
             return tuple(self._records[key] for key in sorted(self._records))
