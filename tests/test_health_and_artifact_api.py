@@ -1,6 +1,5 @@
 import hashlib
 from unittest.mock import Mock
-from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,7 +22,6 @@ def test_health_is_ready_after_startup(settings):
 
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
-    UUID(response.json()["processInstanceId"])
 
 
 def test_app_supports_repeated_startup_and_shutdown(settings):
@@ -35,24 +33,6 @@ def test_app_supports_repeated_startup_and_shutdown(settings):
     for _ in range(2):
         with TestClient(app) as client:
             assert client.get("/health/ready").status_code == 200
-
-
-def test_new_app_lifetime_uses_fresh_backend_process_instance_id(settings):
-    first = create_app(
-        settings,
-        nwdaf_context_client=context_client(),
-    )
-    with TestClient(first) as client:
-        first_id = client.get("/health/ready").json()["processInstanceId"]
-
-    second = create_app(
-        settings,
-        nwdaf_context_client=context_client(),
-    )
-    with TestClient(second) as client:
-        second_id = client.get("/health/ready").json()["processInstanceId"]
-
-    assert first_id != second_id
 
 
 def test_workspace_startup_cleanup_failure_prevents_app_startup(settings):
@@ -86,7 +66,6 @@ def test_readiness_detects_artifact_storage_failure(settings, monkeypatch):
         response = client.get("/health/ready")
 
     assert response.status_code == 503
-    UUID(response.json()["processInstanceId"])
     assert response.json()["artifacts"] == "unavailable"
     assert "database" not in response.json()
     assert "reconciliation" not in response.json()

@@ -66,7 +66,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class RuntimeState:
-    process_instance_id: str
     mode: str
     artifact_status: str = "starting"
     accepting_requests: bool = False
@@ -99,7 +98,7 @@ def create_app(
         seed_catalog,
     )
     provision_store = ProvisionResourceStore(seed_catalog, state_lock)
-    runtime = RuntimeState(process_instance_id=str(uuid4()), mode=settings.runtime.mode)
+    runtime = RuntimeState(mode=settings.runtime.mode)
     nwdaf_context = nwdaf_context_client or NwdafContextClient(
         settings.containing_nwdaf.internal_api_root,
         settings.containing_nwdaf.request_timeout_seconds,
