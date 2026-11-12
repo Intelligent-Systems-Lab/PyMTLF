@@ -150,6 +150,8 @@ class FLParticipant:
     expected_training_scope: TrainingScopeDescriptor | None = None
     training_sample_count: int = 0
     accepted_features: str = ""
+    # True from sending a protocol create until its 201 response fixes accepted_features.
+    features_pending: bool = False
     termination_cleanup_pending: bool = False
     termination_cleanup_failure: str = ""
 
@@ -884,9 +886,10 @@ class FLServerEngine:
                 notification_method=identity.notification_method,
                 bound_participant_nf_instance_id=participant_id,
             )
-            require_candidate_feature(
-                has_candidate_notification_fields(notification), participant.accepted_features
-            )
+            if not participant.features_pending:
+                require_candidate_feature(
+                    has_candidate_notification_fields(notification), participant.accepted_features
+                )
             try:
                 validate_fl_notification(notification, identity)
             except ValueError as error:
@@ -1843,9 +1846,13 @@ class FLServerEngine:
             fl_topology=topology,
         )
         wire = value.model_dump(by_alias=True, exclude_none=True, mode="json")
+        # A participant can notify before its 201 reaches us; the negotiated features are
+        # checked against the response below, so the notification is not judged before then.
+        participant.features_pending = True
         response = self._send_create(process, participant, wire)
         location = response.headers.get("Location", "")
         if not _created(response):
+            participant.features_pending = False
             raise RuntimeError(
                 "protocol participant preparation create failed with "
                 f"{response.status_code}: {response.text}"
@@ -1860,6 +1867,7 @@ class FLServerEngine:
                 "protocol participant returned an invalid accepted representation"
             ) from error
         participant.accepted_features = accepted.supported_features or ""
+        participant.features_pending = False
         if not includes_feature(
             participant.accepted_features,
             HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
