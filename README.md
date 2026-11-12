@@ -91,8 +91,10 @@ properties, whose models and rules live in `src/py_mtlf/wire/fl_topology.py`:
 - `retainedResultReq`: request for a retained result; and
 - `retainedResultStatus`: retained-result outcome.
 
-The current experiments do not rely on retained-result recovery. The fields
-remain implemented in the current protocol model.
+The schema of every property is kept, but PyMTLF executes only what the
+experiments use: the topology is fixed when the subscription is created, so a
+PUT or PATCH that carries `flTopology` is rejected with 403, and a
+`retainedResultReq` set to true is rejected with 403.
 
 Each direct parent-child relationship has its own Model Training subscription
 ID and notification correlation. A shared `mlCorreId` correlates the local

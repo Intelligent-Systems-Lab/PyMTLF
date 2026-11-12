@@ -106,8 +106,8 @@ fields plus the current project-defined properties:
 
 | Property | Meaning |
 | --- | --- |
-| `flTopology` | Recursive node instruction carrying candidates, direct-child policy, training strategy, reporting cadence, and descendants. |
-| `retainedResultReq` | Requests the latest retained result for the correlated procedure. The current formal experiments do not depend on it. |
+| `flTopology` | Recursive node instruction carrying candidates, direct-child policy, training strategy, reporting cadence, and descendants. Accepted only at Create; a PUT or PATCH that carries it gets 403. |
+| `retainedResultReq` | Requests the latest retained result for the correlated procedure. Not executed: `true` gets 403. |
 
 Model Training notifications may add:
 

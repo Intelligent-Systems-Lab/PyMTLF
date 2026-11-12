@@ -828,9 +828,10 @@ def test_protocol_leaf_rejects_first_round_bundle_with_incompatible_dataset(
         service.close()
 
 
-def test_protocol_topology_patch_reconfigures_branch_without_training_or_model_read(
+def test_topology_update_during_training_is_rejected(
     tmp_path,
 ):
+    """D21: a PUT or PATCH that carries flTopology gets 403 and leaves the Branch as prepared."""
     delivered = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -847,10 +848,9 @@ def test_protocol_topology_patch_reconfigures_branch_without_training_or_model_r
     datasets = Mock()
     workspace = Mock()
     branch = Mock()
-    branch.prepare_protocol.side_effect = [
-        FlTopologyReport(nfInstanceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-        FlTopologyReport(nfInstanceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-    ]
+    branch.prepare_protocol.return_value = FlTopologyReport(
+        nfInstanceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    )
     client = httpx.Client(transport=httpx.MockTransport(handler))
     service = FLClientEngine(
         fl_settings(tmp_path),
@@ -884,24 +884,22 @@ def test_protocol_topology_patch_reconfigures_branch_without_training_or_model_r
 
         topology = protocol_branch_preparation_payload()["flTopology"]
         topology["children"][0]["enabled"] = False
-        updated = service.patch(
-            created.subscription_id,
-            NwdafMLModelTrainSubscPatch.model_validate({"flTopology": topology}),
-        )
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            updated = service.get(updated.subscription_id)
-            if updated.state is FLClientState.PREPARED:
-                break
-            time.sleep(0.01)
+        with pytest.raises(RequirementsError) as patched:
+            service.patch(
+                created.subscription_id,
+                NwdafMLModelTrainSubscPatch.model_validate({"flTopology": topology}),
+            )
+        with pytest.raises(RequirementsError) as replaced:
+            service.replace(
+                created.subscription_id,
+                NwdafMLModelTrainSubsc.model_validate(protocol_branch_preparation_payload()),
+            )
 
-        assert updated.state is FLClientState.PREPARED
-        assert branch.prepare_protocol.call_count == 2
-        assert len(delivered) == 2
-        datasets.assert_not_called()
-        assert not datasets.method_calls
-        workspace.assert_not_called()
-        assert not workspace.method_calls
+        assert patched.value.violations[0].parameter == "flTopology"
+        assert replaced.value.violations[0].parameter == "flTopology"
+        assert service.get(created.subscription_id).state is FLClientState.PREPARED
+        assert branch.prepare_protocol.call_count == 1
+        assert len(delivered) == 1
     finally:
         service.close()
         client.close()

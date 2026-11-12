@@ -369,11 +369,7 @@ class FLClientEngine:
                 ):
                     raise ValueError("notifCorreId must be unique")
                 self._resources[resource_id] = resource
-            self._start_resource_operation(
-                resource,
-                candidate_operation=candidate_contract,
-                initial_candidate_operation=candidate_contract,
-            )
+            self._start_resource_operation(resource, candidate_operation=candidate_contract)
             return self.get(resource_id)
         except Exception:
             with self._lock:
@@ -390,44 +386,28 @@ class FLClientEngine:
         validate_fl_subscription(value)
         candidate_operation = has_candidate_subscription_fields(value)
         if candidate_operation:
-            self._reject_retained_instruction(value)
             with self._lock:
                 resource = self._required(subscription_id)
                 self._ensure_mutable(resource)
                 require_candidate_feature(
                     candidate_operation, resource.representation.supported_features or ""
                 )
-        if value.fl_topology is not None:
-            validate_candidate_subscription_receiver(
-                value,
-                self._nwdaf_context.get().nf_instance_id,
-            )
+            _reject_topology_update(value.fl_topology is not None)
+            self._reject_retained_instruction(value)
         persistent, _operation = split_candidate_operations(value)
-        return self._replace_resource(
-            subscription_id,
-            value,
-            persistent,
-            candidate_operation=candidate_operation,
-            candidate_contract=candidate_operation,
-        )
+        return self._replace_resource(subscription_id, value, persistent)
 
     def _replace_resource(
         self,
         subscription_id: str,
         requested: NwdafMLModelTrainSubsc,
         persistent: NwdafMLModelTrainSubsc,
-        *,
-        candidate_operation: bool,
-        candidate_contract: bool,
     ) -> FLClientResource:
         scope = TrainingScopeDescriptor.from_training_request(persistent, 0)
         with self._lock:
             resource = self._required(subscription_id)
             self._ensure_mutable(resource)
             validate_fl_subscription(requested, resource.identity)
-            require_candidate_feature(
-                candidate_operation, resource.representation.supported_features or ""
-            )
             if self._same_representation(persistent, resource.representation):
                 return copy.deepcopy(resource)
             if resource.state in {
@@ -451,15 +431,11 @@ class FLClientEngine:
                 resource.state = FLClientState.PROVISIONAL
                 resource.callback_slot_owned = True
                 resource.work_slot_owned = True
-                resource.candidate_contract = candidate_contract
                 resource.hierarchical_feature_negotiated = includes_feature(
                     persistent.supported_features or "",
                     HIERARCHICAL_FL_ORCHESTRATION_FEATURE,
                 )
-                self._start_resource_operation(
-                    resource,
-                    candidate_operation=candidate_operation,
-                )
+                self._start_resource_operation(resource)
                 return copy.deepcopy(resource)
             except Exception:
                 self._resources[subscription_id] = previous
@@ -476,6 +452,7 @@ class FLClientEngine:
             require_candidate_feature(
                 candidate_operation, resource.representation.supported_features or ""
             )
+            _reject_topology_update("fl_topology" in patch.model_fields_set)
             update = patch.model_dump(
                 by_alias=True,
                 exclude_unset=True,
@@ -484,11 +461,6 @@ class FLClientEngine:
             )
             value = apply_subscription_patch(resource.representation, patch)
             self._reject_retained_instruction(value)
-            if value.fl_topology is not None:
-                validate_candidate_subscription_receiver(
-                    value,
-                    self._nwdaf_context.get().nf_instance_id,
-                )
             persistent, _operation = split_candidate_operations(value)
             if set(update) == {"mLTrainRepInfo"} and resource.state in {
                 FLClientState.PREPARING,
@@ -506,14 +478,7 @@ class FLClientEngine:
                 and value.round_indicator <= resource.representation.round_indicator
             ):
                 raise RuntimeError("stale or conflicting FL round command")
-            candidate_contract = resource.candidate_contract or candidate_operation
-        return self._replace_resource(
-            subscription_id,
-            value,
-            persistent,
-            candidate_operation=candidate_operation,
-            candidate_contract=candidate_contract,
-        )
+        return self._replace_resource(subscription_id, value, persistent)
 
     @staticmethod
     def _reject_retained_instruction(value: NwdafMLModelTrainSubsc) -> None:
@@ -663,7 +628,6 @@ class FLClientEngine:
         resource: FLClientResource,
         *,
         candidate_operation: bool = False,
-        initial_candidate_operation: bool = False,
     ) -> None:
         if resource.candidate_contract and not resource.hierarchical_feature_negotiated:
             resource.state = FLClientState.READY
@@ -673,10 +637,7 @@ class FLClientEngine:
             self._outbox_capacity.release()
             return
         if candidate_operation:
-            self._start_preparation(
-                resource,
-                protocol_initial=initial_candidate_operation,
-            )
+            self._start_preparation(resource)
             return
         self._start_operation(resource)
 
@@ -776,12 +737,7 @@ class FLClientEngine:
         self._schedule_delay(resource)
         self._submit(self._run_validation, resource.subscription_id, resource.revision)
 
-    def _start_preparation(
-        self,
-        resource: FLClientResource,
-        *,
-        protocol_initial: bool = True,
-    ) -> None:
+    def _start_preparation(self, resource: FLClientResource) -> None:
         value = resource.representation
         window = _requested_window(value)
         event = value.ml_event_subscriptions[0]
@@ -809,7 +765,6 @@ class FLClientEngine:
             resource.revision,
             intent,
             window,
-            protocol_initial,
         )
 
     def _run_preparation(
@@ -818,7 +773,6 @@ class FLClientEngine:
         revision: int,
         intent: RetrainIntent,
         window: AdrfTimeWindow,
-        protocol_initial: bool = True,
     ) -> None:
         try:
             with self._lock:
@@ -829,12 +783,7 @@ class FLClientEngine:
                 value = resource.representation.model_copy(deep=True)
                 candidate_contract = resource.candidate_contract
             if candidate_contract:
-                self._run_protocol_preparation(
-                    subscription_id,
-                    revision,
-                    value,
-                    initial=protocol_initial,
-                )
+                self._run_protocol_preparation(subscription_id, revision, value)
                 return
             model_info = value.ml_model_infos[0]
             if model_info.model_file_address is None:
@@ -909,11 +858,9 @@ class FLClientEngine:
         subscription_id: str,
         revision: int,
         value: NwdafMLModelTrainSubsc,
-        *,
-        initial: bool,
     ) -> None:
         violations = []
-        if initial and value.ml_preparation_flag is not True:
+        if value.ml_preparation_flag is not True:
             violations.append(
                 InvalidParameter("mLPreFlag", "must be true for protocol preparation")
             )
@@ -2077,6 +2024,14 @@ class FLClientEngine:
     ) -> bool:
         return left.model_dump(by_alias=True, exclude_none=True, mode="json") == right.model_dump(
             by_alias=True, exclude_none=True, mode="json"
+        )
+
+
+def _reject_topology_update(topology_present: bool) -> None:
+    """D21: the topology is fixed at Create; a PUT or PATCH that carries flTopology gets 403."""
+    if topology_present:
+        raise RequirementsError(
+            [InvalidParameter("flTopology", "topology update during training is not supported")]
         )
 
 
