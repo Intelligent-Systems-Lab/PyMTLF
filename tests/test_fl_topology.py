@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from py_mtlf.core.fl_topology import (
+    StaticTopologyBranch,
     StaticTopologyPlanner,
     TopologyConfigurationError,
 )
@@ -48,7 +49,7 @@ branch_groups:
         priority: 50
       - nf_instance_id: {BRANCH_B_ID}
         priority: 100
-        report_after: {{count: 2, unit: round}}
+        report_after: {{count: 1, unit: round}}
     policy:
       allow_additional_candidates: false
       additional_candidate_priority: 0
@@ -297,3 +298,10 @@ def test_static_topology_reports_missing_and_non_mapping_files(tmp_path):
     write_topology(path, "- version: 1")
     with pytest.raises(TopologyConfigurationError, match="YAML mapping"):
         StaticTopologyPlanner.load(path)
+
+
+def test_branch_reporting_after_several_rounds_is_rejected():
+    with pytest.raises(ValidationError):
+        StaticTopologyBranch.model_validate(
+            {"nf_instance_id": BRANCH_A_ID, "report_after": {"count": 2, "unit": "round"}}
+        )

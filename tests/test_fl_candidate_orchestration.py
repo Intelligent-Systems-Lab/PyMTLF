@@ -11,7 +11,6 @@ from py_mtlf.core.fl_candidate_orchestration import (
     LocalContractDefaults,
     LocalExecutionRole,
     client_local_work,
-    intermediate_local_work,
     resolve_effective_node_contract,
 )
 from py_mtlf.core.fl_hierarchy_discovery import (
@@ -127,15 +126,14 @@ def test_effective_contract_applies_protocol_and_local_defaults():
         role=LocalExecutionRole.INTERMEDIATE,
         defaults=LocalContractDefaults(
             policy=policy(),
-            report_after=FlReportAfter(count=3, unit="round"),
+            report_after=FlReportAfter(count=1, unit="round"),
         ),
     )
 
     assert effective.policy.minimum_available_nodes == 2
     assert effective.policy.minimum_train_nodes == 1
-    assert effective.report_after.count == 3
+    assert effective.report_after.count == 1
     assert effective.strategy.proximal_mu == 0
-    assert intermediate_local_work(effective).lower_round_count == 3
 
 
 def test_effective_contract_rejects_additional_candidate_discovery():

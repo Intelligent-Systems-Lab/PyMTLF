@@ -251,6 +251,21 @@ def test_candidate_retained_result_instruction_is_rejected_atomically(settings, 
     assert valid.status_code == 201
 
 
+def test_branch_reporting_after_several_rounds_is_rejected(settings, tmp_path):
+    configured = candidate_settings(settings, tmp_path)
+    payload = candidate_payload()
+    payload["flTopology"]["reportAfter"] = {"count": 2, "unit": "round"}
+    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+        response = client.post(
+            "/nnwdaf-mlmodeltraining/v1/subscriptions",
+            json=payload,
+        )
+
+    assert response.status_code == 403
+    assert response.json()["cause"] == "ML_MODEL_TRAINING_REQS_NOT_MET"
+    assert response.json()["invalidParams"][0]["param"] == "flTopology.reportAfter"
+
+
 def test_candidate_nested_validation_reports_alias_path(settings, tmp_path):
     configured = candidate_settings(settings, tmp_path)
     payload = candidate_payload()

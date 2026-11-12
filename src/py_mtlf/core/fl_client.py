@@ -30,7 +30,6 @@ from py_mtlf.core.fl_artifacts import (
 )
 from py_mtlf.core.fl_candidate_orchestration import (
     ClientLocalWork,
-    IntermediateLocalWork,
     LocalContractDefaults,
     LocalExecutionRole,
     resolve_effective_node_contract,
@@ -138,7 +137,6 @@ class BranchPreparationDispatcher(Protocol):
         upper_resource_revision: int,
         upper_training_scope: TrainingScopeDescriptor,
         callback_margin_seconds: int,
-        local_work: IntermediateLocalWork,
     ) -> BranchArtifactView: ...
 
 
@@ -160,7 +158,7 @@ class FLClientResource:
     hierarchical_feature_negotiated: bool = False
     protocol_image_dataset: ImageDatasetName | None = None
     client_local_work: ClientLocalWork | None = None
-    intermediate_local_work: IntermediateLocalWork | None = None
+    intermediate_role: bool = False
 
     @property
     def identity(self) -> TrainingResourceIdentity:
@@ -303,6 +301,7 @@ class FLClientEngine:
         candidate_contract = has_candidate_subscription_fields(value)
         if candidate_contract:
             self._reject_retained_instruction(value)
+            _reject_multi_round_branch(value)
             context = self._nwdaf_context.get()
             validate_candidate_subscription_receiver(
                 value,
@@ -893,7 +892,6 @@ class FLClientEngine:
         if intermediate_role:
             if node.report_after is None or node.report_after.unit != "round":
                 raise RuntimeError("protocol Branch requires reportAfter with round unit")
-            intermediate_work = IntermediateLocalWork(lower_round_count=node.report_after.count)
             if self._branch_coordinator is None or not hasattr(
                 self._branch_coordinator, "prepare_protocol"
             ):
@@ -958,7 +956,7 @@ class FLClientEngine:
                 return
             current.protocol_image_dataset = contract.name
             if intermediate_role:
-                current.intermediate_local_work = intermediate_work
+                current.intermediate_role = True
             else:
                 current.client_local_work = client_work
             current.state = FLClientState.PREPARATION_RESULT_PENDING
@@ -1085,7 +1083,7 @@ class FLClientEngine:
                 if not resource.candidate_contract:
                     raise RuntimeError("FL round has no prepared base model")
                 event = value.ml_event_subscriptions[0]
-                if resource.intermediate_local_work is not None:
+                if resource.intermediate_role:
                     self._validate_protocol_intermediate_bundle(
                         base,
                         event.ml_event,
@@ -1105,11 +1103,9 @@ class FLClientEngine:
                     preparation_base_artifact = artifact
             prepared_base = self._loader.load(preparation_base_artifact)
             validate_model_compatibility(prepared_base, base)
-            if resource.candidate_contract and resource.intermediate_local_work is not None:
+            if resource.candidate_contract and resource.intermediate_role:
                 if self._branch_coordinator is None:
                     raise RuntimeError("protocol Branch round executor is unavailable")
-                if resource.intermediate_local_work is None:
-                    raise RuntimeError("protocol Branch local round contract is unavailable")
                 published = self._branch_coordinator.execute_protocol_round(
                     representation=value,
                     upper_input=base,
@@ -1121,7 +1117,6 @@ class FLClientEngine:
                     callback_margin_seconds=(
                         self._client_settings.callback_deadline_margin_seconds
                     ),
-                    local_work=resource.intermediate_local_work,
                 )
                 notification = NwdafMLModelTrainNotif(
                     notifCorreId=value.notification_correlation_id,
@@ -1655,7 +1650,7 @@ class FLClientEngine:
                 old.experiment_reservation_id = ""
                 old.protocol_image_dataset = None
                 old.client_local_work = None
-                old.intermediate_local_work = None
+                old.intermediate_role = False
                 self._cancel_delay(old.subscription_id)
                 self._deleting.discard(old.subscription_id)
                 superseded_resources.append(copy.deepcopy(old))
@@ -2020,6 +2015,26 @@ class FLClientEngine:
     ) -> bool:
         return left.model_dump(by_alias=True, exclude_none=True, mode="json") == right.model_dump(
             by_alias=True, exclude_none=True, mode="json"
+        )
+
+
+def _reject_multi_round_branch(value: NwdafMLModelTrainSubsc) -> None:
+    """A Branch reports after exactly one lower round; a larger round count gets 403."""
+    node = value.fl_topology
+    if (
+        node is not None
+        and node.children
+        and node.report_after is not None
+        and node.report_after.unit == "round"
+        and node.report_after.count > 1
+    ):
+        raise RequirementsError(
+            [
+                InvalidParameter(
+                    "flTopology.reportAfter",
+                    "Branch reporting after more than one round is not supported",
+                )
+            ]
         )
 
 

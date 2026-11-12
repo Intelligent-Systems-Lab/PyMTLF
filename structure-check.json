@@ -280,9 +280,9 @@
     {
       "path": "tests/test_fl_branch.py",
       "rule": "function-lines",
-      "function": "test_protocol_branch_reuses_adrf_then_uses_local_round_input",
-      "max": 187,
-      "reason": "187 lines now: covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure; removed by U4"
+      "function": "test_protocol_branch_forwards_upper_model_reference_to_one_lower_round",
+      "max": 166,
+      "reason": "166 lines now: covers FLBranchPreparationCoordinator, replaced by BranchWork on FLProcedure; removed by U4"
     },
     {
       "path": "tests/test_fl_client.py",

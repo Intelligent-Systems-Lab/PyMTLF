@@ -149,8 +149,10 @@ class StaticTopologyBranch(TopologyContractModel):
     def validate_branch_instruction(self) -> StaticTopologyBranch:
         if self.enabled and self.report_after is None:
             raise ValueError("enabled Branch requires report_after")
-        if self.report_after is not None and self.report_after.unit != "round":
-            raise ValueError("Branch report_after unit must be round")
+        if self.report_after is not None and (
+            self.report_after.unit != "round" or self.report_after.count != 1
+        ):
+            raise ValueError("Branch report_after must be one round")
         return self
 
 

@@ -119,9 +119,12 @@ Model Training notifications may add:
 The current topology policy can express additional-candidate authority,
 additional-candidate priority, selection method, minimum available nodes,
 training fraction, minimum training nodes, failure acceptance, and minimum
-completion rate. The current strategy requires `method: fedProx`, an
-aggregation name, and `methodParameters.proximalMu`. `reportAfter` carries a
-positive count and a unit.
+completion rate. PyMTLF uses only the explicit children and does not accept
+a policy with `allowAdditionalCandidates: true`. The current strategy
+requires `method: fedProx`, an aggregation name, and
+`methodParameters.proximalMu`. `reportAfter` carries a positive count and a
+unit; a Leaf counts epochs, and a Branch reports after exactly one round, so a
+Branch `reportAfter` with a larger round count is rejected with 403.
 
 Each direct parent-child edge has its own `subscriptionId` and `notifCorreId`.
 `mlCorreId` correlates the edge-local resources that belong to one hierarchical

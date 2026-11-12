@@ -102,19 +102,6 @@ class ClientLocalWork:
 
 
 @dataclass(frozen=True)
-class IntermediateLocalWork:
-    lower_round_count: int
-
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.lower_round_count, int)
-            or isinstance(self.lower_round_count, bool)
-            or self.lower_round_count <= 0
-        ):
-            raise ValueError("lower_round_count must be a positive integer")
-
-
-@dataclass(frozen=True)
 class LocalContractDefaults:
     policy: FlPolicy | None = None
     strategy: FlStrategy | None = None
@@ -162,12 +149,6 @@ def client_local_work(contract: EffectiveNodeContract) -> ClientLocalWork:
         epochs=contract.report_after.count,
         proximal_mu=contract.strategy.proximal_mu,
     )
-
-
-def intermediate_local_work(contract: EffectiveNodeContract) -> IntermediateLocalWork:
-    if contract.report_after.unit != "round":
-        raise ValueError("intermediate local work requires reportAfter unit round")
-    return IntermediateLocalWork(lower_round_count=contract.report_after.count)
 
 
 def resolve_effective_node_contract(

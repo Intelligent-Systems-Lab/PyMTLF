@@ -10,7 +10,6 @@ from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl_artifacts import RoundGlobalArtifact
 from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
-from py_mtlf.core.fl_candidate_orchestration import IntermediateLocalWork
 from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyNodeRole,
     ResolvedHierarchyNode,
@@ -228,7 +227,7 @@ def test_protocol_branch_establishes_children_and_composes_topology_report():
     coordinator.close()
 
 
-def test_protocol_branch_reuses_adrf_then_uses_local_round_input(tmp_path):
+def test_protocol_branch_forwards_upper_model_reference_to_one_lower_round(tmp_path):
     resolver = Mock()
     resolver.resolve.side_effect = [_node(LEAF_A), _node(LEAF_B)]
     artifacts = Mock()
@@ -316,33 +315,16 @@ def test_protocol_branch_reuses_adrf_then_uses_local_round_input(tmp_path):
         path=upper_path,
         url="http://adrf.example/store/root-round/model",
     )
-    first_global = _lower_global(tmp_path, 0, process_id=PLAN)
-    second_global = _lower_global(tmp_path, 1, process_id=PLAN)
-    server.execute_hierarchy_round.side_effect = [
-        HierarchyRoundOutcome(
-            aggregate=first_global,
-            accepted=True,
-            selected_participant_nf_instance_ids=(LEAF_A, LEAF_B),
-            successful_participant_nf_instance_ids=(LEAF_A, LEAF_B),
-            failed_participant_nf_instance_ids=(),
-        ),
-        HierarchyRoundOutcome(
-            aggregate=second_global,
-            accepted=True,
-            selected_participant_nf_instance_ids=(LEAF_A, LEAF_B),
-            successful_participant_nf_instance_ids=(LEAF_A, LEAF_B),
-            failed_participant_nf_instance_ids=(),
-        ),
-    ]
+    lower_global = _lower_global(tmp_path, 0, process_id=PLAN)
+    server.execute_hierarchy_round.return_value = HierarchyRoundOutcome(
+        aggregate=lower_global,
+        accepted=True,
+        selected_participant_nf_instance_ids=(LEAF_A, LEAF_B),
+        successful_participant_nf_instance_ids=(LEAF_A, LEAF_B),
+        failed_participant_nf_instance_ids=(),
+    )
     coordinator._loader = Mock()
     coordinator._loader.load.return_value = Mock(manifest=upper_manifest, model=model)
-    local_input = Mock(
-        url="http://branch.example/lower-input",
-        digest="7" * 64,
-        path=upper_path,
-        contract=Mock(fl_metadata=Mock(round_ind=1)),
-    )
-    artifacts.publish_round_input.return_value = local_input
     upper_result = Mock(url="http://branch.example/upper-result")
     artifacts.publish_hierarchy_aggregate.return_value = upper_result
     payload = _protocol_representation().model_dump(
@@ -385,15 +367,14 @@ def test_protocol_branch_reuses_adrf_then_uses_local_round_input(tmp_path):
         upper_resource_revision=2,
         upper_training_scope=training_scope_descriptor(),
         callback_margin_seconds=5,
-        local_work=IntermediateLocalWork(lower_round_count=2),
     )
 
     assert result is upper_result
-    first, second = server.execute_hierarchy_round.call_args_list
-    assert first.kwargs["round_input_model"].model_adrf is not None
-    assert second.kwargs["round_input_model"] is None
-    assert second.kwargs["round_input_artifact"] is local_input
-    artifacts.publish_round_input.assert_called_once()
+    dispatched = server.execute_hierarchy_round.call_args.kwargs
+    assert dispatched["round_input_model"].model_adrf is not None
+    assert dispatched["round_input_url"] == upper_artifact.url
+    assert dispatched["timeout_seconds"] == 295
+    artifacts.publish_round_input.assert_not_called()
     coordinator.close()
     recorder.close()
     records = [
@@ -408,13 +389,10 @@ def test_protocol_branch_reuses_adrf_then_uses_local_round_input(tmp_path):
         record["evaluationStage"]
         for record in records
         if record["recordType"] == "MODEL_EVALUATION"
-    ] == [
-        "BRANCH_DOMAIN",
-        "BRANCH_DOMAIN",
-    ]
+    ] == ["BRANCH_DOMAIN"]
     assert [
         record["roundInd"] for record in records if record["recordType"] == "ROUND_AGGREGATION"
-    ] == [0, 1]
+    ] == [0]
 
 
 def _lower_global(tmp_path, round_indicator: int, *, process_id="lower-process"):

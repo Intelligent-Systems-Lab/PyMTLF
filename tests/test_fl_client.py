@@ -540,7 +540,7 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
         assert old.experiment_reservation_id == ""
         assert old.protocol_image_dataset is None
         assert old.client_local_work is None
-        assert old.intermediate_local_work is None
+        assert old.intermediate_role is False
         service.delete(first.subscription_id)
         with pytest.raises(KeyError):
             service.get(first.subscription_id)

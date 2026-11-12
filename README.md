@@ -109,7 +109,7 @@ The example topology supports:
 - fractional participant selection;
 - completion and failure acceptance policy;
 - FedProx with sample-weighted aggregation;
-- per-node `reportAfter` cadence; and
+- per-node `reportAfter` cadence (a Branch reports after one round); and
 - `replace_branch` or `reparent_leaves_to_root` behavior after a Branch
   failure.
 

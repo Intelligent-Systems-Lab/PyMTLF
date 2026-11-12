@@ -17,7 +17,6 @@ from py_mtlf.core.fl_artifacts import (
 from py_mtlf.core.fl_candidate_orchestration import (
     CandidatePool,
     CandidateStatusCause,
-    IntermediateLocalWork,
     LocalContractDefaults,
     LocalExecutionRole,
     resolve_effective_node_contract,
@@ -253,8 +252,8 @@ class FLBranchPreparationCoordinator:
         upper_resource_revision: int,
         upper_training_scope: TrainingScopeDescriptor,
         callback_margin_seconds: int,
-        local_work: IntermediateLocalWork,
     ) -> FLWorkspaceArtifact:
+        """Run one lower round per upper round and forward the upper model reference."""
         ml_correlation_id = representation.ml_correlation_id or ""
         upper_round = representation.round_indicator
         if not ml_correlation_id or upper_round is None:
@@ -265,11 +264,6 @@ class FLBranchPreparationCoordinator:
         parent_budget = report.maximum_response_time if report is not None else None
         if parent_budget is None or parent_budget <= callback_margin_seconds:
             raise RuntimeError("protocol Branch budget cannot contain lower execution")
-        lower_round_count = local_work.lower_round_count
-        lower_budget = parent_budget - callback_margin_seconds
-        if lower_budget < lower_round_count:
-            raise RuntimeError("protocol Branch budget cannot contain all lower rounds")
-        per_round_timeout = lower_budget // lower_round_count
         input_contract = validate_fl_artifact_manifest(upper_input.manifest)
         if not isinstance(input_contract, RoundInputArtifact):
             raise RuntimeError("protocol Branch input is not a ROUND_INPUT artifact")
@@ -281,9 +275,8 @@ class FLBranchPreparationCoordinator:
             if execution is None:
                 raise RuntimeError("protocol Branch lower process is unavailable")
             lower_round = self._next_lower_round.get(ml_correlation_id, 0)
-            self._next_lower_round[ml_correlation_id] = lower_round + lower_round_count
-        current_input = upper_input
-        current_artifact = FLWorkspaceArtifact(
+            self._next_lower_round[ml_correlation_id] = lower_round + 1
+        input_artifact = FLWorkspaceArtifact(
             process_id=ml_correlation_id,
             participant_id="",
             round_indicator=input_contract.fl_metadata.round_ind,
@@ -294,55 +287,41 @@ class FLBranchPreparationCoordinator:
             manifest=dict(upper_input.manifest),
             contract=input_contract,
         )
-        lower_global = None
-        for offset in range(lower_round_count):
-            current_lower_round = lower_round + offset
-            selection = execution.candidate_pool.select_round()
-            if offset == 0:
-                dispatch_model = upper_model.model_copy(deep=True)
-            else:
-                current_artifact = self._artifact_service.publish_round_input(
-                    plan_id=ml_correlation_id,
-                    base=current_input,
-                    process_id=ml_correlation_id,
-                    server_nf_instance_id=context.nf_instance_id,
-                    round_indicator=current_lower_round,
-                    epochs=_round_epochs(upper_input),
-                )
-                dispatch_model = None
-            outcome = self._server.execute_hierarchy_round(
-                process_id=execution.process_id,
-                round_indicator=current_lower_round,
-                round_input_url=current_artifact.url,
-                round_input_artifact=current_artifact,
-                round_input_model=dispatch_model,
-                input_round_indicator=current_artifact.contract.fl_metadata.round_ind,
-                expected_result_type=RoundLocalResultType.TRAINING,
-                selected_participant_nf_instance_ids=(
-                    selection.participant_nf_instance_ids
-                ),
-                accept_failures=execution.candidate_pool.contract.policy.accept_failures,
-                minimum_completion_rate=(
-                    execution.candidate_pool.contract.policy.minimum_completion_rate
-                ),
-                timeout_seconds=per_round_timeout,
+        selection = execution.candidate_pool.select_round()
+        policy = execution.candidate_pool.contract.policy
+        outcome = self._server.execute_hierarchy_round(
+            process_id=execution.process_id,
+            round_indicator=lower_round,
+            round_input_url=input_artifact.url,
+            round_input_artifact=input_artifact,
+            round_input_model=upper_model.model_copy(deep=True),
+            input_round_indicator=input_contract.fl_metadata.round_ind,
+            expected_result_type=RoundLocalResultType.TRAINING,
+            selected_participant_nf_instance_ids=selection.participant_nf_instance_ids,
+            accept_failures=policy.accept_failures,
+            minimum_completion_rate=policy.minimum_completion_rate,
+            timeout_seconds=parent_budget - callback_margin_seconds,
+        )
+        if self._experiment_recorder is not None:
+            self._experiment_recorder.record_decision(
+                ml_correlation_id=ml_correlation_id,
+                record_type="ROUND_AGGREGATION",
+                roundInd=lower_round,
+                accepted=outcome.accepted,
+                selectedNfInstanceIds=list(outcome.selected_participant_nf_instance_ids),
+                successfulNfInstanceIds=list(outcome.successful_participant_nf_instance_ids),
+                failedNfInstanceIds=list(outcome.failed_participant_nf_instance_ids),
             )
-            if self._experiment_recorder is not None:
-                self._experiment_recorder.record_decision(
-                    ml_correlation_id=ml_correlation_id,
-                    record_type="ROUND_AGGREGATION",
-                    roundInd=current_lower_round,
-                    accepted=outcome.accepted,
-                    selectedNfInstanceIds=list(outcome.selected_participant_nf_instance_ids),
-                    successfulNfInstanceIds=list(outcome.successful_participant_nf_instance_ids),
-                    failedNfInstanceIds=list(outcome.failed_participant_nf_instance_ids),
-                )
-            if not outcome.accepted or outcome.aggregate is None:
-                raise RuntimeError("protocol Branch lower round did not reach completion policy")
-            lower_global = outcome.aggregate
-            if not isinstance(lower_global.contract, RoundGlobalArtifact):
-                raise RuntimeError("protocol Branch lower result is not ROUND_GLOBAL")
-            current_input = self._loader.load(
+        if not outcome.accepted or outcome.aggregate is None:
+            raise RuntimeError("protocol Branch lower round did not reach completion policy")
+        lower_global = outcome.aggregate
+        if not isinstance(lower_global.contract, RoundGlobalArtifact):
+            raise RuntimeError("protocol Branch lower result is not ROUND_GLOBAL")
+        if (
+            self._experiment_recorder is not None
+            and self._experiment_recorder.validation_enabled
+        ):
+            lower_model = self._loader.load(
                 ArtifactMetadata(
                     key=lower_global.digest,
                     size_bytes=lower_global.path.stat().st_size,
@@ -350,19 +329,13 @@ class FLBranchPreparationCoordinator:
                     url=lower_global.url,
                 )
             )
-            if (
-                self._experiment_recorder is not None
-                and self._experiment_recorder.validation_enabled
-            ):
-                self._experiment_recorder.record_model_evaluation(
-                    ml_correlation_id=ml_correlation_id,
-                    evaluation_stage="BRANCH_DOMAIN",
-                    round_indicator=current_lower_round,
-                    model=current_input.model,
-                    manifest=current_input.manifest,
-                )
-            current_artifact = lower_global
-        assert lower_global is not None
+            self._experiment_recorder.record_model_evaluation(
+                ml_correlation_id=ml_correlation_id,
+                evaluation_stage="BRANCH_DOMAIN",
+                round_indicator=lower_round,
+                model=lower_model.model,
+                manifest=lower_model.manifest,
+            )
         return self._artifact_service.publish_hierarchy_aggregate(
             upper_input=upper_input,
             lower_global=lower_global,
@@ -435,12 +408,3 @@ class FLBranchPreparationCoordinator:
             for plan_id, deadline in self._cancelled_plan_ids.items()
             if deadline > now
         }
-
-
-def _round_epochs(bundle: LoadedBundle) -> int:
-    metadata = bundle.manifest.get("fl_metadata")
-    directive = metadata.get("client_training") if isinstance(metadata, dict) else None
-    epochs = directive.get("epochs") if isinstance(directive, dict) else None
-    if not isinstance(epochs, int) or isinstance(epochs, bool) or epochs <= 0:
-        raise ValueError("ROUND_INPUT client training epochs are invalid")
-    return epochs
