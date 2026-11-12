@@ -50,7 +50,7 @@ def test_private_training_request_returns_common_async_resource_and_status():
     coordinator.get.return_value = SimpleNamespace(
         **{
             **snapshot(
-                "CANDIDATE_READY",
+                "COMPLETE",
                 mode="flat",
                 participant_source="static",
             ).__dict__,
@@ -87,7 +87,7 @@ def test_private_training_request_returns_common_async_resource_and_status():
         "mode": "flat",
         "participantSource": "static",
         "triggerSource": "private_api",
-        "state": "CANDIDATE_READY",
+        "state": "COMPLETE",
         "currentRound": 1,
         "completedRounds": 2,
         "candidateDigest": "a" * 64,

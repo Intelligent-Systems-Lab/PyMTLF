@@ -55,7 +55,6 @@ _TERMINAL = frozenset(
         FLProcedureState.COMPLETE,
         FLProcedureState.FAILED,
         FLProcedureState.VALIDATION_REJECTED,
-        FLProcedureState.CANDIDATE_READY,
     }
 )
 _ROUND_STATES = frozenset(

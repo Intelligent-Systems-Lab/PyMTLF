@@ -39,7 +39,7 @@ def _training_task(
     if base.workload_profile is WorkloadProfile.UE_COMMUNICATION_FORECASTING:
         if not isinstance(dataset, TrainingDataset) or base.scaler is None:
             raise TrainingError("traffic workload requires a traffic dataset and scaler")
-        inputs, targets = LocalTrainer._training_tensors(dataset, base.scaler)
+        inputs, targets = LocalTrainer.training_tensors(dataset, base.scaler)
         return _TrainingTask(
             inputs,
             targets,

@@ -202,7 +202,7 @@ class LocalTrainer:
     """Shared tensor preparation and prediction for the traffic-forecasting workload."""
 
     @staticmethod
-    def _training_tensors(
+    def training_tensors(
         dataset: TrainingDataset,
         scaler: StandardScaler,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -238,7 +238,7 @@ class LocalTrainer:
         )
 
     @staticmethod
-    def _predict(
+    def predict(
         model: torch.nn.Module,
         scaler: StandardScaler,
         scope: ScopeTrainingData,

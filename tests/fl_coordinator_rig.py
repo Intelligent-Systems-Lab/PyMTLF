@@ -33,7 +33,6 @@ FINISHED = {
     FLProcedureState.COMPLETE,
     FLProcedureState.FAILED,
     FLProcedureState.VALIDATION_REJECTED,
-    FLProcedureState.CANDIDATE_READY,
     FLProcedureState.CUTOVER_PENDING,
 }
 

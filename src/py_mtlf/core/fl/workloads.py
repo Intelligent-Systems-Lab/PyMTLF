@@ -137,7 +137,7 @@ class TrafficWorkload:
             if expected is None:
                 continue
             for offset, bundle in ((0, base), (2, candidate)):
-                predicted = LocalTrainer._predict(
+                predicted = LocalTrainer.predict(
                     bundle.model, bundle.scaler, scope, dataset, self._device
                 )
                 metric = wape(expected, predicted)
