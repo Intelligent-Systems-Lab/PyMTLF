@@ -21,14 +21,16 @@ from fl_coordinator_rig import (
     leaf_id,
     topology_yaml,
 )
-from fl_server_world import wait_until
+from fl_server_world import first_weight, wait_until
 
+from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.coordinator import (
     CoordinatorUnavailableError,
     ModelFamilyNotFoundError,
     RequestConflictError,
 )
 from py_mtlf.core.fl.participant import FLProcedureState
+from py_mtlf.core.trainer import TrustedBundleLoader
 
 BR1, BR1X, BR2, BR3 = (branch_id(number) for number in (1, 2, 3, 4))
 L1A, L1B, L2A, L2B, L3A, L3B = (leaf_id(number) for number in (1, 2, 3, 4, 5, 6))
@@ -472,3 +474,173 @@ def test_the_procedure_identity_is_the_status_plan_and_the_event_comes_from_the_
     assert create["mLEventSubscs"][0]["mLEvent"] == IMAGE_EVENT
     assert create["mLEventSubscs"][0]["modelInterInfo"] == MNIST_INTEROPERABILITY
     assert status.model_family_id == FAMILY
+
+
+def round_inputs(rig: Rig) -> dict[int, float]:
+    """The first weight of the model each round started from, read from the Server's workspace."""
+    weights = {}
+    for path in (rig.world.tmp_path / "server").rglob("*.tar.gz"):
+        bundle = TrustedBundleLoader().load(
+            ArtifactMetadata(key="x", size_bytes=path.stat().st_size, path=path, url=str(path))
+        )
+        if bundle.manifest.get("artifact_role") == "ROUND_INPUT":
+            weights[bundle.manifest["fl_metadata"]["round_ind"]] = first_weight(bundle)
+    return weights
+
+
+def test_a_round_that_is_not_accepted_leaves_the_model_and_the_next_round_continues(tmp_path):
+    leaves = (L1A, L1B, L2A)
+    topology = topology_yaml(
+        (Group((), tuple((nf_id, 10) for nf_id in leaves)),),
+        on_branch_failure=None,
+        minimum_nodes=2,
+        accept_failures=True,
+        completion_rate=1.0,
+    )
+    rig = Rig(tmp_path, nodes=leaves, topology=topology)
+    try:
+        failing = rig.world.clients[L2A]
+        # Round 0 is accepted; in round 1 one Leaf fails, which the policy does not accept.
+        failing.on_patch = lambda patch: setattr(
+            failing, "patch_status", 503 if patch["roundInd"] == 1 else 204
+        )
+
+        status = rig.run()
+
+        assert status.state is FLProcedureState.COMPLETE
+        assert status.completed_rounds == 2
+        rounds = [
+            (item["roundInd"], item["accepted"], item["failedNfInstanceIds"])
+            for item in round_records(rig, status.plan_id)
+        ]
+        assert rounds == [(0, True, []), (1, False, [L2A]), (2, True, [])]
+        # roundInd keeps counting, and the rounds after the rejected one start from the model
+        # of the last accepted round: the base plus the 0.5 every fake Leaf adds.
+        assert round_patches(rig, L1A) == [0, 1, 2]
+        assert round_patches(rig, L2A) == [0, 1]
+        base = first_weight(rig.world.base)
+        assert round_inputs(rig) == {
+            0: pytest.approx(base),
+            1: pytest.approx(base + 0.5),
+            2: pytest.approx(base + 0.5),
+        }
+        assert rig.world.clients[L2A].deleted == 1
+    finally:
+        rig.close()
+
+
+def test_the_rounds_go_on_with_the_remaining_children_while_a_replacement_is_prepared(tmp_path):
+    groups = (
+        Group(((BR1, 100), (BR1X, 50)), ((L1A, 10), (L1B, 20))),
+        Group(((BR2, 100),), ((L2A, 10), (L2B, 20))),
+        Group(((BR3, 100),), ((L3A, 10), (L3B, 20))),
+    )
+    rig = Rig(
+        tmp_path,
+        nodes=(BR1, BR1X, BR2, BR3),
+        round_count=3,
+        topology=topology_yaml(
+            groups,
+            on_branch_failure="replace_branch",
+            minimum_nodes=2,
+            accept_failures=True,
+            completion_rate=0.66,
+        ),
+    )
+    try:
+        rig.world.clients[BR1].patch_status = 503
+        # The replacement cannot be created until round 1 is under way.
+        started, proceed = threading.Event(), threading.Event()
+        rig.world.clients[BR1X].on_create = lambda: (started.set(), proceed.wait(30))
+
+        def join_during_round_one(patch: dict) -> None:
+            if patch.get("roundInd") == 1:
+                assert started.wait(30)
+                proceed.set()
+                plan_id = rig.coordinator.get(REQUEST_ID).plan_id
+                wait_until(
+                    lambda: any(
+                        item["childNfInstanceId"] == BR1X
+                        for item in rig.records(plan_id, "EDGE_CONFIRMED")
+                    )
+                )
+
+        rig.world.clients[BR2].on_patch = join_during_round_one
+
+        status = rig.run()
+
+        assert status.state is FLProcedureState.COMPLETE
+        selected = [item["selectedNfInstanceIds"] for item in round_records(rig, status.plan_id)]
+        # Round 1 does not wait for the replacement: B and C are enough. Round 2 has it.
+        assert selected == [[BR1, BR2, BR3], [BR2, BR3], [BR1X, BR2, BR3]]
+    finally:
+        rig.close()
+
+
+def test_a_candidate_that_does_not_prepare_is_replaced_by_the_next_of_its_group(tmp_path):
+    groups = (
+        Group(((BR1, 100), (BR1X, 50)), ((L1A, 10), (L1B, 20))),
+        Group(((BR2, 100),), ((L2A, 10), (L2B, 20))),
+    )
+    rig = Rig(
+        tmp_path,
+        nodes=(BR1, BR1X, BR2),
+        topology=topology_yaml(groups, on_branch_failure="replace_branch", minimum_nodes=2),
+    )
+    try:
+        rig.world.clients[BR1].create_status = 403
+
+        status = rig.run()
+
+        assert status.state is FLProcedureState.COMPLETE
+        assert round_patches(rig, BR1) == []
+        assert round_patches(rig, BR1X) == [0, 1]
+        assert [
+            item["selectedNfInstanceIds"] for item in round_records(rig, status.plan_id)
+        ] == [[BR1X, BR2]] * 2
+        selections = rig.records(status.plan_id, "CANDIDATE_SELECTION")
+        assert [item["selectedNfInstanceIds"] for item in selections] == [[BR1], [BR2], [BR1X]]
+    finally:
+        rig.close()
+
+
+@pytest.mark.parametrize(
+    ("minimum", "state"),
+    [
+        pytest.param(2, FLProcedureState.COMPLETE, id="the other groups satisfy readiness"),
+        pytest.param(3, FLProcedureState.FAILED, id="readiness needs the lost group"),
+    ],
+)
+def test_a_group_with_no_candidate_left_is_unavailable_and_readiness_decides(
+    tmp_path, minimum, state
+):
+    groups = tuple(
+        Group(((branch_id(number), 100),), ((leaf_id(number), 10),)) for number in (1, 2, 3)
+    )
+    rig = Rig(
+        tmp_path,
+        nodes=tuple(branch_id(number) for number in (1, 2, 3)),
+        topology=topology_yaml(
+            groups,
+            on_branch_failure="replace_branch",
+            minimum_nodes=minimum,
+            accept_failures=True,
+            completion_rate=0.66,
+        ),
+    )
+    try:
+        rig.world.clients[branch_id(1)].patch_status = 503
+
+        status = rig.run()
+
+        assert status.state is state
+        if state is FLProcedureState.COMPLETE:
+            assert status.completed_rounds == 2
+            last = round_records(rig, status.plan_id)[-1]
+            assert last["selectedNfInstanceIds"] == [branch_id(2), branch_id(3)]
+        else:
+            assert status.failure_cause == "ROUND_FAILED"
+            assert status.completed_rounds == 1
+        assert rig.records(status.plan_id, "REPAIR_SELECTION") == []
+    finally:
+        rig.close()
