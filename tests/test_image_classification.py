@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import torch
+from nwdaf_context import unreachable_training
 
 from py_mtlf.config import (
     ArtifactSettings,
@@ -346,7 +347,7 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
     fl_settings = FederatedLearningSettings(
         workspace_root=tmp_path / "workspace",
     )
-    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://root.example")
+    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://root.example", Mock())
     workspace.open()
     round_input = workspace.publish_round_input(
         process_id="image-process-001",
@@ -465,7 +466,7 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
         Mock(),
         server_workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     try:
         aggregated = server._aggregate_round(
@@ -488,7 +489,6 @@ def test_two_client_image_training_aggregation_and_held_out_evaluation(tmp_path)
         ).model
     finally:
         server.close()
-        workspace.close()
     evaluation = ImageClassificationEvaluator().evaluate(
         aggregate,
         loader.load(held_out_path, "mnist"),
@@ -525,7 +525,7 @@ def test_fl_client_round_uses_local_image_shard_and_publishes_real_result(tmp_pa
     fl_settings = FederatedLearningSettings(
         workspace_root=tmp_path / "workspace",
     )
-    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://client.example")
+    workspace = FLWorkspace(fl_settings, ArtifactSettings(), "http://client.example", Mock())
     workspace.open()
     plan_id = "550e8400-e29b-41d4-a716-446655440000"
     round_input = workspace.publish_round_input(
@@ -595,6 +595,7 @@ def test_fl_client_round_uses_local_image_shard_and_publishes_real_result(tmp_pa
         Mock(),
         transport,
         experiment_recorder=recorder,
+        training=unreachable_training(),
     )
     service._enqueue_delivery = Mock()
     value = image_round_request(round_input.url, ml_correlation_id=plan_id)
@@ -654,7 +655,6 @@ def test_fl_client_round_uses_local_image_shard_and_publishes_real_result(tmp_pa
     finally:
         service.close()
         recorder.close()
-        workspace.close()
 
 
 def test_image_round_artifact_preserves_profile_without_scaler(tmp_path):
@@ -665,26 +665,24 @@ def test_image_round_artifact_preserves_profile_without_scaler(tmp_path):
         ),
         ArtifactSettings(),
         "http://root.example",
+        Mock(),
     )
     workspace.open()
-    try:
-        published = workspace.publish_round_input(
-            process_id="process-1",
-            server_nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            round_indicator=0,
-            base=base,
-            epochs=1,
+    published = workspace.publish_round_input(
+        process_id="process-1",
+        server_nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        round_indicator=0,
+        base=base,
+        epochs=1,
+    )
+    loaded = TrustedBundleLoader().load(
+        ArtifactMetadata(
+            key=published.digest,
+            size_bytes=published.path.stat().st_size,
+            path=published.path,
+            url=published.url,
         )
-        loaded = TrustedBundleLoader().load(
-            ArtifactMetadata(
-                key=published.digest,
-                size_bytes=published.path.stat().st_size,
-                path=published.path,
-                url=published.url,
-            )
-        )
-    finally:
-        workspace.close()
+    )
 
     assert loaded.workload_profile.value == "image_classification"
     assert loaded.scaler is None

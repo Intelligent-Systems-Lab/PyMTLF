@@ -8,8 +8,9 @@ import httpx
 import pytest
 import torch
 from conftest import training_scope_descriptor
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api
 
+from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.config import PublicationSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl_artifacts import (
@@ -47,7 +48,6 @@ def nwdaf_context_client():
     return context_client(
         nf_instance_id=NWDAF_ID,
         api_root="http://nwdaf-c.example",
-        internal_api_root="http://go-c.example",
     )
 
 
@@ -158,7 +158,7 @@ def test_store_in_adrf_uses_go_proxy_and_persists_exact_reference(hierarchical):
             },
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    adrf = AdrfModelClient(go_api(handler), 30)
     artifacts = Mock()
     artifacts.metadata.return_value = ArtifactMetadata(
         key=DIGEST,
@@ -184,7 +184,7 @@ def test_store_in_adrf_uses_go_proxy_and_persists_exact_reference(hierarchical):
         Mock(),
         resolver,
         nwdaf_context_client(),
-        client,
+        adrf,
     )
     coordinator._replace_publication = lambda value: value
 
@@ -200,7 +200,6 @@ def test_store_in_adrf_uses_go_proxy_and_persists_exact_reference(hierarchical):
     assert request_body["mlModelInfo"][0]["allowConsumerList"] == [
         {"nfInstanceId": consumer_id} for consumer_id in expected_consumers
     ]
-    client.close()
 
 
 def test_store_in_flight_probes_existing_record_without_reposting():
@@ -236,7 +235,7 @@ def test_store_in_flight_probes_existing_record_without_reposting():
             },
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    adrf = AdrfModelClient(go_api(handler), 30)
     artifacts = Mock()
     artifacts.metadata.return_value = ArtifactMetadata(
         key=DIGEST,
@@ -252,7 +251,7 @@ def test_store_in_flight_probes_existing_record_without_reposting():
         Mock(),
         Mock(),
         nwdaf_context_client(),
-        client,
+        adrf,
     )
     coordinator._replace_publication = lambda value: value
     in_flight = pending_publication().model_copy(
@@ -268,7 +267,6 @@ def test_store_in_flight_probes_existing_record_without_reposting():
     assert stored.state is PublicationState.STORE_ACCEPTED
     assert [request.method for request in requests] == ["GET"]
     assert stored.store_trans_id == "store-a"
-    client.close()
 
 
 def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path):
@@ -289,7 +287,7 @@ def test_production_open_does_not_resume_or_rewrite_unfinished_journal(tmp_path)
         state.snapshot.assert_not_called()
         state.update.assert_not_called()
     finally:
-        coordinator.close()
+        coordinator.stop()
 
 
 def test_final_bundle_receives_durable_hierarchy_validation(

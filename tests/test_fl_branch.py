@@ -5,6 +5,9 @@ import numpy as np
 import torch
 from conftest import training_scope_descriptor
 
+from py_mtlf.clients.nwdaf_context import (
+    NwdafContext,
+)
 from py_mtlf.config import ExperimentRecordingSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
@@ -18,9 +21,6 @@ from py_mtlf.core.fl_server import (
     HierarchyParticipantPreparationOutcome,
     HierarchyPreparationCollection,
     HierarchyRoundOutcome,
-)
-from py_mtlf.core.nwdaf_context import (
-    NwdafContext,
 )
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAdrf
@@ -156,7 +156,6 @@ def _coordinator(
     context.get.return_value = NwdafContext(
         nf_instance_id=BRANCH,
         api_root="http://branch.example",
-        internal_api_root="http://branch-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     return FLBranchPreparationCoordinator(

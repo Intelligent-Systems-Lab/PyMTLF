@@ -10,6 +10,7 @@ import pytest
 import torch
 from sklearn.preprocessing import StandardScaler
 
+from py_mtlf.clients.artifacts import ArtifactDownloader
 from py_mtlf.config import (
     ArtifactDownloadSettings,
     ArtifactSettings,
@@ -91,7 +92,6 @@ def workspace(
     root,
     public_base_url: str,
     *,
-    client: httpx.Client | None = None,
     allowed_origins: tuple[str, ...] = (),
 ) -> FLWorkspace:
     value = FLWorkspace(
@@ -101,7 +101,7 @@ def workspace(
         ),
         ArtifactSettings(),
         public_base_url,
-        client,
+        ArtifactDownloader(httpx.Client(), 30),
     )
     value.open()
     return value
@@ -129,106 +129,145 @@ def metadata(artifact) -> ArtifactMetadata:
 
 def test_round_input_and_hierarchy_aggregate_preserve_training_contract(tmp_path) -> None:
     branch_workspace = workspace(tmp_path / "branch", "http://branch.example")
-    try:
-        service = HierarchyArtifactService(branch_workspace)
-        upper = base_bundle()
-        lower_input = service.publish_round_input(
-            plan_id=PLAN,
-            base=upper,
-            process_id="lower-process",
-            server_nf_instance_id=BRANCH,
-            round_indicator=4,
-            epochs=7,
-        )
-        assert isinstance(lower_input.contract, RoundInputArtifact)
-        assert lower_input.contract.fl_metadata.client_training.epochs == 7
+    service = HierarchyArtifactService(branch_workspace)
+    upper = base_bundle()
+    lower_input = service.publish_round_input(
+        plan_id=PLAN,
+        base=upper,
+        process_id="lower-process",
+        server_nf_instance_id=BRANCH,
+        round_indicator=4,
+        epochs=7,
+    )
+    assert isinstance(lower_input.contract, RoundInputArtifact)
+    assert lower_input.contract.fl_metadata.client_training.epochs == 7
 
-        lower_global = branch_workspace.publish(
-            process_id="lower-process",
-            participant_id=BRANCH,
-            round_indicator=4,
-            role="ROUND_GLOBAL",
-            base=upper,
-            model=upper.model,
-            metadata={
-                "artifact_role": "ROUND_GLOBAL",
-                "fl_metadata": {
-                    "ml_corre_id": "lower-process",
-                    "round_ind": 4,
-                    "participants": [
-                        {
-                            "participant_nf_instance_id": LEAF_A,
-                            "training_sample_count": 12,
-                            "local_artifact_digest": "1" * 64,
-                        },
-                        {
-                            "participant_nf_instance_id": LEAF_B,
-                            "training_sample_count": 8,
-                            "local_artifact_digest": "2" * 64,
-                        },
-                    ],
-                    "aggregated_training_sample_count": 20,
-                },
+    lower_global = branch_workspace.publish(
+        process_id="lower-process",
+        participant_id=BRANCH,
+        round_indicator=4,
+        role="ROUND_GLOBAL",
+        base=upper,
+        model=upper.model,
+        metadata={
+            "artifact_role": "ROUND_GLOBAL",
+            "fl_metadata": {
+                "ml_corre_id": "lower-process",
+                "round_ind": 4,
+                "participants": [
+                    {
+                        "participant_nf_instance_id": LEAF_A,
+                        "training_sample_count": 12,
+                        "local_artifact_digest": "1" * 64,
+                    },
+                    {
+                        "participant_nf_instance_id": LEAF_B,
+                        "training_sample_count": 8,
+                        "local_artifact_digest": "2" * 64,
+                    },
+                ],
+                "aggregated_training_sample_count": 20,
             },
-        )
-        upper_result = service.publish_hierarchy_aggregate(
-            upper_input=upper,
-            lower_global=lower_global,
-            plan_id=PLAN,
-            upper_process_id="upper-process",
-            branch_nf_instance_id=BRANCH,
-            upper_round_indicator=2,
-            upper_training_scope=TrainingScopeDescriptor(
-                eventSubscription={"mLEvent": "UE_COMMUNICATION"}
-            ),
-        )
-        assert isinstance(upper_result.contract, RoundLocalArtifact)
-        assert upper_result.contract.result_type == "HIERARCHY_AGGREGATE"
-        assert upper_result.contract.fl_metadata.training_sample_count == 20
-        assert tuple(
-            item.participant_nf_instance_id
-            for item in upper_result.contract.fl_metadata.subordinate_participants
-        ) == (LEAF_A, LEAF_B)
+        },
+    )
+    upper_result = service.publish_hierarchy_aggregate(
+        upper_input=upper,
+        lower_global=lower_global,
+        plan_id=PLAN,
+        upper_process_id="upper-process",
+        branch_nf_instance_id=BRANCH,
+        upper_round_indicator=2,
+        upper_training_scope=TrainingScopeDescriptor(
+            eventSubscription={"mLEvent": "UE_COMMUNICATION"}
+        ),
+    )
+    assert isinstance(upper_result.contract, RoundLocalArtifact)
+    assert upper_result.contract.result_type == "HIERARCHY_AGGREGATE"
+    assert upper_result.contract.fl_metadata.training_sample_count == 20
+    assert tuple(
+        item.participant_nf_instance_id
+        for item in upper_result.contract.fl_metadata.subordinate_participants
+    ) == (LEAF_A, LEAF_B)
 
-        with torch.no_grad():
-            upper.model.linear.weight.add_(1.0)
-        service.publish_hierarchy_aggregate(
-            upper_input=upper,
-            lower_global=lower_global,
-            plan_id=PLAN,
-            upper_process_id="upper-process",
-            branch_nf_instance_id=BRANCH,
-            upper_round_indicator=3,
-            upper_training_scope=TrainingScopeDescriptor(
-                eventSubscription={"mLEvent": "UE_COMMUNICATION"}
-            ),
-        )
-    finally:
-        branch_workspace.close()
+    with torch.no_grad():
+        upper.model.linear.weight.add_(1.0)
+    service.publish_hierarchy_aggregate(
+        upper_input=upper,
+        lower_global=lower_global,
+        plan_id=PLAN,
+        upper_process_id="upper-process",
+        branch_nf_instance_id=BRANCH,
+        upper_round_indicator=3,
+        upper_training_scope=TrainingScopeDescriptor(
+            eventSubscription={"mLEvent": "UE_COMMUNICATION"}
+        ),
+    )
 
 
 def test_release_plan_is_exact_and_idempotent(tmp_path) -> None:
     root_workspace = workspace(tmp_path / "root", "http://root.example")
-    try:
-        first = publish_owned_round_input(root_workspace, PLAN)
-        second = publish_owned_round_input(root_workspace, PLAN_B)
-        root_workspace.release_plan(PLAN)
-        root_workspace.release_plan(PLAN)
+    first = publish_owned_round_input(root_workspace, PLAN)
+    second = publish_owned_round_input(root_workspace, PLAN_B)
+    root_workspace.release_plan(PLAN)
+    root_workspace.release_plan(PLAN)
 
-        assert not first.path.exists()
-        assert second.path.exists()
-        with pytest.raises(ValueError, match="UUID"):
-            root_workspace.release_plan("not-a-plan")
-        assert second.path.exists()
-    finally:
-        root_workspace.close()
+    assert not first.path.exists()
+    assert second.path.exists()
+    with pytest.raises(ValueError, match="UUID"):
+        root_workspace.release_plan("not-a-plan")
+    assert second.path.exists()
 
 
 def test_release_plan_removes_all_explicitly_owned_process_directories(tmp_path) -> None:
     root_workspace = workspace(tmp_path / "root", "http://root.example")
-    try:
-        owned = root_workspace.publish(
-            process_id="root-process",
+    owned = root_workspace.publish(
+        process_id="root-process",
+        participant_id=ROOT,
+        round_indicator=0,
+        role="ROUND_INPUT",
+        base=base_bundle(),
+        model=base_bundle().model,
+        metadata={
+            "artifact_role": "ROUND_INPUT",
+            "fl_metadata": {
+                "ml_corre_id": "root-process",
+                "round_ind": 0,
+                "client_training": {"epochs": 1},
+            },
+        },
+        owner_plan_id=PLAN,
+    )
+    unowned_flat = root_workspace.publish(
+        process_id="flat-process",
+        participant_id=ROOT,
+        round_indicator=0,
+        role="ROUND_INPUT",
+        base=base_bundle(),
+        model=base_bundle().model,
+        metadata={
+            "artifact_role": "ROUND_INPUT",
+            "fl_metadata": {
+                "ml_corre_id": "flat-process",
+                "round_ind": 0,
+                "client_training": {"epochs": 1},
+            },
+        },
+    )
+    sibling = publish_owned_round_input(root_workspace, PLAN_B)
+
+    root_workspace.release_plan(PLAN)
+
+    assert not owned.path.exists()
+    assert sibling.path.exists()
+    assert unowned_flat.path.exists()
+
+
+def test_late_worker_cannot_republish_after_plan_release(tmp_path) -> None:
+    root_workspace = workspace(tmp_path / "root", "http://root.example")
+    root_workspace.release_plan(PLAN)
+    with pytest.raises(FLWorkspaceError, match="already released"):
+        root_workspace.publish(
+            process_id="late-process",
             participant_id=ROOT,
             round_indicator=0,
             role="ROUND_INPUT",
@@ -237,66 +276,15 @@ def test_release_plan_removes_all_explicitly_owned_process_directories(tmp_path)
             metadata={
                 "artifact_role": "ROUND_INPUT",
                 "fl_metadata": {
-                    "ml_corre_id": "root-process",
+                    "ml_corre_id": "late-process",
                     "round_ind": 0,
                     "client_training": {"epochs": 1},
                 },
             },
             owner_plan_id=PLAN,
         )
-        unowned_flat = root_workspace.publish(
-            process_id="flat-process",
-            participant_id=ROOT,
-            round_indicator=0,
-            role="ROUND_INPUT",
-            base=base_bundle(),
-            model=base_bundle().model,
-            metadata={
-                "artifact_role": "ROUND_INPUT",
-                "fl_metadata": {
-                    "ml_corre_id": "flat-process",
-                    "round_ind": 0,
-                    "client_training": {"epochs": 1},
-                },
-            },
-        )
-        sibling = publish_owned_round_input(root_workspace, PLAN_B)
 
-        root_workspace.release_plan(PLAN)
-
-        assert not owned.path.exists()
-        assert sibling.path.exists()
-        assert unowned_flat.path.exists()
-    finally:
-        root_workspace.close()
-
-
-def test_late_worker_cannot_republish_after_plan_release(tmp_path) -> None:
-    root_workspace = workspace(tmp_path / "root", "http://root.example")
-    root_workspace.release_plan(PLAN)
-    try:
-        with pytest.raises(FLWorkspaceError, match="already released"):
-            root_workspace.publish(
-                process_id="late-process",
-                participant_id=ROOT,
-                round_indicator=0,
-                role="ROUND_INPUT",
-                base=base_bundle(),
-                model=base_bundle().model,
-                metadata={
-                    "artifact_role": "ROUND_INPUT",
-                    "fl_metadata": {
-                        "ml_corre_id": "late-process",
-                        "round_ind": 0,
-                        "client_training": {"epochs": 1},
-                    },
-                },
-                owner_plan_id=PLAN,
-            )
-
-        assert not (tmp_path / "root" / "late-process").exists()
-    finally:
-        root_workspace.close()
+    assert not (tmp_path / "root" / "late-process").exists()
 
 
 def test_open_clears_previous_process_workspace_before_admission(tmp_path) -> None:
@@ -310,14 +298,12 @@ def test_open_clears_previous_process_workspace_before_admission(tmp_path) -> No
         ),
         ArtifactSettings(),
         "http://root.example",
+        ArtifactDownloader(httpx.Client(), 30),
     )
-    try:
-        root_workspace.open()
+    root_workspace.open()
 
-        assert root.exists()
-        assert tuple(root.iterdir()) == ()
-    finally:
-        root_workspace.close()
+    assert root.exists()
+    assert tuple(root.iterdir()) == ()
 
 
 def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(
@@ -334,6 +320,7 @@ def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(
         ),
         ArtifactSettings(),
         "http://root.example",
+        ArtifactDownloader(httpx.Client(), 30),
     )
     monkeypatch.setattr(
         root_workspace,
@@ -341,33 +328,27 @@ def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(
         Mock(side_effect=OSError("busy")),
     )
 
-    try:
-        with pytest.raises(FLWorkspaceError, match="startup cleanup failed"):
-            root_workspace.open()
+    with pytest.raises(FLWorkspaceError, match="startup cleanup failed"):
+        root_workspace.open()
 
-        assert stale.exists()
-    finally:
-        root_workspace.close()
+    assert stale.exists()
 
 
 def test_cleanup_expired_removes_stale_staging_but_keeps_active_plan(tmp_path) -> None:
     root_workspace = workspace(tmp_path / "root", "http://root.example")
-    try:
-        active = publish_owned_round_input(root_workspace, PLAN)
-        staging = tmp_path / "root" / ".staging"
-        staging.mkdir()
-        staged_file = staging / "abandoned.tar.gz"
-        staged_file.write_bytes(b"partial")
-        old = time.time() - 7200
-        os.utime(active.path.parents[3], (old, old))
-        os.utime(staged_file, (old, old))
+    active = publish_owned_round_input(root_workspace, PLAN)
+    staging = tmp_path / "root" / ".staging"
+    staging.mkdir()
+    staged_file = staging / "abandoned.tar.gz"
+    staged_file.write_bytes(b"partial")
+    old = time.time() - 7200
+    os.utime(active.path.parents[3], (old, old))
+    os.utime(staged_file, (old, old))
 
-        root_workspace.cleanup_expired()
+    root_workspace.cleanup_expired()
 
-        assert active.path.exists()
-        assert not staged_file.exists()
-    finally:
-        root_workspace.close()
+    assert active.path.exists()
+    assert not staged_file.exists()
 
 
 def test_failed_plan_deletion_is_retried_by_later_workspace_operation(
@@ -387,51 +368,45 @@ def test_failed_plan_deletion_is_retried_by_later_workspace_operation(
         original_delete(path)
 
     monkeypatch.setattr(root_workspace, "_delete_direct_child", fail_once)
-    try:
-        with pytest.raises(FLWorkspaceError, match="release failed"):
-            root_workspace.release_plan(PLAN)
-        assert artifact.path.exists()
-        with root_workspace._lock:
-            for path in root_workspace._cleanup_failures:
-                root_workspace._cleanup_failures[path] = (
-                    time.time() - root_workspace._settings.workspace_ttl_seconds - 1
-                )
+    with pytest.raises(FLWorkspaceError, match="release failed"):
+        root_workspace.release_plan(PLAN)
+    assert artifact.path.exists()
+    with root_workspace._lock:
+        for path in root_workspace._cleanup_failures:
+            root_workspace._cleanup_failures[path] = (
+                time.time() - root_workspace._settings.workspace_ttl_seconds - 1
+            )
 
-        root_workspace.cleanup_expired()
+    root_workspace.cleanup_expired()
 
-        assert not artifact.path.exists()
-        assert root_workspace._cleanup_failures == {}
-    finally:
-        root_workspace.close()
+    assert not artifact.path.exists()
+    assert root_workspace._cleanup_failures == {}
 
 
 def test_open_reader_finishes_after_plan_release_and_new_resolve_is_not_found(tmp_path) -> None:
     root_workspace = workspace(tmp_path / "root", "http://root.example")
-    try:
-        artifact = publish_owned_round_input(root_workspace, PLAN)
-        reader = root_workspace.open_artifact(
+    artifact = publish_owned_round_input(root_workspace, PLAN)
+    reader = root_workspace.open_artifact(
+        artifact.process_id,
+        artifact.participant_id,
+        artifact.round_indicator,
+        artifact.role,
+        artifact.digest,
+    )
+    assert reader is not None
+
+    root_workspace.release_plan(PLAN)
+
+    assert artifact.path.exists()
+    assert (
+        root_workspace.resolve(
             artifact.process_id,
             artifact.participant_id,
             artifact.round_indicator,
             artifact.role,
             artifact.digest,
         )
-        assert reader is not None
-
-        root_workspace.release_plan(PLAN)
-
-        assert artifact.path.exists()
-        assert (
-            root_workspace.resolve(
-                artifact.process_id,
-                artifact.participant_id,
-                artifact.round_indicator,
-                artifact.role,
-                artifact.digest,
-            )
-            is None
-        )
-        assert b"".join(reader.iter_bytes())
-        assert not artifact.path.exists()
-    finally:
-        root_workspace.close()
+        is None
+    )
+    assert b"".join(reader.iter_bytes())
+    assert not artifact.path.exists()

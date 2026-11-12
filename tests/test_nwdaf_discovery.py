@@ -1,9 +1,9 @@
 import json
 
 import httpx
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api
 
-from py_mtlf.config import ModelMonitorSettings
+from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
 
 TARGET_ID = "11111111-1111-4111-8111-111111111111"
@@ -13,7 +13,6 @@ def nwdaf_context():
     return context_client(
         nf_instance_id="33333333-3333-4333-8333-333333333333",
         api_root="http://go-c.example",
-        internal_api_root="http://go-c-internal.example",
     )
 
 
@@ -25,9 +24,9 @@ def test_containing_nwdaf_monitor_uses_stateless_context_without_nrf():
         calls += 1
         return httpx.Response(500, request=request)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    nrf = NrfClient(go_api(handler), 30)
     context = nwdaf_context()
-    resolver = NwdafMonitorResolver(ModelMonitorSettings(), context, client)
+    resolver = NwdafMonitorResolver(context, nrf)
 
     target = resolver.resolve(context.get().nf_instance_id)
 
@@ -36,7 +35,6 @@ def test_containing_nwdaf_monitor_uses_stateless_context_without_nrf():
     assert target.nf_service_instance_id == "containing-nwdaf-mlmodelmonitor"
     assert target.api_root == "http://go-c.example"
     assert calls == 0
-    client.close()
 
 
 def test_exact_monitor_discovery_selects_requested_nwdaf_and_caches():
@@ -93,8 +91,8 @@ def test_exact_monitor_discovery_selects_requested_nwdaf_and_caches():
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = NwdafMonitorResolver(ModelMonitorSettings(), nwdaf_context(), client)
+    nrf = NrfClient(go_api(handler), 30)
+    resolver = NwdafMonitorResolver(nwdaf_context(), nrf)
 
     first = resolver.resolve(TARGET_ID)
     second = resolver.resolve(TARGET_ID)
@@ -105,7 +103,6 @@ def test_exact_monitor_discovery_selects_requested_nwdaf_and_caches():
     assert first.nf_service_instance_id == "monitor-a"
     assert first.api_root == "http://nwdaf-a.example"
     assert calls == 1
-    client.close()
 
 
 def test_exact_monitor_discovery_keeps_missing_target_pending():
@@ -116,8 +113,7 @@ def test_exact_monitor_discovery_keeps_missing_target_pending():
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = NwdafMonitorResolver(ModelMonitorSettings(), nwdaf_context(), client)
+    nrf = NrfClient(go_api(handler), 30)
+    resolver = NwdafMonitorResolver(nwdaf_context(), nrf)
 
     assert resolver.resolve(TARGET_ID) is None
-    client.close()

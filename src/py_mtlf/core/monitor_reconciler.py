@@ -6,24 +6,16 @@ from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
-
+from py_mtlf.clients.model_monitor import ModelMonitorClient
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import ModelMonitorSettings
 from py_mtlf.core.monitor_store import (
     MonitorRegistrationResource,
     MonitorRegistrationStore,
     MonitorSubscriptionProjectionStore,
 )
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
-from py_mtlf.wire.internal_api import (
-    ML_MODEL_MONITOR_API,
-    ML_MODEL_MONITOR_SUBSCRIPTIONS_PATH,
-    MONITOR_CALLBACK_PATH,
-    TARGET_API_ROOT_HEADER,
-    peer_unreachable,
-    split_location,
-)
+from py_mtlf.wire.internal_api import MONITOR_CALLBACK_PATH
 from py_mtlf.wire.ml_model_monitor import (
     MLModelMonitorRegistration,
     MLModelMonitorSubscription,
@@ -42,6 +34,7 @@ class MonitorSubscriptionReconciler:
         registrations: MonitorRegistrationStore,
         subscriptions: MonitorSubscriptionProjectionStore,
         resolver: NwdafMonitorResolver,
+        monitor: ModelMonitorClient,
         state_lock=None,
         on_subscription_created: Callable[[MLModelMonitorRegistration], None] | None = None,
         on_subscription_timeout: Callable[[MLModelMonitorRegistration], None] | None = None,
@@ -51,6 +44,7 @@ class MonitorSubscriptionReconciler:
         self._registrations = registrations
         self._subscriptions = subscriptions
         self._resolver = resolver
+        self._monitor = monitor
         self._on_subscription_created = on_subscription_created or (lambda _registration: None)
         self._on_subscription_timeout = on_subscription_timeout or (lambda _registration: None)
         self._condition = threading.Condition(state_lock or threading.RLock())
@@ -62,7 +56,6 @@ class MonitorSubscriptionReconciler:
         self._last_reports: dict[str, float] = {}
         self._closing = False
         self._worker: threading.Thread | None = None
-        self._session = httpx.Client()
 
     def open(self) -> None:
         with self._condition:
@@ -83,7 +76,6 @@ class MonitorSubscriptionReconciler:
             worker = self._worker
         if worker is not None:
             worker.join(timeout=self._settings.request_timeout_seconds + 1)
-        self._session.close()
         with self._condition:
             self._worker = None
 
@@ -176,20 +168,9 @@ class MonitorSubscriptionReconciler:
         if target is None:
             raise RuntimeError("monitor consumer NWDAF is not currently discoverable")
         representation = self._subscription_for(resource)
-        response = self._request(
-            "POST",
-            ML_MODEL_MONITOR_SUBSCRIPTIONS_PATH,
-            headers={TARGET_API_ROOT_HEADER: target.api_root},
-            json=representation.model_dump(
-                by_alias=True,
-                exclude_none=True,
-                mode="json",
-            ),
-        )
+        response = self._monitor.subscribe(target.api_root, representation)
         if response.status_code != 201:
-            if response.status_code in {404, 503} or peer_unreachable(
-                response.status_code, response.headers
-            ):
+            if response.status_code in {404, 503} or response.peer_unreachable:
                 self._resolver.invalidate(registration.consumer_id)
             raise RuntimeError(
                 f"monitor subscription create returned status {response.status_code}"
@@ -197,7 +178,7 @@ class MonitorSubscriptionReconciler:
         accepted = MLModelMonitorSubscription.model_validate(response.json())
         if not self._same_scope(representation, accepted):
             raise RuntimeError("monitor subscription response changed the requested scope")
-        location = response.headers.get("Location", "")
+        location = response.location
         subscription_id = urlsplit(location).path.rstrip("/").rsplit("/", 1)[-1]
         if not subscription_id:
             raise RuntimeError("monitor subscription create response has no resource identity")
@@ -318,23 +299,11 @@ class MonitorSubscriptionReconciler:
                 self._retired_registration_ids.add(candidate.registration_id)
 
     def _delete_remote(self, location: str) -> None:
-        # Contract section 9.1: Location splits into the target header and the path.
-        api_root, path = split_location(location, ML_MODEL_MONITOR_API)
-        response = self._request("DELETE", path, headers={TARGET_API_ROOT_HEADER: api_root})
+        response = self._monitor.unsubscribe(location)
         if response.status_code not in {204, 404}:
             raise RuntimeError(
                 f"monitor subscription delete returned status {response.status_code}"
             )
-
-    def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
-        base_uri = self._nwdaf_context.get().internal_api_root
-        return self._session.request(
-            method,
-            base_uri + path,
-            timeout=self._settings.request_timeout_seconds,
-            follow_redirects=False,
-            **kwargs,
-        )
 
     def _subscription_for(
         self,

@@ -7,8 +7,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-import httpx
-
+from py_mtlf.clients.adrf import AdrfModelClient
+from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import PublicationSettings
 from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
@@ -29,7 +30,6 @@ from py_mtlf.core.model_records import (
     PublicationState,
     RevisionOrigin,
 )
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.seed_catalog import CatalogModel, FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.adrf import (
@@ -38,7 +38,6 @@ from py_mtlf.wire.adrf import (
     MLModelInfo,
     NadrfMLModelStoreRecord,
 )
-from py_mtlf.wire.internal_api import ADRF_MODEL_RECORDS_PATH, TARGET_API_ROOT_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +74,7 @@ class PublicationCoordinator:
         workspace: FLWorkspace,
         adrf_resolver: AdrfResolver,
         nwdaf_context: NwdafContextClient,
-        client: httpx.Client | None = None,
+        adrf: AdrfModelClient,
     ) -> None:
         self._settings = settings
         self._state = state
@@ -85,11 +84,7 @@ class PublicationCoordinator:
         self._adrf_resolver = adrf_resolver
         self._nwdaf_context = nwdaf_context
         self._loader = TrustedBundleLoader()
-        self._client = client or httpx.Client(
-            timeout=settings.request_timeout_seconds,
-            follow_redirects=False,
-        )
-        self._owns_client = client is None
+        self._adrf = adrf
         self._condition = threading.Condition(threading.RLock())
         self._closing = False
 
@@ -102,11 +97,6 @@ class PublicationCoordinator:
         with self._condition:
             self._closing = True
             self._condition.notify_all()
-
-    def close(self) -> None:
-        self.stop()
-        if self._owns_client:
-            self._client.close()
 
     def publish(self, candidate: ValidatedCandidate) -> CatalogModel:
         publication = self._reserve(candidate)
@@ -376,21 +366,17 @@ class PublicationCoordinator:
                 ],
             )
             try:
-                response = self._client.post(
-                    self._go_base() + ADRF_MODEL_RECORDS_PATH,
-                    headers={TARGET_API_ROOT_HEADER: target_api_root},
-                    json=request_record.model_dump(by_alias=True, exclude_none=True, mode="json"),
-                )
-            except httpx.HTTPError as error:
+                response = self._adrf.store(target_api_root, request_record)
+            except TransportError as error:
                 raise RecoverablePublicationError("ADRF ML model store transport failed") from error
-            if response.status_code != 201 or not response.headers.get("Location"):
+            if response.status_code != 201 or not response.location:
                 if response.status_code == 429 or response.status_code >= 500:
                     raise RecoverablePublicationError(
                         f"ADRF ML model store returned status {response.status_code}"
                     )
                 raise RuntimeError(f"ADRF ML model store returned status {response.status_code}")
             record = NadrfMLModelStoreRecord.model_validate(response.json())
-            resource_location = response.headers["Location"]
+            resource_location = response.location
         else:
             resource_location = publication.resource_location or ""
             if not resource_location:
@@ -442,12 +428,10 @@ class PublicationCoordinator:
         target_api_root: str,
     ) -> NadrfMLModelStoreRecord | None:
         try:
-            response = self._client.get(
-                self._go_base() + ADRF_MODEL_RECORDS_PATH,
-                headers={TARGET_API_ROOT_HEADER: target_api_root},
-                params={"model-unique-ids": str(publication.reserved_model_id)},
+            response = self._adrf.find(
+                target_api_root, {"model-unique-ids": str(publication.reserved_model_id)}
             )
-        except httpx.HTTPError as error:
+        except TransportError as error:
             raise RecoverablePublicationError(
                 "ADRF ML model recovery lookup transport failed"
             ) from error
@@ -662,6 +646,3 @@ class PublicationCoordinator:
             )
 
         self._state.update(update)
-
-    def _go_base(self) -> str:
-        return self._nwdaf_context.get().internal_api_root

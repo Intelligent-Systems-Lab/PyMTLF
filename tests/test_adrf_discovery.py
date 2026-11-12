@@ -1,7 +1,8 @@
 import httpx
 import pytest
-from nwdaf_context import context_client
+from nwdaf_context import go_api
 
+from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.config import AdrfSettings
 from py_mtlf.core.adrf_discovery import AdrfResolver
 
@@ -14,20 +15,18 @@ def test_configured_mode_bypasses_go_discovery():
         calls += 1
         return httpx.Response(500)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    nrf = NrfClient(go_api(handler), 30)
     resolver = AdrfResolver(
         AdrfSettings(
             mode="configured",
             configured_endpoint="http://adrf.example:9888",
             configured_nf_instance_id="adrf-a",
         ),
-        context_client(),
-        client,
+        nrf,
     )
 
     assert resolver.resolve() == "http://adrf.example:9888"
     assert calls == 0
-    client.close()
 
 
 def test_model_resolution_requires_exact_adrf_identity():
@@ -37,12 +36,11 @@ def test_model_resolution_requires_exact_adrf_identity():
             configured_endpoint="http://adrf.example:9888",
             configured_nf_instance_id="adrf-a",
         ),
-        context_client(),
+        NrfClient(go_api(lambda request: httpx.Response(500, request=request)), 30),
     )
 
     assert resolver.resolve_model("adrf-a") is not None
     assert resolver.resolve_model("adrf-b") is None
-    resolver.close()
 
 
 def test_nrf_model_resolution_passes_required_identity_to_go_discovery():
@@ -71,13 +69,12 @@ def test_nrf_model_resolution_passes_required_identity_to_go_discovery():
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = AdrfResolver(AdrfSettings(mode="nrf"), context_client(), client)
+    nrf = NrfClient(go_api(handler), 30)
+    resolver = AdrfResolver(AdrfSettings(mode="nrf"), nrf)
 
     target = resolver.resolve_model("adrf-a")
     assert target is not None
     assert target.nf_instance_id == "adrf-a"
-    client.close()
 
 
 def test_nrf_mode_selects_deterministically_and_reuses_valid_result():
@@ -122,13 +119,12 @@ def test_nrf_mode_selects_deterministically_and_reuses_valid_result():
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = AdrfResolver(AdrfSettings(mode="nrf"), context_client(), client)
+    nrf = NrfClient(go_api(handler), 30)
+    resolver = AdrfResolver(AdrfSettings(mode="nrf"), nrf)
 
     assert resolver.resolve() == "http://192.0.2.10:9888"
     assert resolver.resolve() == "http://192.0.2.10:9888"
     assert calls == 1
-    client.close()
 
 
 def test_nrf_mode_uses_service_identity_before_api_root():
@@ -162,11 +158,10 @@ def test_nrf_mode_uses_service_identity_before_api_root():
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = AdrfResolver(AdrfSettings(mode="nrf"), context_client(), client)
+    nrf = NrfClient(go_api(handler), 30)
+    resolver = AdrfResolver(AdrfSettings(mode="nrf"), nrf)
 
     assert resolver.resolve() == "http://adrf-z.example:9888"
-    client.close()
 
 
 @pytest.mark.parametrize(
@@ -181,9 +176,8 @@ def test_nrf_mode_rejects_malformed_search_result(body):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=body, request=request)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = AdrfResolver(AdrfSettings(mode="nrf"), context_client(), client)
+    nrf = NrfClient(go_api(handler), 30)
+    resolver = AdrfResolver(AdrfSettings(mode="nrf"), nrf)
 
     with pytest.raises(ValueError, match="malformed SearchResult"):
         resolver.resolve()
-    client.close()

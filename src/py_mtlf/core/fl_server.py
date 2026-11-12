@@ -11,8 +11,10 @@ from enum import StrEnum
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-import httpx
-
+from py_mtlf.clients.go import Reply, TransportError
+from py_mtlf.clients.model_training import ModelTrainingClient
+from py_mtlf.clients.nrf import NrfClient
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import FederatedLearningSettings, FLServerSettings
 from py_mtlf.core.accuracy_policy import AccuracyPolicy, RetrainIntent, ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata
@@ -46,7 +48,6 @@ from py_mtlf.core.fl_workspace import (
 )
 from py_mtlf.core.model_records import ParticipantSampleCount
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.publication import PublicationCoordinator, ValidatedCandidate
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
@@ -57,15 +58,7 @@ from py_mtlf.wire.features import (
     includes_feature,
 )
 from py_mtlf.wire.fl_topology import FlTopologyNode, require_candidate_feature
-from py_mtlf.wire.internal_api import (
-    ML_MODEL_TRAINING_API,
-    ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH,
-    NRF_DISCOVERY_PATH,
-    TARGET_API_ROOT_HEADER,
-    TRAINING_CALLBACK_PATH,
-    peer_unreachable,
-    split_location,
-)
+from py_mtlf.wire.internal_api import TRAINING_CALLBACK_PATH
 from py_mtlf.wire.ml_model import MLEventNotification, MLEventSubscription, MLModelAddress
 from py_mtlf.wire.ml_model_training import (
     DataAvReq,
@@ -228,22 +221,9 @@ class HierarchyParticipantAvailabilityError(RuntimeError):
 
 
 class FLClientResolver:
-    def __init__(
-        self,
-        settings: FederatedLearningSettings,
-        nwdaf_context: NwdafContextClient,
-        client: httpx.Client | None = None,
-    ) -> None:
-        self._settings = settings
+    def __init__(self, nwdaf_context: NwdafContextClient, nrf: NrfClient) -> None:
         self._nwdaf_context = nwdaf_context
-        self._client = client or httpx.Client(
-            timeout=settings.request_timeout_seconds, follow_redirects=False
-        )
-        self._owns_client = client is None
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
+        self._nrf = nrf
 
     def discover(
         self,
@@ -257,9 +237,8 @@ class FLClientResolver:
         tracking_areas = _scope_tracking_area_values(scope)
         if not tracking_areas:
             raise RuntimeError(f"FL scope {scope.scope_key} has no tracking area")
-        response = self._client.get(
-            context.internal_api_root + NRF_DISCOVERY_PATH,
-            params={
+        result = self._nrf.search(
+            {
                 "target-nf-type": "NWDAF",
                 "requester-nf-type": "NWDAF",
                 "target-nf-instance-id": owner_id,
@@ -278,10 +257,9 @@ class FLClientResolver:
                     separators=(",", ":"),
                     sort_keys=True,
                 ),
-            },
+            }
         )
-        response.raise_for_status()
-        profiles = response.json().get("nfInstances")
+        profiles = result.get("nfInstances")
         if not isinstance(profiles, list):
             raise RuntimeError("NRF discovery returned malformed nfInstances")
         candidates = []
@@ -340,7 +318,7 @@ class FLServerEngine:
         catalog: ModelCatalog,
         workspace: FLWorkspace,
         resolver: FLClientResolver,
-        client: httpx.Client | None = None,
+        training: ModelTrainingClient,
         publication: PublicationCoordinator | None = None,
         provision_notifications: ProvisionNotificationDispatcher | None = None,
         experiments: FLExperimentRegistry | None = None,
@@ -358,10 +336,7 @@ class FLServerEngine:
         self._experiments = experiments or FLExperimentRegistry()
         self._experiment_recorder = experiment_recorder
         self._loader = TrustedBundleLoader()
-        self._client = client or httpx.Client(
-            timeout=settings.request_timeout_seconds, follow_redirects=False
-        )
-        self._owns_client = client is None
+        self._training = training
         self._lock = threading.RLock()
         self._processes: dict[str, FLProcess] = {}
         self._correlations: dict[str, str] = {}
@@ -387,9 +362,6 @@ class FLServerEngine:
         for process in processes:
             if process.hierarchy_plan_id and not process.hierarchy_cleanup_complete:
                 self.cancel_hierarchy_preparation(process.process_id, "FL Server is closing")
-        self._resolver.close()
-        if self._owns_client:
-            self._client.close()
 
     def start_flat(self, execution: FlatExecutionRequest) -> FLProcess:
         if self._closing.is_set():
@@ -705,9 +677,9 @@ class FLServerEngine:
         process: FLProcess,
         participant: FLParticipant,
         operation: str,
-        perform: Callable[[], httpx.Response],
+        perform: Callable[[], Reply],
         message: dict | None = None,
-    ) -> httpx.Response:
+    ) -> Reply:
         recorder = self._experiment_recorder
         started_at = datetime.now(UTC)
         try:
@@ -731,11 +703,7 @@ class FLServerEngine:
                 )
             raise
         if recorder is not None:
-            location = (
-                response.headers.get("Location", "")
-                if operation == "CREATE"
-                else participant.resource_location
-            )
+            location = response.location if operation == "CREATE" else participant.resource_location
             subscription_id = (
                 unquote(urlsplit(location).path.rsplit("/", 1)[-1]) if location else None
             )
@@ -747,12 +715,7 @@ class FLServerEngine:
             )
             if operation == "CREATE" and not successful:
                 subscription_id = None
-            cause = None
-            if not successful:
-                try:
-                    cause = response.json().get("cause")
-                except (ValueError, AttributeError):
-                    cause = f"HTTP_{response.status_code}"
+            cause = None if successful else response.problem_cause
             recorder.record_training_operation(
                 ml_correlation_id=process.process_id,
                 operation=operation,
@@ -1713,7 +1676,7 @@ class FLServerEngine:
                 "participant preparation create failed with "
                 f"{response.status_code}: {response.text}"
             )
-        participant.resource_location = response.headers["Location"]
+        participant.resource_location = response.location
         logger.info(
             "FL participant resource created process_id=%s nf=%s notif_corre_id=%s location=%s",
             process.process_id,
@@ -1782,7 +1745,7 @@ class FLServerEngine:
         # checked against the response below, so the notification is not judged before then.
         participant.features_pending = True
         response = self._send_create(process, participant, wire)
-        location = response.headers.get("Location", "")
+        location = response.location
         if not _created(response):
             participant.features_pending = False
             raise RuntimeError(
@@ -1882,7 +1845,7 @@ class FLServerEngine:
         )
         try:
             response = self._send_patch(process, participant, patch)
-        except httpx.TransportError as error:
+        except TransportError as error:
             raise HierarchyParticipantAvailabilityError(
                 "participant round patch transport failed"
             ) from error
@@ -1918,7 +1881,7 @@ class FLServerEngine:
         )
         try:
             response = self._send_patch(process, participant, patch)
-        except httpx.TransportError as error:
+        except TransportError as error:
             raise HierarchyParticipantAvailabilityError(
                 "participant protocol round patch transport failed"
             ) from error
@@ -1951,7 +1914,7 @@ class FLServerEngine:
             ),
         )
         response = self._send_patch(process, participant, patch)
-        if peer_unreachable(response.status_code, response.headers):
+        if response.peer_unreachable:
             raise HierarchyParticipantAvailabilityError(
                 f"participant protocol round patch failed with {response.status_code}"
             )
@@ -2060,14 +2023,13 @@ class FLServerEngine:
         participant: FLParticipant,
     ) -> str:
         last_error = ""
-        url, headers = self._peer_target(participant)
         for attempt in range(self._server_settings.cleanup.max_attempts):
             try:
                 response = self._send_training_operation(
                     process,
                     participant,
                     "DELETE",
-                    lambda: self._client.delete(url, headers=headers),
+                    lambda: self._training.unsubscribe(participant.resource_location),
                 )
                 if response.status_code in {200, 204, 404}:
                     logger.info(
@@ -2079,7 +2041,7 @@ class FLServerEngine:
                     )
                     return ""
                 last_error = f"cleanup returned {response.status_code}"
-            except httpx.TransportError as error:
+            except TransportError as error:
                 last_error = str(error)
             if attempt + 1 < self._server_settings.cleanup.max_attempts:
                 time.sleep(self._server_settings.cleanup.retry_backoff_seconds)
@@ -2352,36 +2314,23 @@ class FLServerEngine:
             self._server_settings.final_validation.enforce_performance_gate,
         )
 
-    def _send_create(self, process: FLProcess, participant: FLParticipant, wire) -> httpx.Response:
-        url = self._nwdaf_context.get().internal_api_root + ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH
-        headers = {TARGET_API_ROOT_HEADER: participant.candidate.target.api_root}
+    def _send_create(self, process: FLProcess, participant: FLParticipant, wire) -> Reply:
         return self._send_training_operation(
             process,
             participant,
             "CREATE",
-            lambda: self._client.post(url, headers=headers, json=wire),
+            lambda: self._training.subscribe(participant.candidate.target.api_root, wire),
             wire,
         )
 
-    def _send_patch(self, process: FLProcess, participant: FLParticipant, patch) -> httpx.Response:
-        url, headers = self._peer_target(participant)
+    def _send_patch(self, process: FLProcess, participant: FLParticipant, patch) -> Reply:
         return self._send_training_operation(
             process,
             participant,
             "PATCH",
-            lambda: self._client.patch(
-                url,
-                headers={**headers, "Content-Type": "application/merge-patch+json"},
-                content=patch.model_dump_json(by_alias=True, exclude_none=True),
-            ),
+            lambda: self._training.modify(participant.resource_location, patch),
             patch.model_dump(by_alias=True, exclude_none=True, mode="json"),
         )
-
-    def _peer_target(self, participant: FLParticipant) -> tuple[str, dict[str, str]]:
-        # Contract section 9.1: Location splits into the target header and the path.
-        api_root, path = split_location(participant.resource_location, ML_MODEL_TRAINING_API)
-        url = self._nwdaf_context.get().internal_api_root + path
-        return url, {TARGET_API_ROOT_HEADER: api_root}
 
     def _callback_uri(self, participant: FLParticipant) -> str:
         endpoint = self._nwdaf_context.get().mtlf_endpoint
@@ -2395,17 +2344,16 @@ class FLServerEngine:
             self._futures.discard(future)
 
 
-def _created(response: httpx.Response) -> bool:
-    return response.status_code == 201 and bool(response.headers.get("Location"))
+def _created(response: Reply) -> bool:
+    return response.status_code == 201 and bool(response.location)
 
 
-def _patched(response: httpx.Response) -> bool:
+def _patched(response: Reply) -> bool:
     return response.status_code in {200, 204}
 
 
-def _participant_unavailable(response: httpx.Response) -> bool:
-    unreachable = peer_unreachable(response.status_code, response.headers)
-    return unreachable or response.status_code in {404, 410, 503}
+def _participant_unavailable(response: Reply) -> bool:
+    return response.peer_unreachable or response.status_code in {404, 410, 503}
 
 
 def _flat_execution(process: FLProcess) -> FlatExecutionRequest:
@@ -2475,7 +2423,7 @@ def _protocol_candidate_failure(error: Exception) -> str:
     detail = str(error)
     if detail.startswith("FEATURE_NOT_SUPPORTED"):
         return "FEATURE_NOT_SUPPORTED"
-    if isinstance(error, httpx.HTTPError):
+    if isinstance(error, TransportError):
         return "COMMUNICATION_FAILURE"
     return "REQUIREMENTS_NOT_MET"
 

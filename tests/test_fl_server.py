@@ -11,9 +11,12 @@ import httpx
 import pytest
 import torch
 from conftest import training_scope_descriptor
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api
 
 from py_mtlf.api.ml_model_training import receive_training_notification
+from py_mtlf.clients.go import Reply
+from py_mtlf.clients.model_training import ModelTrainingClient
+from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.config import ExperimentRecordingSettings, FederatedLearningSettings, FLServerSettings
 from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.artifacts import ArtifactMetadata
@@ -54,15 +57,6 @@ BASE_MODEL_JSON = {
     "event": "X_IMAGE_CLASSIFICATION",
     "mLFileAddr": {"mLModelUrl": "http://127.0.0.1:9194/internal/v1/artifacts/base"},
 }
-
-
-def go_delete(location: str):
-    # Contract section 9.1: the peer Location splits into the target header and the path.
-    path = location.removeprefix("http://go.example")
-    return call(
-        "http://go-internal.example" + path,
-        headers={"X-NWDAF-Target-Api-Root": "http://go.example"},
-    )
 
 
 def candidate(nf_id: str, tac: str) -> FLClientCandidate:
@@ -218,7 +212,7 @@ def test_protocol_preparation_carries_base_model_and_accepts_its_echo(caplog, tm
             json=payload,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler, "http://root-go.example"), 30)
     recorder = ExperimentRecorder(ExperimentRecordingSettings(directory=tmp_path / "records"))
     recorder.open(root_id)
     registry = FLExperimentRegistry()
@@ -229,13 +223,12 @@ def test_protocol_preparation_carries_base_model_and_accepts_its_echo(caplog, tm
         context_client(
             nf_instance_id=root_id,
             api_root="http://root.example",
-            internal_api_root="http://root-go.example",
         ),
         Mock(),
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         experiments=registry,
         experiment_recorder=recorder,
     )
@@ -325,7 +318,6 @@ def test_protocol_preparation_carries_base_model_and_accepts_its_echo(caplog, tm
         assert collected.timed_out_participant_nf_instance_ids == ()
     finally:
         orchestrator.close()
-        client.close()
         recorder.close()
     records = [
         json.loads(line)
@@ -375,7 +367,7 @@ def test_protocol_feature_mismatch_is_a_participant_failure():
             json=payload,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler, "http://root-go.example"), 30)
     registry = FLExperimentRegistry()
     reservation = registry.reserve_root(procedure_id)
     orchestrator = FLServerEngine(
@@ -384,13 +376,12 @@ def test_protocol_feature_mismatch_is_a_participant_failure():
         context_client(
             nf_instance_id=root_id,
             api_root="http://root.example",
-            internal_api_root="http://root-go.example",
         ),
         Mock(),
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         experiments=registry,
     )
     topology = FlTopologyNode.model_validate(
@@ -434,7 +425,6 @@ def test_protocol_feature_mismatch_is_a_participant_failure():
         assert [request.method for request in requests] == ["POST", "DELETE"]
     finally:
         orchestrator.close()
-        client.close()
 
 
 def test_protocol_process_adds_and_removes_participants_after_admission():
@@ -452,7 +442,7 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
         location = f"{request.headers['x-nwdaf-target-api-root']}{TRAINING}/resource"
         return httpx.Response(201, request=request, headers={"Location": location}, json=payload)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler, "http://root-go.example"), 30)
     registry = FLExperimentRegistry()
     reservation = registry.reserve_root(procedure_id)
     orchestrator = FLServerEngine(
@@ -461,13 +451,12 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
         context_client(
             nf_instance_id=root_id,
             api_root="http://root.example",
-            internal_api_root="http://root-go.example",
         ),
         Mock(),
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         experiments=registry,
     )
 
@@ -559,7 +548,6 @@ def test_protocol_process_adds_and_removes_participants_after_admission():
         assert json.loads(requests[1].content)["mLModelInfos"] == [BASE_MODEL_JSON]
     finally:
         orchestrator.close()
-        client.close()
 
 
 def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp_path):
@@ -579,20 +567,19 @@ def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp
         location = f"http://replacement.example{TRAINING}/new"
         return httpx.Response(201, request=request, headers={"Location": location}, json=payload)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler, "http://root-go.example"), 30)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(preparation_timeout_seconds=2),
         context_client(
             nf_instance_id=root_id,
             api_root="http://root.example",
-            internal_api_root="http://root-go.example",
         ),
         Mock(),
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     existing = FLParticipant(
         scope=scope("existing", "000001", existing_id),
@@ -683,7 +670,6 @@ def test_protocol_replacement_prepares_independently_of_ready_process_cohort(tmp
     finally:
         thread.join(timeout=1)
         orchestrator.close()
-        client.close()
 
 
 def test_participant_identity_decodes_target_scoped_resource_id():
@@ -719,8 +705,8 @@ def test_protocol_participant_retirement_fences_local_identity_when_peer_cleanup
         state=FLServerState.READY,
         participants=[participant],
     )
-    client = Mock()
-    client.delete.return_value = Mock(status_code=503, text="unavailable")
+    training = Mock()
+    training.unsubscribe.return_value = Reply(503, text="unavailable")
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -729,7 +715,7 @@ def test_protocol_participant_retirement_fences_local_identity_when_peer_cleanup
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -760,7 +746,6 @@ def test_fl_client_discovery_requests_training_capability_for_scope_tai():
     projection = context_client(
         nf_instance_id="33333333-3333-4333-8333-333333333333",
         api_root="http://go-c.example",
-        internal_api_root="http://go-c-internal.example",
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -818,8 +803,7 @@ def test_fl_client_discovery_requests_training_capability_for_scope_tai():
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    resolver = FLClientResolver(FederatedLearningSettings(), projection, client)
+    resolver = FLClientResolver(projection, NrfClient(go_api(handler), 30))
 
     assert resolver.discover(scope("scope-a", "000001", target_id), "001122") == (
         FLClientCandidate(
@@ -832,7 +816,6 @@ def test_fl_client_discovery_requests_training_capability_for_scope_tai():
             tracking_areas=("466-92-000001",),
         ),
     )
-    client.close()
 
 
 @pytest.mark.parametrize(
@@ -877,22 +860,14 @@ def test_fl_client_discovery_rejects_exact_profile_mismatch(mismatch):
             request=request,
         )
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
     resolver = FLClientResolver(
-        FederatedLearningSettings(),
-        context_client(
-            nf_instance_id="33333333-3333-4333-8333-333333333333",
-            internal_api_root="http://go-internal.example",
-        ),
-        client,
+        context_client(nf_instance_id="33333333-3333-4333-8333-333333333333"),
+        NrfClient(go_api(handler), 30),
     )
-    try:
-        participant_scope = FlatParticipantScope.from_monitor_scope(
-            scope("scope-a", "000001", target_id)
-        )
-        assert resolver.discover(participant_scope, "001122") == ()
-    finally:
-        client.close()
+    participant_scope = FlatParticipantScope.from_monitor_scope(
+        scope("scope-a", "000001", target_id)
+    )
+    assert resolver.discover(participant_scope, "001122") == ()
 
 
 def test_assignment_rejects_duplicate_exact_training_service_candidates():
@@ -934,7 +909,7 @@ def test_flat_discovery_validates_every_participant_before_preparation_dispatch(
         catalog,
         Mock(),
         resolver,
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._create_preparation = Mock()
     process = FLProcess(
@@ -979,7 +954,7 @@ def test_flat_discovery_rejects_identical_duplicate_candidates_before_dispatch(t
         catalog,
         Mock(),
         resolver,
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._create_preparation = Mock()
     process = FLProcess(
@@ -1016,8 +991,8 @@ def test_flat_partial_preparation_dispatch_cleans_created_resource(tmp_path):
         (candidate(second_id, "000002"),),
     )
     policy = Mock()
-    client = Mock()
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -1026,7 +1001,7 @@ def test_flat_partial_preparation_dispatch_cleans_created_resource(tmp_path):
         catalog,
         Mock(),
         resolver,
-        client=client,
+        training=training,
     )
 
     def dispatch(_process, participant, _interoperability, _base_url):
@@ -1044,7 +1019,7 @@ def test_flat_partial_preparation_dispatch_cleans_created_resource(tmp_path):
         orchestrator._run(process)
 
         assert process.state is FLServerState.FAILED
-        assert client.delete.call_args_list == [go_delete(f"http://go.example{TRAINING}/first")]
+        assert training.unsubscribe.call_args_list == [call(f"http://go.example{TRAINING}/first")]
         policy.complete_retrain.assert_called_once_with("ue-communication-default")
     finally:
         orchestrator.close()
@@ -1072,7 +1047,7 @@ def test_server_process_reserves_shared_slot_until_cleanup_finishes(tmp_path):
         catalog,
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
         experiments=registry,
     )
 
@@ -1109,7 +1084,7 @@ def test_server_process_rejects_conflict_with_active_client_group(tmp_path):
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
         experiments=registry,
     )
 
@@ -1138,7 +1113,7 @@ def test_flat_executor_admission_failure_is_bounded_and_discards_process(tmp_pat
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
         experiments=registry,
     )
     orchestrator._executor.submit = Mock(side_effect=RuntimeError("executor details"))
@@ -1200,8 +1175,8 @@ def test_flat_server_publishes_round_input_with_server_owned_epochs(tmp_path):
         for index, path in enumerate(aggregate_paths)
     )
     policy = Mock()
-    client = Mock()
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(
@@ -1214,7 +1189,7 @@ def test_flat_server_publishes_round_input_with_server_owned_epochs(tmp_path):
         catalog,
         workspace,
         resolver,
-        client=client,
+        training=training,
     )
     orchestrator._loader = Mock()
     orchestrator._loader.load.side_effect = (source, source)
@@ -1295,7 +1270,7 @@ def test_server_aggregation_does_not_download_missing_owned_round_input(tmp_path
         Mock(),
         workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     missing = SimpleNamespace(
         digest="a" * 64,
@@ -1328,7 +1303,7 @@ def test_server_aggregation_rejects_owned_round_input_url_mismatch_without_downl
         Mock(),
         workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     round_input = SimpleNamespace(
         digest="a" * 64,
@@ -1361,7 +1336,7 @@ def test_final_validation_rejects_owned_candidate_url_mismatch_without_download(
         Mock(),
         workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     process = FLProcess(
         process_id="process-1",
@@ -1488,7 +1463,7 @@ def test_final_validation_uses_owned_candidate_and_applies_trigger_semantics(
         Mock(),
         workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._loader = Mock()
     contract_fields = {
@@ -1561,7 +1536,7 @@ def test_cutover_pending_process_releases_slot_only_after_scope_adoption(tmp_pat
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
         publication=publication,
         experiments=registry,
     )
@@ -1599,7 +1574,7 @@ def waiting_engine(tmp_path, process: FLProcess, correlation_id: str):
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[correlation_id] = process.process_id
@@ -1741,15 +1716,15 @@ def test_hierarchy_termination_outside_stage_schedules_standard_unsubscribe(tmp_
     allow_cleanup = threading.Event()
     notification_returned = threading.Event()
     notification_errors = []
-    client = Mock()
+    training = Mock()
 
-    def delete_resource(location, headers):
-        assert call(location, headers=headers) == go_delete(participant.resource_location)
+    def delete_resource(location):
+        assert location == participant.resource_location
         cleanup_delivered.set()
         assert allow_cleanup.wait(1)
-        return Mock(status_code=204)
+        return Reply(204)
 
-    client.delete.side_effect = delete_resource
+    training.unsubscribe.side_effect = delete_resource
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -1758,7 +1733,7 @@ def test_hierarchy_termination_outside_stage_schedules_standard_unsubscribe(tmp_
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -1789,7 +1764,7 @@ def test_hierarchy_termination_outside_stage_schedules_standard_unsubscribe(tmp_
             if time.monotonic() >= deadline:
                 raise AssertionError("terminated participant was not released")
             time.sleep(0.001)
-        client.delete.assert_called_once()
+        training.unsubscribe.assert_called_once()
     finally:
         allow_cleanup.set()
         notification_thread.join(timeout=1)
@@ -1819,7 +1794,7 @@ def test_flat_preparation_termination_still_fails_the_process(tmp_path):
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -1865,7 +1840,7 @@ def test_hierarchy_collection_waits_for_every_leaf_after_first_failure(tmp_path)
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -1952,9 +1927,9 @@ def test_hierarchy_stage_waits_for_every_terminal_outcome_before_failure(
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
@@ -1963,7 +1938,7 @@ def test_hierarchy_stage_waits_for_every_terminal_outcome_before_failure(
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2063,9 +2038,9 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
@@ -2074,7 +2049,7 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2150,7 +2125,7 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
         assert results[0].aggregate is aggregate
         assert results[0].successful_participant_nf_instance_ids == participant_ids[:1]
         assert results[0].failed_participant_nf_instance_ids == participant_ids[1:2]
-        assert client.patch.call_count == 2
+        assert training.modify.call_count == 2
         orchestrator._aggregate_round.assert_called_once()
         assert (
             orchestrator._aggregate_round.call_args.kwargs["participant_nf_instance_ids"]
@@ -2164,10 +2139,10 @@ def test_hierarchy_round_freezes_selected_set_and_aggregates_only_successful_res
 @pytest.mark.parametrize(
     "unavailable",
     [
-        httpx.Response(503),
+        Reply(503),
         # Contract section 9.1: Go answers for a peer it cannot reach or that timed out.
-        httpx.Response(502, headers={"X-NWDAF-Response-Source": "GO"}),
-        httpx.Response(504, headers={"X-NWDAF-Response-Source": "GO"}),
+        Reply(502, source="GO"),
+        Reply(504, source="GO"),
     ],
 )
 def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
@@ -2194,8 +2169,8 @@ def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.side_effect = [unavailable, httpx.Response(204)]
+    training = Mock()
+    training.modify.side_effect = [unavailable, Reply(204)]
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
@@ -2204,7 +2179,7 @@ def test_hierarchy_round_treats_peer_unavailable_as_typed_participant_failure(
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2285,9 +2260,9 @@ def test_hierarchy_round_completion_gate_rejects_without_aggregating(tmp_path):
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
@@ -2296,7 +2271,7 @@ def test_hierarchy_round_completion_gate_rejects_without_aggregating(tmp_path):
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._aggregate_round = Mock()
@@ -2390,9 +2365,9 @@ def test_hierarchy_round_timeout_can_accept_completed_selected_subset(tmp_path):
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=1),
@@ -2401,7 +2376,7 @@ def test_hierarchy_round_timeout_can_accept_completed_selected_subset(tmp_path):
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2497,9 +2472,9 @@ def test_hierarchy_round_patch_failure_cleans_lower_resources_before_return(tmp_
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.side_effect = [Mock(status_code=204), Mock(status_code=500)]
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.side_effect = [Reply(204), Reply(500)]
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -2508,7 +2483,7 @@ def test_hierarchy_round_patch_failure_cleans_lower_resources_before_return(tmp_
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2524,9 +2499,9 @@ def test_hierarchy_round_patch_failure_cleans_lower_resources_before_return(tmp_
 
         assert process.state is FLServerState.FAILED
         assert process.hierarchy_cleanup_complete is True
-        assert client.delete.call_args_list == [
-            go_delete(participants[0].resource_location),
-            go_delete(participants[1].resource_location),
+        assert training.unsubscribe.call_args_list == [
+            call(participants[0].resource_location),
+            call(participants[1].resource_location),
         ]
         assert all(
             participant.notification_correlation_id not in orchestrator._correlations
@@ -2559,9 +2534,9 @@ def test_hierarchy_round_deadline_marks_every_missing_participant_and_skips_aggr
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
+    training.unsubscribe.return_value = Reply(204)
     workspace = Mock()
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
@@ -2571,7 +2546,7 @@ def test_hierarchy_round_deadline_marks_every_missing_participant_and_skips_aggr
         Mock(),
         workspace,
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2596,7 +2571,7 @@ def test_hierarchy_round_deadline_marks_every_missing_participant_and_skips_aggr
         assert all(item.round_complete for item in participants)
         workspace.download.assert_not_called()
         workspace.publish.assert_not_called()
-        client.delete.assert_not_called()
+        training.unsubscribe.assert_not_called()
     finally:
         orchestrator.close()
 
@@ -2618,9 +2593,9 @@ def test_parent_cancel_during_hierarchy_round_wakes_waiter_and_cleans_resources(
         state=FLServerState.READY,
         participants=[participant],
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
+    training.unsubscribe.return_value = Reply(204)
     workspace = Mock()
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
@@ -2633,7 +2608,7 @@ def test_parent_cancel_during_hierarchy_round_wakes_waiter_and_cleans_resources(
         Mock(),
         workspace,
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -2670,7 +2645,7 @@ def test_parent_cancel_during_hierarchy_round_wakes_waiter_and_cleans_resources(
         assert orchestrator.processes() == ()
         workspace.download.assert_not_called()
         workspace.publish.assert_not_called()
-        assert client.delete.call_args_list == [go_delete(participant.resource_location)]
+        assert training.unsubscribe.call_args_list == [call(participant.resource_location)]
     finally:
         thread.join(timeout=1)
         orchestrator.close()
@@ -2699,8 +2674,8 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -2709,7 +2684,7 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2720,9 +2695,9 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
             process.process_id,
             "parent cancelled during fanout",
         )
-        return Mock(status_code=204)
+        return Reply(204)
 
-    client.patch.side_effect = patch_then_cancel
+    training.modify.side_effect = patch_then_cancel
     try:
         with pytest.raises(RuntimeError, match="parent cancelled during fanout"):
             orchestrator.execute_hierarchy_round(
@@ -2732,7 +2707,7 @@ def test_parent_cancel_during_lower_patch_fanout_fences_remaining_dispatches(
                 expected_result_type=RoundLocalResultType.TRAINING,
             )
 
-        assert client.patch.call_count == 1
+        assert training.modify.call_count == 1
         assert process.state is FLServerState.FAILED
         assert process.hierarchy_cleanup_complete is True
     finally:
@@ -2764,8 +2739,8 @@ def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_pa
         participants=[participant],
     )
     registry.attach_server(reservation.reservation_id, plan_id, process.process_id)
-    client = Mock()
-    client.delete.return_value = Mock(status_code=503)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(503)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -2774,7 +2749,7 @@ def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_pa
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         experiments=registry,
     )
     orchestrator._processes[process.process_id] = process
@@ -2786,7 +2761,7 @@ def test_hierarchy_cleanup_failure_records_error_but_releases_local_owner(tmp_pa
         assert "cleanup returned 503" in process.cleanup_failure
         assert orchestrator.processes() == ()
         assert registry.active().server_process_id is None
-        assert client.delete.call_count == 1
+        assert training.unsubscribe.call_count == 1
         with pytest.raises(KeyError):
             orchestrator.receive_notification(
                 NwdafMLModelTrainNotif(
@@ -2821,8 +2796,8 @@ def test_hierarchy_wrong_round_records_failure_but_still_collects_other_outcomes
         state=FLServerState.READY,
         participants=participants,
     )
-    client = Mock()
-    client.patch.return_value = Mock(status_code=204)
+    training = Mock()
+    training.modify.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(round_timeout_seconds=2),
@@ -2831,7 +2806,7 @@ def test_hierarchy_wrong_round_records_failure_but_still_collects_other_outcomes
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     for participant in participants:
@@ -2898,8 +2873,8 @@ def test_hierarchy_callback_during_dispatch_keeps_first_terminal_outcome(
         state=active_state,
         participants=[participant],
     )
-    client = Mock()
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(),
@@ -2908,7 +2883,7 @@ def test_hierarchy_callback_during_dispatch_keeps_first_terminal_outcome(
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -2975,7 +2950,7 @@ def test_last_callback_accepted_at_deadline_wins_before_timeout(tmp_path, monkey
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     try:
         orchestrator._wait(
@@ -3041,7 +3016,7 @@ def test_callback_after_collection_freeze_ignores_terminal_retries(
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -3090,7 +3065,7 @@ def test_flat_round_termination_freezes_first_terminal_outcome(tmp_path):
         Mock(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -3143,8 +3118,8 @@ def test_hierarchy_cancellation_wakes_collection_and_late_callback_is_rejected(t
     )
     process.state = FLServerState.PREPARATION_WAITING
     process.participants = [participant]
-    client = Mock()
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(
@@ -3156,7 +3131,7 @@ def test_hierarchy_cancellation_wakes_collection_and_late_callback_is_rejected(t
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     orchestrator._processes[process.process_id] = process
     orchestrator._correlations[participant.notification_correlation_id] = process.process_id
@@ -3201,12 +3176,10 @@ def test_preparation_uses_configured_historical_data_window(tmp_path, caplog):
     projection = context_client(
         nf_instance_id="33333333-3333-4333-8333-333333333333",
         api_root="http://go-c.example",
-        internal_api_root="http://go-c-internal.example",
     )
-    client = Mock()
-    client.post.return_value = Mock(
-        status_code=201,
-        headers={"Location": f"http://go.example{TRAINING}/preparation-a"},
+    training = Mock()
+    training.subscribe.return_value = Reply(
+        201, location=f"http://go.example{TRAINING}/preparation-a"
     )
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
@@ -3216,7 +3189,7 @@ def test_preparation_uses_configured_historical_data_window(tmp_path, caplog):
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     participant = FLParticipant(
         scope=scope("scope-a", "000001", owner_id),
@@ -3232,7 +3205,7 @@ def test_preparation_uses_configured_historical_data_window(tmp_path, caplog):
             "http://server.example/base.tar.gz",
         )
 
-        payload = client.post.call_args.kwargs["json"]
+        payload = training.subscribe.call_args.args[1]
         window = payload["mLModelTrainInfos"][0]["dataAvReq"]["timeWindows"][0]
         start = datetime.fromisoformat(window["startTime"].replace("Z", "+00:00"))
         stop = datetime.fromisoformat(window["stopTime"].replace("Z", "+00:00"))
@@ -3259,8 +3232,8 @@ def test_participant_cleanup_logs_exact_deleted_resource(tmp_path, caplog):
         resource_location=f"http://go.example{TRAINING}/resource-a",
     )
     process = FLProcess(process_id="process-1", intent=Mock())
-    client = Mock()
-    client.delete.return_value = Mock(status_code=204)
+    training = Mock()
+    training.unsubscribe.return_value = Reply(204)
     orchestrator = FLServerEngine(
         FederatedLearningSettings(workspace_root=tmp_path),
         FLServerSettings(cleanup={"max_attempts": 1}),
@@ -3269,7 +3242,7 @@ def test_participant_cleanup_logs_exact_deleted_resource(tmp_path, caplog):
         Mock(),
         Mock(),
         Mock(),
-        client=client,
+        training=training,
     )
     try:
         assert orchestrator._cleanup_participant(process, participant) == ""
@@ -3414,7 +3387,7 @@ def test_root_aggregation_weights_two_branch_results_by_effective_sample_count(
         Mock(),
         workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._loader = Mock()
     orchestrator._loader.load.side_effect = [base, *branch_bundles]
@@ -3582,7 +3555,7 @@ def test_aggregation_rejects_local_artifact_with_different_model_contract(tmp_pa
         Mock(),
         workspace,
         Mock(),
-        client=Mock(),
+        training=Mock(),
     )
     orchestrator._loader = Mock()
     orchestrator._loader.load.side_effect = [base, local]

@@ -21,6 +21,14 @@ from py_mtlf.api import (
     ml_model_training,
 )
 from py_mtlf.api.problems import problem_response, validation_error_invalid_params
+from py_mtlf.clients.adrf import AdrfModelClient, AdrfRetrievalClient
+from py_mtlf.clients.artifacts import AdrfRecordFetcher, ArtifactDownloader
+from py_mtlf.clients.go import GoApi, http_client
+from py_mtlf.clients.model_monitor import ModelMonitorClient
+from py_mtlf.clients.model_provision import ModelProvisionClient
+from py_mtlf.clients.model_training import ModelTrainingClient
+from py_mtlf.clients.nrf import NrfClient
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.clients.udm import UdmGroupClient
 from py_mtlf.config import Settings
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
@@ -52,7 +60,6 @@ from py_mtlf.core.monitor_store import (
     MonitorSubscriptionProjectionStore,
 )
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
 from py_mtlf.core.provision_store import ProvisionResourceStore
 from py_mtlf.core.publication import PublicationCoordinator
@@ -98,15 +105,16 @@ def create_app(
     )
     provision_store = ProvisionResourceStore(seed_catalog, state_lock)
     runtime = RuntimeState(mode=settings.runtime.mode)
+    http = http_client(settings.containing_nwdaf.request_timeout_seconds)
+    go = GoApi(http, settings.containing_nwdaf.internal_api_root)
     nwdaf_context = nwdaf_context_client or NwdafContextClient(
-        settings.containing_nwdaf.internal_api_root,
-        settings.containing_nwdaf.request_timeout_seconds,
+        go, settings.containing_nwdaf.request_timeout_seconds
     )
     provision_notifications = ProvisionNotificationDispatcher(
         settings.notification,
         provision_store,
         seed_catalog,
-        nwdaf_context,
+        ModelProvisionClient(go, settings.notification.request_timeout_seconds),
     )
     experiment_recording_settings = settings.federated_learning.experiment_recording
     experiment_recorder = (
@@ -119,17 +127,22 @@ def create_app(
     )
     monitor_registrations = MonitorRegistrationStore(state_lock)
     monitor_subscriptions = MonitorSubscriptionProjectionStore(state_lock)
-    adrf_resolver = AdrfResolver(settings.adrf, nwdaf_context)
+    adrf_resolver = AdrfResolver(
+        settings.adrf, NrfClient(go, settings.adrf.discovery_timeout_seconds)
+    )
     round_model_distribution = RoundModelDistribution(
-        settings.adrf,
         adrf_resolver,
         nwdaf_context,
+        AdrfModelClient(go, settings.adrf.request_timeout_seconds),
     )
     fl_workspace = FLWorkspace(
         settings.federated_learning,
         settings.artifact,
         settings.external_server.base_url,
+        ArtifactDownloader(http, settings.federated_learning.artifact_download.timeout_seconds),
     )
+    fl_nrf = NrfClient(go, settings.federated_learning.request_timeout_seconds)
+    fl_training = ModelTrainingClient(go, settings.federated_learning.request_timeout_seconds)
     fl_client_settings = settings.federated_learning.client
     fl_server_settings = settings.federated_learning.server
     fl_experiments = FLExperimentRegistry(
@@ -146,6 +159,7 @@ def create_app(
         fl_workspace,
         adrf_resolver,
         nwdaf_context,
+        AdrfModelClient(go, settings.publication.request_timeout_seconds),
     )
     fl_server_holder: dict[str, FLServerEngine] = {}
 
@@ -165,8 +179,8 @@ def create_app(
         accuracy_policy.remove_registration(registration)
 
     nwdaf_monitor_resolver = NwdafMonitorResolver(
-        settings.model_monitor,
         nwdaf_context,
+        NrfClient(go, settings.model_monitor.discovery_timeout_seconds),
     )
     monitor_reconciler = MonitorSubscriptionReconciler(
         settings.model_monitor,
@@ -174,27 +188,22 @@ def create_app(
         monitor_registrations,
         monitor_subscriptions,
         nwdaf_monitor_resolver,
+        ModelMonitorClient(go, settings.model_monitor.request_timeout_seconds),
         state_lock,
         on_subscription_created=monitor_subscription_created,
         on_subscription_timeout=monitor_subscription_timed_out,
     )
+    dataset_timeout = settings.dataset.fetch_timeout_seconds
     dataset_coordinator = DatasetCoordinator(
         settings.dataset,
-        nwdaf_context,
         adrf_resolver,
-        UdmGroupClient.create(
-            settings.containing_nwdaf.internal_api_root,
-            settings.dataset.fetch_timeout_seconds,
-        ),
+        UdmGroupClient(go, NrfClient(go, dataset_timeout), dataset_timeout),
+        AdrfRetrievalClient(go, dataset_timeout),
+        AdrfRecordFetcher(http, dataset_timeout, settings.dataset.max_redirects),
         settings.external_server.base_url + ADRF_RETRIEVAL_CALLBACK_PATH,
     )
     fl_client_resolver = (
-        FLClientResolver(
-            settings.federated_learning,
-            nwdaf_context,
-        )
-        if fl_server_settings is not None
-        else None
+        FLClientResolver(nwdaf_context, fl_nrf) if fl_server_settings is not None else None
     )
     fl_server = (
         FLServerEngine(
@@ -205,6 +214,7 @@ def create_app(
             seed_catalog,
             fl_workspace,
             fl_client_resolver,
+            fl_training,
             publication=publication,
             provision_notifications=provision_notifications,
             experiments=fl_experiments,
@@ -217,16 +227,9 @@ def create_app(
         fl_server_holder["server"] = fl_server
     fl_branch = None
     orchestration_settings = settings.federated_learning.orchestration
-    if (
-        fl_client_settings is not None
-        and fl_server is not None
-        and orchestration_settings is None
-    ):
+    if fl_client_settings is not None and fl_server is not None and orchestration_settings is None:
         fl_branch = FLBranchPreparationCoordinator(
-            resolver=HierarchyNodeResolver(
-                settings.federated_learning,
-                nwdaf_context,
-            ),
+            resolver=HierarchyNodeResolver(fl_nrf),
             nwdaf_context=nwdaf_context,
             artifact_service=HierarchyArtifactService(fl_workspace),
             server=fl_server,
@@ -240,6 +243,7 @@ def create_app(
             nwdaf_context,
             dataset_coordinator,
             fl_workspace,
+            fl_training,
             experiments=fl_experiments,
             branch_coordinator=fl_branch,
             round_model_distribution=round_model_distribution,
@@ -258,10 +262,7 @@ def create_app(
             if topology_settings is None:
                 raise RuntimeError("validated hierarchy configuration is incomplete")
             topology_planner = StaticTopologyPlanner.load(topology_settings.config_file)
-            hierarchy_resolver = HierarchyNodeResolver(
-                settings.federated_learning,
-                nwdaf_context,
-            )
+            hierarchy_resolver = HierarchyNodeResolver(fl_nrf)
             fl_root = FLRootCoordinator(
                 server_settings=fl_server_settings,
                 planner=topology_planner,
@@ -295,7 +296,6 @@ def create_app(
         del app
         logger.info("MTLF backend startup begin mode=%s", settings.runtime.mode)
         try:
-            nwdaf_context.open()
             if experiment_recorder is not None:
                 experiment_recorder.open()
             _prepare_workspace(settings.federated_learning.workspace_root)
@@ -324,16 +324,11 @@ def create_app(
                 fl_client.close()
             if fl_server is not None:
                 fl_server.close()
-            publication.close()
-            round_model_distribution.close()
-            fl_workspace.close()
             dataset_coordinator.shutdown()
-            adrf_resolver.close()
             if fl_server is not None:
                 monitor_reconciler.shutdown()
                 provision_notifications.shutdown()
-            nwdaf_monitor_resolver.close()
-            nwdaf_context.close()
+            http.close()
             if experiment_recorder is not None:
                 experiment_recorder.close()
             runtime.artifact_status = "stopped"

@@ -6,13 +6,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import urlsplit
 
-import httpx
-
-from py_mtlf.config import FederatedLearningSettings
+from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.nrf import DiscoveryError, NrfClient
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.workloads import IMAGE_MODEL_INTEROPERABILITY
-from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH
 from py_mtlf.wire.private import SelectedTarget
 
 
@@ -33,22 +30,8 @@ class ResolvedHierarchyNode:
 
 
 class HierarchyNodeResolver:
-    def __init__(
-        self,
-        settings: FederatedLearningSettings,
-        nwdaf_context: NwdafContextClient,
-        client: httpx.Client | None = None,
-    ) -> None:
-        self._nwdaf_context = nwdaf_context
-        self._client = client or httpx.Client(
-            timeout=settings.request_timeout_seconds,
-            follow_redirects=False,
-        )
-        self._owns_client = client is None
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
+    def __init__(self, nrf: NrfClient) -> None:
+        self._nrf = nrf
 
     def resolve(
         self,
@@ -78,15 +61,10 @@ class HierarchyNodeResolver:
             "mlModelInterInfo": {"vendorList": [profile_interoperability]},
         }
         try:
-            context = self._nwdaf_context.get()
             profiles = _search_result_profiles(
-                self._search(
-                    context.internal_api_root,
-                    query_entry=query_entry,
-                    target_nf_instance_id=nf_id,
-                )
+                self._search(query_entry=query_entry, target_nf_instance_id=nf_id)
             )
-        except (httpx.HTTPError, ValueError) as error:
+        except (TransportError, DiscoveryError, ValueError) as error:
             raise HierarchyDiscoveryError(
                 f"NRF discovery failed for {role.value} {nf_id}"
             ) from error
@@ -123,7 +101,6 @@ class HierarchyNodeResolver:
 
     def _search(
         self,
-        internal_api_root: str,
         *,
         query_entry: dict[str, object],
         target_nf_instance_id: str,
@@ -139,12 +116,7 @@ class HierarchyNodeResolver:
             ),
         }
         params["target-nf-instance-id"] = target_nf_instance_id
-        response = self._client.get(
-            internal_api_root + NRF_DISCOVERY_PATH,
-            params=params,
-        )
-        response.raise_for_status()
-        return response.json()
+        return self._nrf.search(params)
 
 
 def _supports_requirement(

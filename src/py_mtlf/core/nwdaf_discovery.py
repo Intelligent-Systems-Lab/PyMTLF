@@ -3,35 +3,22 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-import httpx
-
-from py_mtlf.config import ModelMonitorSettings
-from py_mtlf.core.nwdaf_context import NwdafContextClient
-from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH
+from py_mtlf.clients.nrf import NrfClient
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.wire.private import SelectedTarget
 
 
 class NwdafMonitorResolver:
     def __init__(
         self,
-        settings: ModelMonitorSettings,
         nwdaf_context: NwdafContextClient,
-        client: httpx.Client | None = None,
+        nrf: NrfClient,
     ) -> None:
-        self._settings = settings
         self._nwdaf_context = nwdaf_context
-        self._client = client or httpx.Client(
-            timeout=settings.discovery_timeout_seconds,
-            follow_redirects=False,
-        )
-        self._owns_client = client is None
+        self._nrf = nrf
         self._lock = threading.RLock()
         self._cached: dict[str, SelectedTarget | None] = {}
         self._expires_at: dict[str, float] = {}
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
 
     def invalidate(self, nf_instance_id: str) -> None:
         with self._lock:
@@ -58,11 +45,9 @@ class NwdafMonitorResolver:
                 0.0,
             ):
                 return self._cached[nf_instance_id]
-        base_uri = context.internal_api_root
         query_entry = {"mlAnalyticsIds": ["UE_COMMUNICATION"]}
-        response = self._client.get(
-            base_uri + NRF_DISCOVERY_PATH,
-            params={
+        result = self._nrf.search(
+            {
                 "target-nf-type": "NWDAF",
                 "requester-nf-type": "NWDAF",
                 "target-nf-instance-id": nf_instance_id,
@@ -72,10 +57,8 @@ class NwdafMonitorResolver:
                     separators=(",", ":"),
                     sort_keys=True,
                 ),
-            },
+            }
         )
-        response.raise_for_status()
-        result = response.json()
         validity = result.get("validityPeriod")
         instances = result.get("nfInstances")
         if not isinstance(validity, int) or validity < 0 or not isinstance(instances, list):

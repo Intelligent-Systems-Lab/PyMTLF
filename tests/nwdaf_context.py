@@ -2,40 +2,48 @@ from collections.abc import Callable
 
 import httpx
 
-from py_mtlf.core.nwdaf_context import NwdafContext, NwdafContextClient
+from py_mtlf.clients.go import GoApi
+from py_mtlf.clients.model_training import ModelTrainingClient
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
+
+GO_INTERNAL = "http://go-internal.example"
+
+
+def go_api(
+    handler: Callable[[httpx.Request], httpx.Response],
+    internal_api_root: str = GO_INTERNAL,
+) -> GoApi:
+    """A Go internal API whose answers come from handler."""
+    return GoApi(httpx.Client(transport=httpx.MockTransport(handler)), internal_api_root)
+
+
+def unreachable_training() -> ModelTrainingClient:
+    """Training operations and notifications to a Go that cannot be reached."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Go is unreachable", request=request)
+
+    return ModelTrainingClient(go_api(handler), 30)
 
 
 def context_client(
     *,
     nf_instance_id: str = "11111111-1111-4111-8111-111111111111",
     api_root: str = "http://go.example",
-    internal_api_root: str = "http://go-internal.example",
     mtlf_endpoint: str = "http://127.0.0.1:9292",
 ) -> NwdafContextClient:
-    context = NwdafContext(
-        nf_instance_id=nf_instance_id,
-        api_root=api_root,
-        internal_api_root=internal_api_root,
-        mtlf_endpoint=mtlf_endpoint,
-    )
-
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             request=request,
             json={
-                "nfInstanceId": context.nf_instance_id,
-                "apiRoot": context.api_root,
-                "roles": {"mtlf": {"endpoint": context.mtlf_endpoint}},
+                "nfInstanceId": nf_instance_id,
+                "apiRoot": api_root,
+                "roles": {"mtlf": {"endpoint": mtlf_endpoint}},
             },
         )
 
-    return NwdafContextClient(
-        internal_api_root,
-        30,
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
-        initial=context,
-    )
+    return NwdafContextClient(go_api(handler), 30)
 
 
 def recovering_context_client(
@@ -64,9 +72,4 @@ def recovering_context_client(
         nonlocal available
         available = True
 
-    client = NwdafContextClient(
-        "http://go-internal.example",
-        30,
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-    return client, recover
+    return NwdafContextClient(go_api(handler), 30), recover

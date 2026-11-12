@@ -4,18 +4,12 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-import httpx
-
+from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.model_provision import ModelProvisionClient
 from py_mtlf.config import NotificationSettings
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.provision_store import ProvisionResource, ProvisionResourceStore
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog, ModelVersionKey
 from py_mtlf.wire.features import MODEL_PROVISION_EXT_FEATURE, includes_feature
-from py_mtlf.wire.internal_api import (
-    ML_MODEL_PROVISION_API,
-    TARGET_URI_HEADER,
-    notification_path,
-)
 from py_mtlf.wire.ml_model import MLModelProvisionNotification
 
 logger = logging.getLogger(__name__)
@@ -39,11 +33,11 @@ class ProvisionNotificationDispatcher:
         settings: NotificationSettings,
         store: ProvisionResourceStore,
         catalog: ModelCatalog,
-        nwdaf_context: NwdafContextClient,
+        provision: ModelProvisionClient,
         on_delivered: Callable[[tuple[FamilyKey, ...]], None] | None = None,
     ) -> None:
         self._settings = settings
-        self._nwdaf_context = nwdaf_context
+        self._provision = provision
         self._store = store
         self._catalog = catalog
         self._on_delivered = on_delivered or (lambda _model_keys: None)
@@ -149,11 +143,9 @@ class ProvisionNotificationDispatcher:
                     return
                 retryable = False
                 try:
-                    with httpx.Client(
-                        timeout=self._settings.request_timeout_seconds,
-                        follow_redirects=False,
-                    ) as client:
-                        response = self._post(client, desired.resource, payload)
+                    response = self._provision.notify(
+                        str(desired.resource.representation.notification_uri), payload
+                    )
                     if response.status_code == 204:
                         delivered_keys = tuple(
                             sorted(
@@ -186,7 +178,7 @@ class ProvisionNotificationDispatcher:
                             if self._desired.get(subscription_id) == desired:
                                 self._desired.pop(subscription_id, None)
                         return
-                except httpx.HTTPError as error:
+                except TransportError as error:
                     retryable = True
                     logger.warning(
                         "Model Provision notification transport failure "
@@ -216,20 +208,6 @@ class ProvisionNotificationDispatcher:
                 ):
                     self._active.add(subscription_id)
                     self._executor.submit(self._deliver_loop, subscription_id)
-
-    def _post(
-        self,
-        client: httpx.Client,
-        resource: ProvisionResource,
-        payload: list[dict],
-    ) -> httpx.Response:
-        # Contract section 9.2: the notification leaves through the containing Go NWDAF.
-        return client.post(
-            self._nwdaf_context.get().internal_api_root
-            + notification_path(ML_MODEL_PROVISION_API),
-            headers={TARGET_URI_HEADER: str(resource.representation.notification_uri)},
-            json=payload,
-        )
 
     def _payload(self, resource: ProvisionResource) -> list[dict]:
         notifications = self._catalog.notifications(

@@ -8,8 +8,9 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 
-import httpx
-
+from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.model_training import ModelTrainingClient
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import (
     FederatedLearningSettings,
     FLClientSettings,
@@ -45,7 +46,6 @@ from py_mtlf.core.fl_workspace import (
     validate_model_compatibility,
 )
 from py_mtlf.core.image_classification import ImageDatasetLoader
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.trainer import (
     LoadedBundle,
     LocalTrainer,
@@ -70,7 +70,6 @@ from py_mtlf.wire.features import (
     includes_feature,
 )
 from py_mtlf.wire.fl_topology import FlTopologyReport, require_candidate_feature
-from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_API, TARGET_URI_HEADER, notification_path
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
 from py_mtlf.wire.ml_model_training import (
     DelayEventNotif,
@@ -185,7 +184,7 @@ class FLClientEngine:
         nwdaf_context: NwdafContextClient,
         datasets: DatasetCoordinator,
         workspace: FLWorkspace,
-        client: httpx.Client | None = None,
+        training: ModelTrainingClient,
         experiments: FLExperimentRegistry | None = None,
         branch_coordinator: BranchPreparationDispatcher | None = None,
         round_model_distribution: RoundModelDistribution | None = None,
@@ -206,11 +205,7 @@ class FLClientEngine:
         self._dataset_builder = TrainingDatasetBuilder(client_settings.training)
         self._image_dataset_loader = ImageDatasetLoader()
         self._loader = TrustedBundleLoader()
-        self._client = client or httpx.Client(
-            timeout=settings.request_timeout_seconds,
-            follow_redirects=False,
-        )
-        self._owns_client = client is None
+        self._training = training
         self._lock = threading.RLock()
         self._resources: dict[str, FLClientResource] = {}
         self._deleting: set[str] = set()
@@ -241,8 +236,6 @@ class FLClientEngine:
             timer.cancel()
         self._executor.shutdown(wait=True, cancel_futures=False)
         self._outbox_executor.shutdown(wait=True, cancel_futures=False)
-        if self._owns_client:
-            self._client.close()
 
     def create(self, subscription_id: str, value: NwdafMLModelTrainSubsc) -> FLClientResource:
         validate_fl_subscription(value)
@@ -1453,7 +1446,7 @@ class FLClientEngine:
                     terminal = True
                     break
             try:
-                response = self._notify(notification_uri, payload)
+                response = self._training.notify(notification_uri, payload)
                 if response.status_code == 204:
                     outcome = "SUCCESS"
                     superseded = ()
@@ -1480,7 +1473,7 @@ class FLClientEngine:
                             current.last_error = f"callback rejected permanently: {last_error}"
                     terminal = True
                     break
-            except httpx.TransportError as error:
+            except TransportError as error:
                 last_error = str(error)
             with self._lock:
                 current = self._resources.get(subscription_id)
@@ -1622,7 +1615,9 @@ class FLClientEngine:
                 ):
                     return
             try:
-                response = self._notify(str(resource.representation.notification_uri), payload)
+                response = self._training.notify(
+                    str(resource.representation.notification_uri), payload
+                )
                 if response.status_code == 204:
                     self._record_sent_notification(resource, payload, started_at, "SUCCESS")
                     logger.info(
@@ -1646,7 +1641,7 @@ class FLClientEngine:
                     response.status_code,
                 )
                 return
-            except httpx.TransportError as error:
+            except TransportError as error:
                 last_error = str(error)
             if attempt + 1 < self._notification_settings.max_attempts:
                 delay = min(
@@ -1699,15 +1694,6 @@ class FLClientEngine:
                 return
             resource.work_slot_owned = False
         self._capacity.release()
-
-    def _notify(self, notification_uri: str, payload: dict) -> httpx.Response:
-        # Contract section 9.2: the notification leaves through the containing Go NWDAF.
-        internal_api_root = self._nwdaf_context.get().internal_api_root
-        return self._client.post(
-            internal_api_root + notification_path(ML_MODEL_TRAINING_API),
-            headers={TARGET_URI_HEADER: notification_uri},
-            json=payload,
-        )
 
     def _participant_id(self) -> str:
         context = self._nwdaf_context.get()
@@ -1790,13 +1776,15 @@ class FLClientEngine:
         last_status = None
         for attempt in range(self._notification_settings.max_attempts):
             try:
-                response = self._notify(str(resource.representation.notification_uri), payload)
+                response = self._training.notify(
+                    str(resource.representation.notification_uri), payload
+                )
                 last_status = response.status_code
                 if response.status_code == 204:
                     self._record_sent_notification(resource, payload, started_at, "SUCCESS")
                     return
                 last_error = f"delay callback returned {response.status_code}"
-            except httpx.TransportError as error:
+            except TransportError as error:
                 last_status = None
                 last_error = str(error)
             if attempt + 1 < self._notification_settings.max_attempts:

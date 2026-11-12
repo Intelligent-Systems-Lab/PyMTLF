@@ -28,9 +28,7 @@ def catalog():
 
 def context():
     value = Mock()
-    value.get.return_value = SimpleNamespace(
-        nf_instance_id=SERVER_ID, internal_api_root="http://go-internal.example"
-    )
+    value.get.return_value = SimpleNamespace(nf_instance_id=SERVER_ID)
     return value
 
 
@@ -175,7 +173,7 @@ def test_degradation_admission_failure_releases_policy_ownership_once(tmp_path):
         catalog(),
         Mock(),
         Mock(),
-        client=Mock(),
+        training=Mock(),
         experiments=registry,
     )
     coordinator = FlatFLCoordinator(

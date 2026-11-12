@@ -4,9 +4,9 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api
 
-from py_mtlf.config import AdrfSettings
+from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl_round_model_distribution import (
     RoundModelDistribution,
@@ -27,7 +27,6 @@ def _context():
     return context_client(
         nf_instance_id=ROOT_ID,
         api_root="http://root.example",
-        internal_api_root="http://root-go.example",
     )
 
 
@@ -73,17 +72,15 @@ def _record(model_id, consumers, *, store_id="store-a", owner=ROOT_ID):
 
 
 def _distribution(handler, model_ids):
-    client = httpx.Client(transport=httpx.MockTransport(handler))
     resolver = Mock(resolve_model=Mock(return_value=_target()))
     values = iter(model_ids)
     distribution = RoundModelDistribution(
-        AdrfSettings(),
         resolver,
         _context(),
-        client=client,
+        AdrfModelClient(go_api(handler), 30),
         model_id_source=lambda: next(values),
     )
-    return distribution, resolver, client
+    return distribution, resolver
 
 
 def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
@@ -123,7 +120,7 @@ def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
             return httpx.Response(200, request=request, json=_record(73, current_consumers))
         return httpx.Response(204, request=request)
 
-    distribution, resolver, client = _distribution(handler, [73])
+    distribution, resolver = _distribution(handler, [73])
     stored = distribution.store(
         ml_correlation_id="procedure-a",
         round_indicator=1,
@@ -161,7 +158,6 @@ def test_round_record_store_update_retrieve_and_cleanup_use_go_proxy():
         "http://adrf.example"
     }
     assert resolver.resolve_model.call_args_list[-1].args == (ADRF_ID,)
-    client.close()
 
 
 def test_model_id_collision_retries_only_against_active_round_records():
@@ -180,7 +176,7 @@ def test_model_id_collision_retries_only_against_active_round_records():
             json=_record(model_id, [BRANCH_A], store_id=store_id),
         )
 
-    distribution, _, client = _distribution(handler, [11, 11, 12])
+    distribution, _ = _distribution(handler, [11, 11, 12])
     first = distribution.store(
         ml_correlation_id="procedure-a",
         round_indicator=1,
@@ -196,7 +192,6 @@ def test_model_id_collision_retries_only_against_active_round_records():
 
     assert first.model_unique_id == 11
     assert second.model_unique_id == 12
-    client.close()
 
 
 @pytest.mark.parametrize(
@@ -227,7 +222,7 @@ def test_round_record_transport_failure_does_not_claim_success(mutation, status)
             )
         return httpx.Response(status if mutation == "cleanup" else 204, request=request)
 
-    distribution, _, client = _distribution(handler, [9])
+    distribution, _ = _distribution(handler, [9])
     if mutation == "store":
         with pytest.raises(RoundModelDistributionError, match="store returned status"):
             distribution.store(
@@ -237,7 +232,6 @@ def test_round_record_transport_failure_does_not_claim_success(mutation, status)
                 allowed_consumer_ids=[BRANCH_A],
             )
         assert distribution.snapshot() == ()
-        client.close()
         return
 
     stored = distribution.store(
@@ -268,7 +262,6 @@ def test_round_record_transport_failure_does_not_claim_success(mutation, status)
     with pytest.raises(RoundModelDistributionError):
         operation()
     assert distribution.snapshot() == (stored,)
-    client.close()
 
 
 def test_retrieval_requires_exact_adrf_and_allowed_consumer():
@@ -279,7 +272,7 @@ def test_retrieval_requires_exact_adrf_and_allowed_consumer():
         requests += 1
         return httpx.Response(200, request=request, json=_record(4, [BRANCH_A]))
 
-    distribution, resolver, client = _distribution(handler, [4])
+    distribution, resolver = _distribution(handler, [4])
     resolver.resolve_model.return_value = None
     with pytest.raises(RoundModelDistributionError, match="resolved exactly"):
         distribution.retrieve(
@@ -296,4 +289,3 @@ def test_retrieval_requires_exact_adrf_and_allowed_consumer():
             model_unique_id=4,
             consumer_nf_instance_id=BRANCH_B,
         )
-    client.close()

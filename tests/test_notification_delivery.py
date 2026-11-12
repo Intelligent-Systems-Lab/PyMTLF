@@ -1,10 +1,12 @@
+import json
 import threading
 import time
 
 import httpx
 from conftest import build_bundle
-from nwdaf_context import context_client
+from nwdaf_context import go_api
 
+from py_mtlf.clients.model_provision import ModelProvisionClient
 from py_mtlf.config import (
     ModelProvisionSettings,
     NotificationSettings,
@@ -72,7 +74,6 @@ def test_retry_coalesces_to_latest_promoted_artifact(
     settings,
     bundle_path,
     tmp_path,
-    monkeypatch,
 ):
     repository, seed, catalog, store, resource = seeded_state(settings, bundle_path)
     candidate_path = tmp_path / "candidate.tar.gz"
@@ -89,33 +90,19 @@ def test_retry_coalesces_to_latest_promoted_artifact(
     requests: list[list[dict]] = []
     delivered = []
 
-    class FakeClient:
-        def __init__(self, **_kwargs):
-            pass
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            first_started.set()
+            assert allow_first.wait(timeout=2)
+            return httpx.Response(503)
+        return httpx.Response(204)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def post(self, _uri, *, json, headers):
-            requests.append(json)
-            if len(requests) == 1:
-                first_started.set()
-                assert allow_first.wait(timeout=2)
-                return httpx.Response(503)
-            return httpx.Response(204)
-
-    monkeypatch.setattr(
-        "py_mtlf.core.notification_delivery.httpx.Client",
-        FakeClient,
-    )
     dispatcher = ProvisionNotificationDispatcher(
         NotificationSettings(initial_backoff_seconds=0, max_backoff_seconds=0),
         store,
         catalog,
-        context_client(),
+        ModelProvisionClient(go_api(handler), 30),
         delivered.append,
     )
     dispatcher.open()
@@ -155,7 +142,6 @@ def test_retry_coalesces_to_latest_promoted_artifact(
 def test_deleted_resource_cancels_retry(
     settings,
     bundle_path,
-    monkeypatch,
 ):
     _repository, _seed, catalog, store, resource = seeded_state(
         settings,
@@ -164,27 +150,13 @@ def test_deleted_resource_cancels_retry(
     attempted = threading.Event()
     calls = 0
 
-    class FakeClient:
-        def __init__(self, **_kwargs):
-            pass
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        assert json.loads(request.content)
+        calls += 1
+        attempted.set()
+        return httpx.Response(503)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def post(self, _uri, *, json, headers):
-            nonlocal calls
-            assert json
-            calls += 1
-            attempted.set()
-            return httpx.Response(503)
-
-    monkeypatch.setattr(
-        "py_mtlf.core.notification_delivery.httpx.Client",
-        FakeClient,
-    )
     dispatcher = ProvisionNotificationDispatcher(
         NotificationSettings(
             initial_backoff_seconds=1,
@@ -192,7 +164,7 @@ def test_deleted_resource_cancels_retry(
         ),
         store,
         catalog,
-        context_client(),
+        ModelProvisionClient(go_api(handler), 30),
     )
     dispatcher.open()
     dispatcher.enqueue(resource)
@@ -208,7 +180,6 @@ def test_deleted_resource_cancels_retry(
 def test_repeated_enqueue_does_not_redeliver_unchanged_model(
     settings,
     bundle_path,
-    monkeypatch,
 ):
     _repository, _seed, catalog, store, resource = seeded_state(
         settings,
@@ -216,29 +187,15 @@ def test_repeated_enqueue_does_not_redeliver_unchanged_model(
     )
     requests: list[list[dict]] = []
 
-    class FakeClient:
-        def __init__(self, **_kwargs):
-            pass
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(204)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def post(self, _uri, *, json, headers):
-            requests.append(json)
-            return httpx.Response(204)
-
-    monkeypatch.setattr(
-        "py_mtlf.core.notification_delivery.httpx.Client",
-        FakeClient,
-    )
     dispatcher = ProvisionNotificationDispatcher(
         NotificationSettings(),
         store,
         catalog,
-        context_client(),
+        ModelProvisionClient(go_api(handler), 30),
     )
     dispatcher.open()
     dispatcher.enqueue(resource)

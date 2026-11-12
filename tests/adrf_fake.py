@@ -10,8 +10,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
-from nwdaf_context import context_client
 
+from py_mtlf.clients.adrf import AdrfRetrievalClient
+from py_mtlf.clients.artifacts import AdrfRecordFetcher
+from py_mtlf.clients.go import GoApi
+from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.clients.udm import UdmGroupClient
 from py_mtlf.config import AdrfSettings, DatasetSettings
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
@@ -159,13 +162,16 @@ class FakeGo:
 
 
 def new_coordinator(fake: FakeGo, **settings) -> DatasetCoordinator:
+    dataset = DatasetSettings(retry_initial_backoff_seconds=0, **settings)
+    go = GoApi(fake.client, GO)
+    nrf = NrfClient(go, 30)
     coordinator = DatasetCoordinator(
-        DatasetSettings(retry_initial_backoff_seconds=0, **settings),
-        context_client(internal_api_root=GO),
-        AdrfResolver(AdrfSettings(), context_client(internal_api_root=GO), client=fake.client),
-        UdmGroupClient(fake.client, GO),
+        dataset,
+        AdrfResolver(AdrfSettings(), nrf),
+        UdmGroupClient(go, nrf, 30),
+        AdrfRetrievalClient(go, 30),
+        AdrfRecordFetcher(fake.client, 30, dataset.max_redirects),
         NOTIFICATION_URI,
-        client=fake.client,
     )
     fake.coordinator = coordinator
     return coordinator

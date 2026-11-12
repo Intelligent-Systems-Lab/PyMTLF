@@ -6,17 +6,15 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from urllib.parse import urlencode, urljoin, urlsplit
 from uuid import uuid4
 
-import httpx
-
-from py_mtlf.clients.nrf import normalize_api_root
+from py_mtlf.clients.adrf import AdrfRetrievalClient
+from py_mtlf.clients.artifacts import AdrfRecordFetcher
+from py_mtlf.clients.go import TransportError
 from py_mtlf.clients.udm import UdmGroupClient
 from py_mtlf.config import DatasetSettings
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
 from py_mtlf.core.adrf_discovery import AdrfResolver
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.seed_catalog import FamilyKey
 from py_mtlf.wire.adrf import (
     DataSubscription,
@@ -24,12 +22,6 @@ from py_mtlf.wire.adrf import (
     NadrfDataRetrievalSubscription,
     NadrfDataStoreRecord,
     TimeWindow,
-)
-from py_mtlf.wire.internal_api import (
-    ADRF_DATA_MANAGEMENT_API,
-    ADRF_DATA_RETRIEVAL_SUBSCRIPTIONS_PATH,
-    TARGET_API_ROOT_HEADER,
-    split_location,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,7 +67,7 @@ class DatasetSnapshot:
 class AdrfRoute:
     correlation_id: str
     resource: ResolvedResource
-    peer_resource: tuple[str, str] | None = None
+    location: str = ""
     terminated: bool = False
     fetch_uri: str = ""
     pending_fetch_ids: list[str] = field(default_factory=list)
@@ -107,20 +99,19 @@ class DatasetCoordinator:
     def __init__(
         self,
         settings: DatasetSettings,
-        nwdaf_context: NwdafContextClient,
         resolver: AdrfResolver,
         groups: UdmGroupClient,
+        retrievals: AdrfRetrievalClient,
+        fetcher: AdrfRecordFetcher,
         retrieval_notification_uri: str,
-        client: httpx.Client | None = None,
         clock=lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
-        self._nwdaf_context = nwdaf_context
         self._resolver = resolver
         self._groups = groups
+        self._retrievals = retrievals
+        self._fetcher = fetcher
         self._retrieval_notification_uri = retrieval_notification_uri
-        self._client = client or httpx.Client(timeout=settings.fetch_timeout_seconds)
-        self._owns_client = client is None
         self._clock = clock
         self._lock = threading.RLock()
         self._jobs: dict[str, DatasetJob] = {}
@@ -168,10 +159,6 @@ class DatasetCoordinator:
         self._executor.shutdown(wait=True, cancel_futures=False)
         for job in jobs:
             self._cleanup(job)
-        self._resolver.close()
-        self._groups.close()
-        if self._owns_client:
-            self._client.close()
 
     def receive_notification(self, notification: NadrfDataRetrievalNotification) -> None:
         with self._lock:
@@ -263,7 +250,6 @@ class DatasetCoordinator:
         return tuple(dict.fromkeys(supis))
 
     def _retrieve_adrf(self, job: DatasetJob, adrf_api_root: str) -> None:
-        go_base = self._nwdaf_context.get().internal_api_root
         for resource in job.resources:
             correlation = str(uuid4())
             route = AdrfRoute(correlation, resource)
@@ -284,17 +270,12 @@ class DatasetCoordinator:
                 ),
                 consTrigNotif=True,
             )
-            response = self._client.post(
-                go_base + ADRF_DATA_RETRIEVAL_SUBSCRIPTIONS_PATH,
-                headers={TARGET_API_ROOT_HEADER: adrf_api_root},
-                json=payload.model_dump(by_alias=True, exclude_none=True, mode="json"),
-            )
-            location = response.headers.get("Location", "")
-            if response.status_code != 201 or not location:
+            response = self._retrievals.subscribe(adrf_api_root, payload)
+            if response.status_code != 201 or not response.location:
                 raise RuntimeError(
                     f"ADRF retrieval subscription create failed with {response.status_code}"
                 )
-            route.peer_resource = split_location(location, ADRF_DATA_MANAGEMENT_API)
+            route.location = response.location
         deadline = time.monotonic() + self._settings.watchdog_timeout_seconds
         while True:
             with job.condition:
@@ -325,15 +306,14 @@ class DatasetCoordinator:
                 deadline = time.monotonic() + self._settings.watchdog_timeout_seconds
 
     def _fetch_one(self, job: DatasetJob, route: AdrfRoute, api_root: str, fetch_id: str) -> None:
-        url = self._fetch_url(api_root, fetch_id)
         last_status = 0
         last_error = ""
         for attempt in range(self._settings.max_retry_attempts):
             if self._closing.is_set():
                 raise RuntimeError("dataset coordinator is shutting down")
             try:
-                response = self._get_with_same_origin_redirects(url, api_root)
-            except httpx.TransportError as error:
+                response = self._fetcher.fetch(api_root, fetch_id)
+            except TransportError as error:
                 last_error = str(error)
                 response = None
             if response is None:
@@ -361,43 +341,6 @@ class DatasetCoordinator:
         if last_error:
             raise RuntimeError(f"ADRF fetch {fetch_id} failed: {last_error}")
         raise RuntimeError(f"ADRF fetch {fetch_id} failed with {last_status}")
-
-    @staticmethod
-    def _same_origin(left: str, right: str) -> bool:
-        left_url = urlsplit(left)
-        right_url = urlsplit(right)
-        return (
-            left_url.scheme.lower(),
-            left_url.hostname,
-            left_url.port,
-        ) == (
-            right_url.scheme.lower(),
-            right_url.hostname,
-            right_url.port,
-        )
-
-    @staticmethod
-    def _fetch_url(api_root: str, fetch_id: str) -> str:
-        return (
-            normalize_api_root(api_root)
-            + "/nadrf-datamanagement/v1/data-store-records?"
-            + urlencode({"fetch-correlation-ids": fetch_id})
-        )
-
-    def _get_with_same_origin_redirects(self, url: str, api_root: str) -> httpx.Response:
-        current = url
-        for redirect_count in range(self._settings.max_redirects + 1):
-            response = self._client.get(current, follow_redirects=False)
-            if response.status_code not in {307, 308}:
-                return response
-            if redirect_count == self._settings.max_redirects:
-                raise RuntimeError("ADRF fetch exceeded max_redirects")
-            location = response.headers.get("Location", "")
-            target = urljoin(current, location)
-            if not location or not self._same_origin(target, api_root):
-                raise RuntimeError("ADRF fetch redirect is missing or crosses origin")
-            current = target
-        raise RuntimeError("ADRF fetch redirect handling exhausted")
 
     @staticmethod
     def _record_in_scope(scope: ScopeReference, record: NadrfDataStoreRecord) -> bool:
@@ -466,13 +409,9 @@ class DatasetCoordinator:
         )
 
     def _cleanup(self, job: DatasetJob) -> None:
-        try:
-            go_base = self._nwdaf_context.get().internal_api_root
-        except RuntimeError:
-            return
         for route in job.routes.values():
-            if route.peer_resource is not None and not route.cleanup_complete:
-                self._delete_retrieval_subscription(job, route, go_base)
+            if route.location and not route.cleanup_complete:
+                self._delete_retrieval_subscription(job, route)
             with self._lock:
                 self._routes.pop(route.correlation_id, None)
 
@@ -480,27 +419,20 @@ class DatasetCoordinator:
         self,
         job: DatasetJob,
         route: AdrfRoute,
-        go_base: str,
     ) -> None:
-        assert route.peer_resource is not None
-        api_root, path = route.peer_resource
         attempts = self._settings.max_retry_attempts
         last_status = 0
         for attempt in range(attempts):
             try:
-                response = self._client.delete(
-                    go_base + path,
-                    headers={TARGET_API_ROOT_HEADER: api_root},
-                )
-            except httpx.TransportError:
+                response = self._retrievals.unsubscribe(route.location)
+            except TransportError:
                 pass
             else:
                 last_status = response.status_code
                 if last_status in {204, 404}:
                     route.cleanup_complete = True
                     if all(
-                        item.cleanup_complete or item.peer_resource is None
-                        for item in job.routes.values()
+                        item.cleanup_complete or not item.location for item in job.routes.values()
                     ):
                         job.cleanup_failure = ""
                     return
@@ -509,7 +441,7 @@ class DatasetCoordinator:
             if attempt + 1 < attempts:
                 self._wait_for_retry(attempt, honor_shutdown=False)
         job.cleanup_failure = (
-            f"ADRF cleanup did not converge status={last_status} location={api_root}{path}"
+            f"ADRF cleanup did not converge status={last_status} location={route.location}"
         )
         logger.warning("%s", job.cleanup_failure)
 

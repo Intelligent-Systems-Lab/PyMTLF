@@ -3,8 +3,6 @@
 The field-level contract is section 9 of the NWDAF backend interaction architecture.
 """
 
-from collections.abc import Mapping
-
 NWDAF_CONTEXT_PATH = "/internal/nwdaf-context"
 
 TARGET_API_ROOT_HEADER = "X-NWDAF-Target-Api-Root"
@@ -34,20 +32,3 @@ MONITOR_CALLBACK_PATH = "/callbacks/monitor"
 
 # ADRF sends data retrieval notifications straight to the external listener (contract D22-5).
 ADRF_RETRIEVAL_CALLBACK_PATH = "/callbacks/adrf-data-retrieval"
-
-
-def notification_path(api_name: str) -> str:
-    return f"/internal/notifications/{api_name}"
-
-
-def split_location(location: str, api_name: str) -> tuple[str, str]:
-    """Split a peer Location at /{apiName}/ into the target API root and the path."""
-    index = location.find(f"/{api_name}/")
-    if index <= 0:
-        raise ValueError(f"Location does not identify a {api_name} resource: {location}")
-    return location[:index], location[index:]
-
-
-def peer_unreachable(status_code: int, headers: Mapping[str, str]) -> bool:
-    """Go answered for a peer it could not reach (502) or that timed out (504)."""
-    return status_code in {502, 504} and headers.get(RESPONSE_SOURCE_HEADER) == "GO"

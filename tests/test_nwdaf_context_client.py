@@ -1,7 +1,8 @@
 import httpx
 import pytest
+from nwdaf_context import go_api
 
-from py_mtlf.core.nwdaf_context import NwdafContext, NwdafContextClient
+from py_mtlf.clients.nwdaf_context import NwdafContext, NwdafContextClient
 
 # Contract section 9.8: the local information Go-C returns to PyMTLF-C.
 GO_C_INTERNAL = "http://127.0.0.1:8290"
@@ -32,7 +33,6 @@ def test_context_client_reads_local_information_from_go_internal_api():
     assert first == NwdafContext(
         nf_instance_id="33333333-3333-4333-8333-333333333333",
         api_root="http://127.0.0.1:8280",
-        internal_api_root=GO_C_INTERNAL,
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     assert second == first
@@ -75,8 +75,4 @@ def test_context_client_rejects_local_information_without_its_own_role(payload):
 
 
 def _context_client(handler) -> NwdafContextClient:
-    return NwdafContextClient(
-        GO_C_INTERNAL,
-        30,
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
-    )
+    return NwdafContextClient(go_api(handler, GO_C_INTERNAL), 30)

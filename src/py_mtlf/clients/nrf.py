@@ -1,8 +1,30 @@
-"""Reading NRF discovery results: which API root serves a service."""
+"""NRF discovery through Go, and reading its results: which API root serves a service."""
 
+from typing import Any
 from urllib.parse import urlsplit
 
+from py_mtlf.clients.go import GoApi
+from py_mtlf.wire.internal_api import NRF_DISCOVERY_PATH
 from py_mtlf.wire.private import SelectedTarget
+
+
+class DiscoveryError(Exception):
+    """NRF discovery answered with a status other than 200."""
+
+
+class NrfClient:
+    """Nnrf_NFDiscovery sent to Go, which forwards it to the configured NRF."""
+
+    def __init__(self, go: GoApi, timeout: float) -> None:
+        self._go = go
+        self._timeout = timeout
+
+    def search(self, params: dict[str, str]) -> Any:
+        """Return the decoded SearchResult of one discovery query."""
+        response = self._go.request("GET", NRF_DISCOVERY_PATH, timeout=self._timeout, params=params)
+        if response.status_code != 200:
+            raise DiscoveryError(f"NRF discovery returned status {response.status_code}")
+        return response.json()
 
 
 def normalize_api_root(value: str) -> str:

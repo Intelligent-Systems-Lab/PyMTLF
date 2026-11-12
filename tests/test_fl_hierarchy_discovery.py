@@ -2,9 +2,9 @@ import json
 
 import httpx
 import pytest
-from nwdaf_context import context_client
+from nwdaf_context import go_api
 
-from py_mtlf.config import FederatedLearningSettings
+from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id, normalize_plan_id
 from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyDiscoveryError,
@@ -12,7 +12,6 @@ from py_mtlf.core.fl_hierarchy_discovery import (
     HierarchyNodeRole,
 )
 
-ROOT_ID = "00000000-0000-4000-8000-000000000001"
 BRANCH_ID = "00000000-0000-4000-8000-000000000010"
 LEAF_ID = "00000000-0000-4000-8000-000000000101"
 
@@ -64,21 +63,8 @@ def profile(
     }
 
 
-def resolver(handler) -> tuple[HierarchyNodeResolver, httpx.Client]:
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    context = context_client(
-        nf_instance_id=ROOT_ID,
-        api_root="http://root.example",
-        internal_api_root="http://go-internal.example",
-    )
-    return (
-        HierarchyNodeResolver(
-            FederatedLearningSettings(),
-            context,
-            client,
-        ),
-        client,
-    )
+def resolver(handler) -> HierarchyNodeResolver:
+    return HierarchyNodeResolver(NrfClient(go_api(handler), 30))
 
 
 @pytest.mark.parametrize(
@@ -115,7 +101,7 @@ def test_exact_hierarchy_discovery_resolves_required_capabilities(
             request=request,
         )
 
-    instance, client = resolver(handler)
+    instance = resolver(handler)
 
     resolved = instance.resolve(
         nf_instance_id=target_id,
@@ -129,8 +115,6 @@ def test_exact_hierarchy_discovery_resolves_required_capabilities(
     assert resolved.target.nf_instance_id == target_id
     assert resolved.target.service_name == "nnwdaf-mlmodeltraining"
     assert resolved.target.api_root == f"http://{target_id}.example"
-    instance.close()
-    client.close()
 
 
 def test_image_training_contract_maps_to_nrf_vendor_identity() -> None:
@@ -148,7 +132,7 @@ def test_image_training_contract_maps_to_nrf_vendor_identity() -> None:
             request=request,
         )
 
-    instance, client = resolver(handler)
+    instance = resolver(handler)
     resolved = instance.resolve(
         nf_instance_id=LEAF_ID,
         role=HierarchyNodeRole.LEAF,
@@ -158,12 +142,10 @@ def test_image_training_contract_maps_to_nrf_vendor_identity() -> None:
 
     assert resolved.nf_instance_id == LEAF_ID
     assert resolved.role is HierarchyNodeRole.LEAF
-    instance.close()
-    client.close()
 
 
 def test_hierarchy_discovery_rejects_unmapped_non_vendor_interoperability() -> None:
-    instance, client = resolver(
+    instance = resolver(
         lambda request: httpx.Response(200, json={}, request=request)
     )
 
@@ -174,8 +156,6 @@ def test_hierarchy_discovery_rejects_unmapped_non_vendor_interoperability() -> N
             ml_event="X_IMAGE_CLASSIFICATION",
             model_interoperability="unknown-image-contract",
         )
-    instance.close()
-    client.close()
 
 
 @pytest.mark.parametrize(
@@ -226,7 +206,7 @@ def test_hierarchy_discovery_rejects_missing_ambiguous_or_ineligible_target(prof
             request=request,
         )
 
-    instance, client = resolver(handler)
+    instance = resolver(handler)
 
     with pytest.raises(HierarchyDiscoveryError):
         instance.resolve(
@@ -235,8 +215,6 @@ def test_hierarchy_discovery_rejects_missing_ambiguous_or_ineligible_target(prof
             ml_event="UE_COMMUNICATION",
             model_interoperability="001122",
         )
-    instance.close()
-    client.close()
 
 
 def test_hierarchy_discovery_rejects_malformed_search_result_and_peer_error():
@@ -251,7 +229,7 @@ def test_hierarchy_discovery_rejects_malformed_search_result_and_peer_error():
         status, payload = next(responses)
         return httpx.Response(status, json=payload, request=request)
 
-    instance, client = resolver(handler)
+    instance = resolver(handler)
     for _ in range(2):
         with pytest.raises(HierarchyDiscoveryError):
             instance.resolve(
@@ -260,5 +238,3 @@ def test_hierarchy_discovery_rejects_malformed_search_result_and_peer_error():
                 ml_event="UE_COMMUNICATION",
                 model_interoperability="001122",
             )
-    instance.close()
-    client.close()

@@ -455,13 +455,6 @@
       "reason": "151 lines now: drives Client and Server engines directly; rewritten with FLProcedure; removed by U4"
     },
     {
-      "path": "tests/test_notification_delivery.py",
-      "rule": "function-lines",
-      "function": "test_retry_coalesces_to_latest_promoted_artifact",
-      "max": 87,
-      "reason": "87 lines now: covers a closed-loop module outside the unification; rewritten during the final cleanup; removed by U6"
-    },
-    {
       "path": "tests/test_publication.py",
       "rule": "function-lines",
       "function": "test_store_in_adrf_uses_go_proxy_and_persists_exact_reference",

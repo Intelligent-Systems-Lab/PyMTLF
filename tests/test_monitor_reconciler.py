@@ -3,8 +3,9 @@ import threading
 from unittest.mock import Mock
 
 import httpx
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api
 
+from py_mtlf.clients.model_monitor import ModelMonitorClient
 from py_mtlf.core.monitor_reconciler import MonitorSubscriptionReconciler
 from py_mtlf.core.monitor_store import (
     MonitorRegistrationStore,
@@ -31,7 +32,6 @@ def resolver() -> Mock:
 
 def test_subscription_create_and_delete_follow_the_go_internal_api_example(
     settings,
-    monkeypatch,
 ):
     # Contract section 9.8 (B9): PyMTLF-C subscribes at AnLF-A through Go-C.
     location = (
@@ -50,8 +50,6 @@ def test_subscription_create_and_delete_follow_the_go_internal_api_example(
             content=request.content,
         )
 
-    session = httpx.Client(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr("py_mtlf.core.monitor_reconciler.httpx.Client", lambda **_: session)
     state_lock = threading.RLock()
     registrations = MonitorRegistrationStore(state_lock)
     subscriptions = MonitorSubscriptionProjectionStore(state_lock)
@@ -73,12 +71,12 @@ def test_subscription_create_and_delete_follow_the_go_internal_api_example(
         context_client(
             nf_instance_id="33333333-3333-4333-8333-333333333333",
             api_root="http://127.0.0.1:8280",
-            internal_api_root="http://127.0.0.1:8290",
             mtlf_endpoint="http://127.0.0.1:9292",
         ),
         registrations,
         subscriptions,
         Mock(resolve=Mock(return_value=target)),
+        ModelMonitorClient(go_api(handler, "http://127.0.0.1:8290"), 30),
         state_lock,
     )
 
@@ -120,17 +118,9 @@ def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
             mLEventFilter={"areaOfInterest": {"tais": [{"plmnId": {"mcc": "001"}}]}},
         )
     )
-    reconciler = MonitorSubscriptionReconciler(
-        settings.model_monitor,
-        projection,
-        registrations,
-        subscriptions,
-        resolver(),
-        state_lock,
-    )
 
-    def request(method: str, path: str, **_kwargs) -> httpx.Response:
-        if method == "DELETE":
+    def request(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
             return httpx.Response(status_code=204)
         registration = old if not reconciler.owns(old.registration_id, "monitor-old") else new
         accepted = reconciler._subscription_for(registration)
@@ -146,7 +136,15 @@ def test_newer_model_subscription_retires_old_same_scope_before_deregistration(
             json=accepted.model_dump(by_alias=True, exclude_none=True, mode="json"),
         )
 
-    reconciler._request = Mock(side_effect=request)
+    reconciler = MonitorSubscriptionReconciler(
+        settings.model_monitor,
+        projection,
+        registrations,
+        subscriptions,
+        resolver(),
+        ModelMonitorClient(go_api(request), 30),
+        state_lock,
+    )
     reconciler._create(old.registration_id)
     new = registrations.create(old.representation.model_copy(update={"model_id": 200}))
     reconciler._create(new.registration_id)
@@ -176,18 +174,20 @@ def test_watchdog_expires_monitor_without_replaying_failed_cleanup(settings):
             "watchdog_grace_seconds": 0,
         }
     )
+    responses = []
     reconciler = MonitorSubscriptionReconciler(
         monitor_settings,
         context_client(),
         registrations,
         subscriptions,
         resolver(),
+        ModelMonitorClient(go_api(lambda _request: responses[-1]), 30),
         state_lock,
         on_subscription_timeout=timed_out,
     )
     accepted = reconciler._subscription_for(registration)
-    reconciler._request = Mock(
-        return_value=httpx.Response(
+    responses.append(
+        httpx.Response(
             status_code=201,
             headers={
                 "Location": "http://nwdaf-a.example/nnwdaf-mlmodelmonitor/v1/subscriptions/monitor-a"
@@ -199,7 +199,7 @@ def test_watchdog_expires_monitor_without_replaying_failed_cleanup(settings):
     reconciler._last_reports["monitor-a"] = 0.0
 
     assert reconciler._next_action() == ("expire", registration.registration_id)
-    reconciler._request = Mock(return_value=httpx.Response(status_code=503))
+    responses.append(httpx.Response(status_code=503))
     reconciler._expire(registration.registration_id)
 
     assert registrations.get(registration.registration_id) is None

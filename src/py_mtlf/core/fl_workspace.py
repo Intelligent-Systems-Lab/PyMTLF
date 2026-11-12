@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import quote
 
-import httpx
 import numpy as np
 import torch
 
+from py_mtlf.clients.artifacts import ArtifactDownloader
 from py_mtlf.config import ArtifactSettings, FederatedLearningSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl_artifacts import (
@@ -103,17 +103,13 @@ class FLWorkspace:
         settings: FederatedLearningSettings,
         artifact_settings: ArtifactSettings,
         base_url: str,
-        client: httpx.Client | None = None,
+        downloader: ArtifactDownloader,
     ) -> None:
         self._settings = settings
         self._artifact_settings = artifact_settings
         self._base_url = base_url.rstrip("/")
         self._root = settings.workspace_root
-        self._client = client or httpx.Client(
-            timeout=settings.artifact_download.timeout_seconds,
-            follow_redirects=False,
-        )
-        self._owns_client = client is None
+        self._downloader = downloader
         self._lock = threading.RLock()
         self._owned_directories: dict[str, set[Path]] = {}
         self._released_plan_ids: dict[str, float] = {}
@@ -135,10 +131,6 @@ class FLWorkspace:
             self._pending_release.clear()
             self._cleanup_failures.clear()
             self._active_readers.clear()
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
 
     def cleanup_expired(self) -> None:
         cutoff = time.time() - self._settings.workspace_ttl_seconds
@@ -196,11 +188,11 @@ class FLWorkspace:
         digest = hashlib.sha256()
         size = 0
         try:
-            with self._client.stream("GET", url) as response:
-                if response.status_code != 200:
-                    raise RuntimeError(f"FL artifact download failed with {response.status_code}")
+            with self._downloader.open(url) as (status_code, chunks):
+                if status_code != 200:
+                    raise RuntimeError(f"FL artifact download failed with {status_code}")
                 with temporary.open("wb") as output:
-                    for chunk in response.iter_bytes():
+                    for chunk in chunks:
                         size += len(chunk)
                         if size > self._artifact_settings.max_compressed_bytes:
                             raise RuntimeError("FL artifact download exceeds the configured limit")
@@ -259,13 +251,11 @@ class FLWorkspace:
         digest = hashlib.sha256()
         size = 0
         try:
-            with self._client.stream("GET", url) as response:
-                if response.status_code != 200:
-                    raise RuntimeError(
-                        f"ADRF model artifact download failed with {response.status_code}"
-                    )
+            with self._downloader.open(url) as (status_code, chunks):
+                if status_code != 200:
+                    raise RuntimeError(f"ADRF model artifact download failed with {status_code}")
                 with temporary.open("wb") as output:
-                    for chunk in response.iter_bytes():
+                    for chunk in chunks:
                         size += len(chunk)
                         if size > self._artifact_settings.max_compressed_bytes:
                             raise RuntimeError(

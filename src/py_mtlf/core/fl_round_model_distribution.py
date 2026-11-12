@@ -5,23 +5,18 @@ import secrets
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
-import httpx
-
-from py_mtlf.config import AdrfSettings
+from py_mtlf.clients.adrf import AdrfModelClient
+from py_mtlf.clients.go import TransportError
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.core.adrf_discovery import AdrfResolver
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.wire.adrf import (
     AllowedConsumer,
     MLModelAddress,
     MLModelInfo,
     NadrfMLModelStoreRecord,
-)
-from py_mtlf.wire.internal_api import (
-    ADRF_MODEL_RECORDS_PATH,
-    TARGET_API_ROOT_HEADER,
 )
 from py_mtlf.wire.ml_model import MLModelAdrf
 
@@ -71,30 +66,21 @@ class RoundModelDistribution:
 
     def __init__(
         self,
-        settings: AdrfSettings,
         resolver: AdrfResolver,
         nwdaf_context: NwdafContextClient,
+        adrf: AdrfModelClient,
         *,
-        client: httpx.Client | None = None,
         model_id_source: Callable[[], int] | None = None,
     ) -> None:
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
-        self._client = client or httpx.Client(
-            timeout=settings.request_timeout_seconds,
-            follow_redirects=False,
-        )
-        self._owns_client = client is None
+        self._adrf = adrf
         self._model_id_source = model_id_source or (
             lambda: secrets.randbelow(_MAX_SIGNED_INT64 + 1)
         )
         self._lock = threading.RLock()
         self._records: dict[tuple[str, int], RoundModelRecord] = {}
         self._allocated_model_ids: set[int] = set()
-
-    def close(self) -> None:
-        if self._owns_client:
-            self._client.close()
 
     def snapshot(self) -> tuple[RoundModelRecord, ...]:
         with self._lock:
@@ -130,12 +116,8 @@ class RoundModelDistribution:
             consumers=consumers,
         )
         try:
-            response = self._client.post(
-                _go_model_records_url(self._nwdaf_context),
-                headers={TARGET_API_ROOT_HEADER: target.api_root},
-                json=request_record.model_dump(by_alias=True, exclude_none=True, mode="json"),
-            )
-        except httpx.HTTPError as error:
+            response = self._adrf.store(target.api_root, request_record)
+        except TransportError as error:
             self._release_model_id(model_unique_id)
             raise RoundModelDistributionError("ADRF round model store transport failed") from error
         if response.status_code != 201:
@@ -143,7 +125,7 @@ class RoundModelDistribution:
             raise RoundModelDistributionError(
                 f"ADRF round model store returned status {response.status_code}"
             )
-        location = response.headers.get("Location", "")
+        location = response.location
         if not location:
             self._release_model_id(model_unique_id)
             raise RoundModelDistributionError("ADRF round model store omitted Location")
@@ -214,12 +196,10 @@ class RoundModelDistribution:
             consumers=consumers,
         )
         try:
-            response = self._client.put(
-                _go_model_record_url(self._nwdaf_context, current.store_transaction_id),
-                headers={TARGET_API_ROOT_HEADER: current.adrf_api_root},
-                json=request_record.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            response = self._adrf.replace(
+                current.adrf_api_root, current.store_transaction_id, request_record
             )
-        except httpx.HTTPError as error:
+        except TransportError as error:
             raise RoundModelDistributionError("ADRF allowlist update transport failed") from error
         if response.status_code not in {200, 204}:
             raise RoundModelDistributionError(
@@ -255,11 +235,8 @@ class RoundModelDistribution:
         if current is None:
             return
         try:
-            response = self._client.delete(
-                _go_model_record_url(self._nwdaf_context, current.store_transaction_id),
-                headers={TARGET_API_ROOT_HEADER: current.adrf_api_root},
-            )
-        except httpx.HTTPError as error:
+            response = self._adrf.delete(current.adrf_api_root, current.store_transaction_id)
+        except TransportError as error:
             raise RoundModelDistributionError("ADRF round model delete transport failed") from error
         if response.status_code not in {200, 204, 404}:
             raise RoundModelDistributionError(
@@ -293,12 +270,10 @@ class RoundModelDistribution:
         if target is None or target.nf_instance_id != reference.adrf_id:
             raise RoundModelDistributionError("referenced ADRF could not be resolved exactly")
         try:
-            response = self._client.get(
-                _go_model_records_url(self._nwdaf_context),
-                headers={TARGET_API_ROOT_HEADER: target.api_root},
-                params={"store-trans-id": reference.storage_transaction_id},
+            response = self._adrf.find(
+                target.api_root, {"store-trans-id": reference.storage_transaction_id}
             )
-        except httpx.HTTPError as error:
+        except TransportError as error:
             raise RoundModelDistributionError(
                 "ADRF round model retrieval transport failed"
             ) from error
@@ -475,17 +450,3 @@ def _store_transaction_id(location: str, target_api_root: str) -> str:
     if not store_transaction_id:
         raise ValueError("Location has no store transaction ID")
     return store_transaction_id
-
-
-def _go_model_records_url(nwdaf_context: NwdafContextClient) -> str:
-    return (
-        nwdaf_context.get().internal_api_root
-        + ADRF_MODEL_RECORDS_PATH
-    )
-
-
-def _go_model_record_url(
-    nwdaf_context: NwdafContextClient,
-    store_transaction_id: str,
-) -> str:
-    return _go_model_records_url(nwdaf_context) + "/" + quote(store_transaction_id, safe="")

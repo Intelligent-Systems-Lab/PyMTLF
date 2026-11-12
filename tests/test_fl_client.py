@@ -10,8 +10,12 @@ import numpy as np
 import pytest
 import torch
 from adrf_fake import RETRIEVAL, FakeGo, new_coordinator
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api, unreachable_training
 
+from py_mtlf.clients.model_training import ModelTrainingClient
+from py_mtlf.clients.nwdaf_context import (
+    NwdafContext,
+)
 from py_mtlf.config import (
     ExperimentRecordingSettings,
     FederatedLearningSettings,
@@ -36,9 +40,6 @@ from py_mtlf.core.fl_experiment import (
 from py_mtlf.core.fl_workspace import (
     DownloadedArchive,
     ValidatedArchive,
-)
-from py_mtlf.core.nwdaf_context import (
-    NwdafContext,
 )
 from py_mtlf.core.trainer import LocalTrainer
 from py_mtlf.core.training_data import FEATURE_ORDER, ScopeTrainingData, TrainingDataset
@@ -308,6 +309,7 @@ def test_create_admits_before_async_adrf_preparation(tmp_path):
         context_client(),
         datasets,
         Mock(),
+        training=unreachable_training(),
     )
     service._loader = Mock()
     service._loader.load.return_value.manifest = {
@@ -336,7 +338,6 @@ def test_candidate_create_rejects_retained_instruction_before_resource_creation(
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     service = FLClientEngine(
@@ -346,6 +347,7 @@ def test_candidate_create_rejects_retained_instruction_before_resource_creation(
         context,
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     try:
         payload = candidate_preparation_payload()
@@ -378,12 +380,11 @@ def test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read(t
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     datasets = Mock()
     workspace = Mock()
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler), 30)
     branch = Mock()
     settings = FLClientSettings(
         workload={"profile": "image_classification"},
@@ -401,7 +402,7 @@ def test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read(t
         context,
         datasets,
         workspace,
-        client=client,
+        training=training,
         branch_coordinator=branch,
         round_model_distribution=Mock(),
     )
@@ -442,7 +443,6 @@ def test_protocol_leaf_preparation_reports_ready_without_model_or_dataset_read(t
         branch.prepare_protocol.assert_not_called()
     finally:
         service.close()
-        client.close()
 
 
 def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_path):
@@ -472,11 +472,10 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     registry = BlockingRegistry()
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler), 30)
     service = FLClientEngine(
         fl_settings(tmp_path),
         FLClientSettings(
@@ -496,7 +495,7 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
         context,
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         experiments=registry,
         round_model_distribution=Mock(),
     )
@@ -563,7 +562,6 @@ def test_protocol_leaf_rebind_terminates_old_resource_until_standard_delete(tmp_
     finally:
         allow_supersede.set()
         service.close()
-        client.close()
 
 
 @pytest.mark.parametrize(
@@ -598,11 +596,10 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     registry = FLExperimentRegistry()
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler), 30)
     service = FLClientEngine(
         fl_settings(tmp_path),
         FLClientSettings(
@@ -622,7 +619,7 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
         context,
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         experiments=registry,
         round_model_distribution=Mock(),
     )
@@ -661,7 +658,6 @@ def test_protocol_leaf_rebind_handles_termination_delivery_failure(
                 service.delete(first.subscription_id)
     finally:
         service.close()
-        client.close()
 
 
 def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_path):
@@ -675,10 +671,9 @@ def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler), 30)
     settings = FLClientSettings(
         workload={"profile": "image_classification"},
         training_data={
@@ -695,7 +690,7 @@ def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_
         context,
         Mock(),
         Mock(),
-        client=client,
+        training=training,
         branch_coordinator=Mock(),
         round_model_distribution=Mock(),
     )
@@ -716,7 +711,6 @@ def test_protocol_leaf_preparation_without_base_model_reference_is_accepted(tmp_
         assert "mLModelInfos" not in delivered[0]
     finally:
         service.close()
-        client.close()
 
 
 def test_protocol_intermediate_accepts_image_round_without_local_training_config(
@@ -729,6 +723,7 @@ def test_protocol_intermediate_accepts_image_round_without_local_training_config
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     try:
         service._validate_protocol_intermediate_bundle(
@@ -757,7 +752,6 @@ def test_protocol_leaf_refuses_feature_for_unsupported_image_contract(
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     settings = FLClientSettings(
@@ -777,6 +771,7 @@ def test_protocol_leaf_refuses_feature_for_unsupported_image_contract(
         Mock(),
         Mock(),
         round_model_distribution=Mock(),
+        training=unreachable_training(),
     )
     try:
         payload = protocol_leaf_preparation_payload()
@@ -809,6 +804,7 @@ def test_protocol_leaf_rejects_first_round_bundle_with_incompatible_dataset(
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     bundle = image_round_input_bundle()
     bundle.manifest["dataset"] = "cifar10"
@@ -839,7 +835,6 @@ def test_topology_update_during_training_is_rejected(
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     datasets = Mock()
@@ -848,7 +843,7 @@ def test_topology_update_during_training_is_rejected(
     branch.prepare_protocol.return_value = FlTopologyReport(
         nfInstanceId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     )
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    training = ModelTrainingClient(go_api(handler), 30)
     service = FLClientEngine(
         fl_settings(tmp_path),
         FLClientSettings(
@@ -864,7 +859,7 @@ def test_topology_update_during_training_is_rejected(
         context,
         datasets,
         workspace,
-        client=client,
+        training=training,
         branch_coordinator=branch,
         round_model_distribution=Mock(),
     )
@@ -899,7 +894,6 @@ def test_topology_update_during_training_is_rejected(
         assert len(delivered) == 1
     finally:
         service.close()
-        client.close()
 
 
 def test_candidate_create_validates_containing_nwdaf_identity(tmp_path):
@@ -907,7 +901,6 @@ def test_candidate_create_validates_containing_nwdaf_identity(tmp_path):
     context.get.return_value = NwdafContext(
         nf_instance_id="cccccccc-cccc-4ccc-8ccc-cccccccccccc",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     service = FLClientEngine(
@@ -917,6 +910,7 @@ def test_candidate_create_validates_containing_nwdaf_identity(tmp_path):
         context,
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     try:
         with pytest.raises(InvalidMessageError) as captured:
@@ -935,7 +929,6 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     service = FLClientEngine(
@@ -945,6 +938,7 @@ def test_candidate_resource_preserves_standard_patch_and_rejects_candidate_mutat
         context,
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     try:
         created = service.create(
@@ -999,7 +993,6 @@ def test_candidate_resource_delete_removes_contract(tmp_path):
     context.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     registry = FLExperimentRegistry()
@@ -1011,6 +1004,7 @@ def test_candidate_resource_delete_removes_contract(tmp_path):
         Mock(),
         Mock(),
         experiments=registry,
+        training=unreachable_training(),
     )
     try:
         first = service.create(
@@ -1035,7 +1029,6 @@ def test_unnegotiated_candidate_put_is_gated_before_context_lookup(tmp_path):
         NwdafContext(
             nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             api_root="http://nwdaf.example",
-            internal_api_root="http://nwdaf-internal.example",
             mtlf_endpoint="http://127.0.0.1:9292",
         ),
         RuntimeError("containing NWDAF context is unavailable"),
@@ -1047,6 +1040,7 @@ def test_unnegotiated_candidate_put_is_gated_before_context_lookup(tmp_path):
         context,
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     try:
         resource = service.create(
@@ -1071,6 +1065,7 @@ def test_create_defers_training_scope_resolution_to_preparation_worker(tmp_path,
         context_client(),
         datasets,
         Mock(),
+        training=unreachable_training(),
     )
     submit = Mock()
     monkeypatch.setattr(service, "_submit", submit)
@@ -1099,6 +1094,7 @@ def test_create_reserves_same_correlation_group_and_rejects_another(tmp_path, mo
         Mock(),
         Mock(),
         experiments=registry,
+        training=unreachable_training(),
     )
     monkeypatch.setattr(service, "_start_operation", Mock())
     first_payload = preparation_payload()
@@ -1133,6 +1129,7 @@ def test_create_failure_rolls_back_experiment_reservation(tmp_path, monkeypatch)
         Mock(),
         Mock(),
         experiments=registry,
+        training=unreachable_training(),
     )
     monkeypatch.setattr(
         service,
@@ -1160,6 +1157,7 @@ def test_delete_rolls_back_unbound_client_reservation(tmp_path, monkeypatch):
         Mock(),
         Mock(),
         experiments=registry,
+        training=unreachable_training(),
     )
     monkeypatch.setattr(service, "_start_operation", Mock())
 
@@ -1184,6 +1182,7 @@ def test_delete_cancels_bound_leaf_and_releases_plan(tmp_path, monkeypatch):
         Mock(),
         workspace,
         experiments=registry,
+        training=unreachable_training(),
     )
     monkeypatch.setattr(service, "_start_operation", Mock())
 
@@ -1216,6 +1215,7 @@ def test_delete_still_rejects_in_progress_flat_preparation(tmp_path, monkeypatch
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     monkeypatch.setattr(service, "_start_operation", Mock())
 
@@ -1242,6 +1242,7 @@ def test_duplicate_notification_correlation_is_rejected(tmp_path):
         context_client(),
         datasets,
         Mock(),
+        training=unreachable_training(),
     )
     service._loader = Mock()
     service._loader.load.return_value.manifest = {
@@ -1287,6 +1288,7 @@ def test_preparation_rejects_unsupported_contract_requirements(
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     try:
         with pytest.raises(RequirementsError) as captured:
@@ -1305,6 +1307,7 @@ def test_preparation_uses_trainable_samples_instead_of_raw_records(tmp_path, cap
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
     resource = FLClientResource(
@@ -1351,6 +1354,7 @@ def test_preparation_success_returns_validated_input_model_url(tmp_path, caplog)
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
     resource = FLClientResource(
@@ -1486,7 +1490,7 @@ def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
         delivered.append(json.loads(http_request.content))
         return httpx.Response(204, request=http_request)
 
-    delivery_client = httpx.Client(transport=httpx.MockTransport(deliver))
+    delivery_training = ModelTrainingClient(go_api(deliver), 30)
     service = FLClientEngine(
         fl_settings(tmp_path / "workspaces"),
         client_settings(),
@@ -1494,7 +1498,7 @@ def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
         context_client(),
         datasets,
         workspace,
-        client=delivery_client,
+        training=delivery_training,
     )
     service._loader = Mock()
     service._loader.load.return_value = Mock(manifest=BASE_MANIFEST)
@@ -1532,7 +1536,6 @@ def test_flat_preparation_retrieves_tgt_rep_ue_data_from_adrf(
     finally:
         service.close()
         datasets.shutdown()
-        delivery_client.close()
 
 
 def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_path):
@@ -1545,6 +1548,7 @@ def test_preparation_rejects_base_bundle_with_different_interoperability(tmp_pat
         context_client(),
         datasets,
         workspace,
+        training=unreachable_training(),
     )
     value = NwdafMLModelTrainSubsc.model_validate(preparation_payload())
     resource = FLClientResource(
@@ -1587,6 +1591,7 @@ def test_deadline_extension_patch_does_not_restart_preparation(tmp_path):
         context_client(),
         datasets,
         Mock(),
+        training=unreachable_training(),
     )
     service._loader = Mock()
     service._loader.load.return_value.manifest = {
@@ -1616,6 +1621,7 @@ def test_accuracy_check_patch_enters_validation_without_training(tmp_path):
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     payload = preparation_payload()
     payload.update(
@@ -1684,6 +1690,7 @@ def test_final_validation_uses_configured_training_device(
         nwdaf_context,
         Mock(),
         workspace,
+        training=unreachable_training(),
     )
     payload = preparation_payload()
     payload.update(
@@ -1784,6 +1791,7 @@ def test_flat_round_and_final_validation_reuse_the_prepared_snapshot(
         nwdaf_context,
         Mock(),
         workspace,
+        training=unreachable_training(),
     )
     service._loader = Mock()
     service._loader.load.side_effect = (base, base, base, candidate)
@@ -1792,10 +1800,7 @@ def test_flat_round_and_final_validation_reuse_the_prepared_snapshot(
     service._dataset_builder.build.return_value = dataset
     result_model = torch.nn.Linear(2, 1)
     service._trainer = Mock()
-    service._trainer.train.return_value = Mock(
-        model=result_model,
-        training_sample_count=10,
-    )
+    service._trainer.train.return_value = Mock(model=result_model, training_sample_count=10)
     service._enqueue_delivery = Mock()
     predict = Mock(side_effect=(np.asarray([[1.0, 3.0]]), np.asarray([[2.0, 3.0]])))
     monkeypatch.setattr(LocalTrainer, "_predict", predict)
@@ -1863,8 +1868,14 @@ def test_round_termination_preserves_round_identity():
 def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
     datasets = Mock()
     datasets.submit_external.return_value = "dataset-job-1"
-    client = Mock()
-    client.post.side_effect = [httpx.Response(503), httpx.Response(204)]
+    requests = []
+    statuses = iter([503, 204])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(next(statuses), request=request)
+
+    training = ModelTrainingClient(go_api(handler), 30)
     procedure_id = str(uuid4())
     recorder = ExperimentRecorder(ExperimentRecordingSettings(directory=tmp_path / "records"))
     recorder.open("10000000-0000-4000-8000-000000000001")
@@ -1877,7 +1888,7 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
         context_client(),
         datasets,
         Mock(),
-        client=client,
+        training=training,
         experiment_recorder=recorder,
     )
     service._loader = Mock()
@@ -1910,16 +1921,13 @@ def test_callback_outbox_retries_the_same_notification_until_ack(tmp_path):
             time.sleep(0.01)
         else:
             raise AssertionError("callback outbox did not retry through acknowledgement")
-        assert client.post.call_count == 2
-        first, second = client.post.call_args_list
-        assert first.kwargs["json"] == second.kwargs["json"]
+        first, second = requests
+        assert json.loads(first.content) == json.loads(second.content)
         # Contract section 9.2: Notify leaves through the containing Go.
-        assert first.args == (
-            "http://go-internal.example/internal/notifications/nnwdaf-mlmodeltraining",
+        assert str(first.url) == (
+            "http://go-internal.example/internal/notifications/nnwdaf-mlmodeltraining"
         )
-        assert first.kwargs["headers"] == {
-            "X-NWDAF-Target-Uri": "http://go.internal/training/callback"
-        }
+        assert first.headers["X-NWDAF-Target-Uri"] == "http://go.internal/training/callback"
     finally:
         service.close()
         recorder.close()
@@ -1959,6 +1967,7 @@ def test_duplicate_round_patch_is_idempotent_and_conflict_is_rejected(tmp_path):
         context_client(),
         Mock(),
         Mock(),
+        training=unreachable_training(),
     )
     resource = FLClientResource(
         subscription_id="resource-1",
@@ -2037,6 +2046,7 @@ def test_flat_client_uses_server_epochs_without_changing_local_objective(tmp_pat
         context,
         Mock(),
         workspace,
+        training=unreachable_training(),
     )
     service._loader = Mock()
     service._loader.load.return_value = base

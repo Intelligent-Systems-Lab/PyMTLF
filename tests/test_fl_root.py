@@ -9,6 +9,9 @@ import numpy as np
 import pytest
 import torch
 
+from py_mtlf.clients.nwdaf_context import (
+    NwdafContext,
+)
 from py_mtlf.config import ExperimentRecordingSettings, FLServerSettings
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
@@ -23,9 +26,6 @@ from py_mtlf.core.fl_server import (
     HierarchyRoundOutcome,
 )
 from py_mtlf.core.fl_topology import StaticTopologyPlanner
-from py_mtlf.core.nwdaf_context import (
-    NwdafContext,
-)
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model import MLModelAdrf
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
@@ -253,7 +253,6 @@ def root_coordinator(
     context.get.return_value = NwdafContext(
         nf_instance_id=ROOT_ID,
         api_root="http://root.example",
-        internal_api_root="http://go.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     model = SimpleNamespace(

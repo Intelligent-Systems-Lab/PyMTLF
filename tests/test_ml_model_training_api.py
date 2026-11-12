@@ -6,10 +6,10 @@ from fastapi.testclient import TestClient
 from nwdaf_context import recovering_context_client
 
 from py_mtlf.app import create_app
-from py_mtlf.config import FederatedLearningSettings, FLClientSettings, Settings
-from py_mtlf.core.nwdaf_context import (
+from py_mtlf.clients.nwdaf_context import (
     NwdafContext,
 )
+from py_mtlf.config import FederatedLearningSettings, FLClientSettings, Settings
 
 
 def candidate_payload() -> dict:
@@ -67,7 +67,6 @@ def candidate_context() -> Mock:
     client.get.return_value = NwdafContext(
         nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         api_root="http://nwdaf.example",
-        internal_api_root="http://nwdaf-internal.example",
         mtlf_endpoint="http://127.0.0.1:9292",
     )
     return client

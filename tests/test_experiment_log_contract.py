@@ -17,6 +17,8 @@ from harness_log_lines import HARNESS_LOG_LINES, assert_logged
 from nwdaf_context import context_client
 from test_publication import ADRF_ID, DIGEST, pending_publication
 
+from py_mtlf.clients.go import GoApi
+from py_mtlf.clients.model_monitor import ModelMonitorClient
 from py_mtlf.core.model_records import (
     AdrfReference,
     CompletedRevision,
@@ -87,7 +89,7 @@ def test_monitor_route_lines_carry_the_ids_the_harness_extracts(settings, caplog
     )
     reconciler = MonitorSubscriptionReconciler(
         settings.model_monitor,
-        context_client(internal_api_root=go.url),
+        context_client(),
         registrations,
         subscriptions,
         Mock(
@@ -100,6 +102,7 @@ def test_monitor_route_lines_carry_the_ids_the_harness_extracts(settings, caplog
                 )
             )
         ),
+        ModelMonitorClient(GoApi(httpx.Client(), go.url), 30),
         state_lock,
     )
     reconciler.open()
@@ -180,7 +183,7 @@ def test_scope_adoption_logs_the_model_and_whether_cutover_completed(tmp_path, c
         Mock(),
         Mock(),
         context_client(),
-        httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(500))),
+        Mock(),
     )
 
     adopted = coordinator.mark_scope_adopted(

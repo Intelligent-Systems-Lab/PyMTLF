@@ -4,10 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
-from nwdaf_context import context_client
+from nwdaf_context import context_client, go_api
 from test_fl_server import BASE_MODEL_JSON, TRAINING, candidate, flat_execution, scope
 
 from py_mtlf.api.ml_model_training import receive_training_notification
+from py_mtlf.clients.model_training import ModelTrainingClient
 from py_mtlf.config import FederatedLearningSettings, FLServerSettings
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
 from py_mtlf.core.fl_server import (
@@ -47,7 +48,7 @@ def test_flat_preparation_create_carries_supp_feats(tmp_path):
         catalog,
         Mock(),
         resolver,
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        training=ModelTrainingClient(go_api(handler), 30),
     )
     execution = flat_execution(
         "ue-communication-default",
@@ -110,7 +111,7 @@ def test_preparation_echo_arriving_before_the_create_response_is_accepted(tmp_pa
         Mock(),
         Mock(),
         Mock(),
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        training=ModelTrainingClient(go_api(handler), 30),
         experiments=registry,
     )
     try:

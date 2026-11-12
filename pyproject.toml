@@ -79,17 +79,9 @@ max-public-methods = 20
 "src/py_mtlf/config.py" = [
     "C901",  # too complex (load_settings); U5
 ]
-# NRF/ADRF resolution is written in core/; it converges into clients/nrf.py (U1)
-"src/py_mtlf/core/adrf_discovery.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-]
 # manifest validation moves into core/fl/artifacts.py when FLProcedure takes over aggregation (U4)
 "src/py_mtlf/core/artifacts.py" = [
     "C901",  # too complex (_validate_manifest); U4
-]
-# dataset retrieval builds its own HTTP client before the rename to clients/ (U1)
-"src/py_mtlf/core/dataset.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
 ]
 # recorder arguments are regrouped when FLCoordinator owns the A-X2 records (U5)
 "src/py_mtlf/core/experiment_recording.py" = [
@@ -107,15 +99,10 @@ max-public-methods = 20
 ]
 # two Client engines merge into one FLClientEngine with LocalWork and Workload (U3)
 "src/py_mtlf/core/fl_client.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
     "C901",  # too complex (_run_protocol_preparation, _run_round, delete); U3
     "PLR0915",  # too many statements (_deliver_until_ack, _run_preparation, _run_protocol_preparation, _run_round, ...); U3
     "PLR0913",  # too many parameters (__init__, execute_protocol_round); U3
     "BLE001",  # 1 broad catch outside a boundary (_preparation_complete); U3
-]
-# node discovery moves to core/fl/discovery.py with the two planners (U5)
-"src/py_mtlf/core/fl_hierarchy_discovery.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
 ]
 # FLRootCoordinator is replaced by FLCoordinator with two planners (U5)
 "src/py_mtlf/core/fl_root.py" = [
@@ -124,13 +111,8 @@ max-public-methods = 20
     "PLR0913",  # too many parameters (__init__, _reparent_leaf); U5
     "BLE001",  # 1 broad catch outside a boundary (_replace_branch_group); U5
 ]
-# round-model transport becomes the ModelTransport ADRF implementation (U4)
-"src/py_mtlf/core/fl_round_model_distribution.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-]
 # flat _run and hierarchy methods are replaced by FLProcedure (U4)
 "src/py_mtlf/core/fl_server.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
     "C901",  # too complex (_run, execute_hierarchy_round, receive_notification); U4
     "PLR0915",  # too many statements (_evaluate_final_validation, _run, execute_hierarchy_round, receive_notification); U4
     "PLR0913",  # too many parameters (__init__, _aggregate_round, execute_hierarchy_round); U4
@@ -138,30 +120,19 @@ max-public-methods = 20
 ]
 # workspace keeps its role; test-only republish code goes in U1 and the rest is split during the final cleanup (U6)
 "src/py_mtlf/core/fl_workspace.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
     "C901",  # too complex (_validated_manifest); U6
 ]
-# closed-loop module outside the unification; HTTP moves in U1
+# closed-loop module outside the unification; its collaborators are regrouped during the final cleanup (U6)
 "src/py_mtlf/core/monitor_reconciler.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
+    "PLR0913",  # too many parameters (__init__); U6
 ]
-# closed-loop delivery module outside the unification; HTTP moves to clients/model_provision.py in U1, the loop is split during the final cleanup (U6)
+# closed-loop delivery module outside the unification; the loop is split during the final cleanup (U6)
 "src/py_mtlf/core/notification_delivery.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
     "C901",  # too complex (_deliver_loop); U6
     "PLR0915",  # too many statements (_deliver_loop); U6
 ]
-# the context client converges into clients/ (U1)
-"src/py_mtlf/core/nwdaf_context.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-]
-# monitor-scope resolution becomes MonitorScopePlanner (U5)
-"src/py_mtlf/core/nwdaf_discovery.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
-]
 # closed-loop publication module outside the unification; split during the final cleanup (U6)
 "src/py_mtlf/core/publication.py" = [
-    "TID251",  # HTTP client built in core/ before the rename to clients/; U1
     "C901",  # too complex (_store_in_adrf); U6
     "PLR0915",  # too many statements (_store_in_adrf); U6
     "PLR0913",  # too many parameters (__init__); U6
@@ -209,10 +180,6 @@ max-public-methods = 20
 ]
 # reaches into app internals; rewritten during the final cleanup (U6)
 "tests/test_ml_model_monitor_api.py" = [
-    "SLF001",  # 1 private-member accesses; U6
-]
-# reaches into app internals; rewritten during the final cleanup (U6)
-"tests/test_model_provision_api.py" = [
     "SLF001",  # 1 private-member accesses; U6
 ]
 # covers a closed-loop module outside the unification; rewritten during the final cleanup (U6)

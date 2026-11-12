@@ -6,8 +6,9 @@ from fastapi.testclient import TestClient
 from nwdaf_context import context_client, recovering_context_client
 
 from py_mtlf.app import create_app
+from py_mtlf.clients.go import GoApi
+from py_mtlf.clients.model_provision import ModelProvisionClient
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
-from py_mtlf.core import notification_delivery
 from py_mtlf.core.artifacts import ArtifactRepository
 
 
@@ -241,49 +242,24 @@ def test_standard_route_validation_is_problem_details_400(settings):
     assert response.json()["cause"] == "INVALID_MSG_FORMAT"
 
 
-def test_provision_notification_never_follows_go_redirect(
-    settings,
-    bundle_path,
-    monkeypatch,
-):
-    app, _ = _seeded_app(settings, bundle_path)
-    enqueued = []
-    app.state.provision_notifications.enqueue = enqueued.append
+def test_provision_notification_never_follows_go_redirect():
     requested = []
 
-    class FakeClient:
-        def __init__(self, **kwargs):
-            assert kwargs["follow_redirects"] is False
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def post(self, uri, *, json, headers):
-            requested.append((uri, headers))
-            return httpx.Response(
-                status_code=307,
-                headers={"Location": "http://consumer.example/private"},
-            )
-
-    monkeypatch.setattr(
-        "py_mtlf.core.notification_delivery.httpx.Client",
-        FakeClient,
-    )
-    with TestClient(app) as client:
-        response = client.post(
-            "/nnwdaf-mlmodelprovision/v1/subscriptions",
-            json=_subscription(immediate=False),
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request)
+        return httpx.Response(
+            status_code=307,
+            headers={"Location": "http://consumer.example/private"},
         )
-        assert response.status_code == 201
-        dispatcher = app.state.provision_notifications
-        with notification_delivery.httpx.Client(follow_redirects=False) as http:
-            dispatcher._post(http, enqueued[0], dispatcher._payload(enqueued[0]))
 
+    http = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    provision = ModelProvisionClient(GoApi(http, "http://go-internal.example"), 30)
+
+    reply = provision.notify("http://go.internal/provision-callback", [{"subscriptionId": "a"}])
+
+    assert reply.status_code == 307
     assert len(requested) == 1
-    assert requested[0] == (
-        "http://go-internal.example/internal/notifications/nnwdaf-mlmodelprovision",
-        {"X-NWDAF-Target-Uri": "http://go.internal/provision-callback"},
+    assert str(requested[0].url) == (
+        "http://go-internal.example/internal/notifications/nnwdaf-mlmodelprovision"
     )
+    assert requested[0].headers["X-NWDAF-Target-Uri"] == "http://go.internal/provision-callback"

@@ -332,7 +332,6 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
     shutdown_registry = app.state.fl_experiments.shutdown
     close_server = app.state.fl_server.close
     stop_publication = app.state.publication.stop
-    close_publication = app.state.publication.close
 
     def record_registry_shutdown():
         shutdown_order.append("registry")
@@ -346,15 +345,9 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
         shutdown_order.append("publication-stop")
         stop_publication()
 
-    def record_publication_close():
-        shutdown_order.append("publication-close")
-        app.state.publication.stop = stop_publication
-        close_publication()
-
     app.state.fl_experiments.shutdown = record_registry_shutdown
     app.state.fl_server.close = record_server_close
     app.state.publication.stop = record_publication_stop
-    app.state.publication.close = record_publication_close
 
     with TestClient(app):
         pass
@@ -363,7 +356,6 @@ def test_registry_fences_admission_before_server_and_publication_stop(settings, 
         "publication-stop",
         "registry",
         "server",
-        "publication-close",
     ]
 
 

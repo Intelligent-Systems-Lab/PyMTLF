@@ -12,6 +12,7 @@ from enum import StrEnum
 from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
+from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import FLServerSettings
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
@@ -52,7 +53,6 @@ from py_mtlf.core.fl_server import (
 )
 from py_mtlf.core.fl_topology import TopologyBranchGroupAssignment, TopologyPlanner
 from py_mtlf.core.fl_workspace import FLWorkspace, FLWorkspaceArtifact
-from py_mtlf.core.nwdaf_context import NwdafContextClient
 from py_mtlf.core.seed_catalog import FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.fl_topology import (
@@ -351,7 +351,6 @@ class FLRootCoordinator:
                 record.workspace_retained = False
         for record in retained:
             self._release_retained_workspace(record)
-        self._resolver.close()
 
     def _submit(
         self,
