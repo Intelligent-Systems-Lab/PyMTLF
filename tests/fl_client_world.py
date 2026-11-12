@@ -2,7 +2,8 @@
 
 The local Go answers NRF discovery, ADRF model records and parent notifications; artifact
 downloads (the D2 exception) are served by URL. Bundles are real seed models, so the engine
-trains and evaluates for real on small data.
+trains and evaluates for real on small data. A Branch runs BranchWork over a real lower FL
+Server process; its Leaf is another engine reached through the Branch's Go.
 """
 
 import json
@@ -28,6 +29,7 @@ from py_mtlf.config import (
     ExperimentRecordingSettings,
     FederatedLearningSettings,
     FLClientSettings,
+    FLServerSettings,
     NotificationSettings,
 )
 from py_mtlf.core.adrf_discovery import AdrfResolver
@@ -35,20 +37,37 @@ from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
 from py_mtlf.core.dataset import DatasetCoordinator
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.federated_trainer import FederatedTrainer
+from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.client import FLClientEngine, FLClientResource, FLClientState, LocalWork
 from py_mtlf.core.fl.client_notify import ParentNotifier
 from py_mtlf.core.fl.local_training import LocalTraining
 from py_mtlf.core.fl.model_fetch import ModelFetcher
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
+from py_mtlf.core.fl_branch import FLBranchPreparationCoordinator
 from py_mtlf.core.fl_experiment import FLExperimentRegistry
+from py_mtlf.core.fl_hierarchy_artifacts import HierarchyArtifactService
+from py_mtlf.core.fl_hierarchy_discovery import HierarchyNodeResolver
 from py_mtlf.core.fl_round_model_distribution import RoundModelDistribution
+from py_mtlf.core.fl_server import FLClientResolver, FLServerEngine
 from py_mtlf.core.fl_workspace import FLWorkspace
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
-from py_mtlf.wire.internal_api import ADRF_MODEL_RECORDS_PATH
+from py_mtlf.wire.internal_api import (
+    ADRF_MODEL_RECORDS_PATH,
+    ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH,
+    NRF_DISCOVERY_PATH,
+    TARGET_API_ROOT_HEADER,
+)
+from py_mtlf.wire.ml_model_training import (
+    NwdafMLModelTrainNotif,
+    NwdafMLModelTrainSubsc,
+    NwdafMLModelTrainSubscPatch,
+)
 
 NODE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 SERVER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+LEAF_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+LEAF_ROOT = "http://leaf.example"
 ADRF_ID = "22222222-2222-4222-8222-222222222222"
 SERVER = "http://server.example"
 ADRF = "http://adrf.example"
@@ -340,3 +359,140 @@ def wait_state(
             return resource
         assert time.monotonic() < deadline, f"resource stayed {resource.state}"
         time.sleep(0.01)
+
+
+class Leaf:
+    """A lower Leaf: an FL Client engine behind its own Go, whose notifications reach the
+    Branch's FL Server and whose published results the Branch downloads (D2 exception)."""
+
+    def __init__(self, tmp_path: Path, artifacts: Artifacts) -> None:
+        root = tmp_path / "leaf"
+        root.mkdir()
+        self._root = root
+        self._artifacts = artifacts
+        self.go = Go(answer=self._deliver)
+        self.engine = client_engine(root, self.go, artifacts, image_settings(root), node_id=LEAF_ID)
+        self.server: FLServerEngine | None = None
+        self.requests: list[str] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request.method)
+        if request.method == "POST":
+            subscription_id = f"leaf-{len(self.requests)}"
+            created = self.engine.create(
+                subscription_id, NwdafMLModelTrainSubsc.model_validate_json(request.content)
+            )
+            location = f"{LEAF_ROOT}{ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH}/{subscription_id}"
+            return httpx.Response(
+                201,
+                request=request,
+                headers={"Location": location},
+                json=created.representation.model_dump(
+                    by_alias=True, exclude_none=True, mode="json"
+                ),
+            )
+        subscription_id = request.url.path.rsplit("/", 1)[-1]
+        if request.method == "PATCH":
+            patch = NwdafMLModelTrainSubscPatch.model_validate_json(request.content)
+            self.engine.patch(subscription_id, patch)
+            return httpx.Response(204, request=request)
+        self.engine.delete(subscription_id)
+        return httpx.Response(204, request=request)
+
+    def _deliver(self, payload: dict) -> int:
+        if "roundInd" in payload:
+            for info in payload.get("mLModelInfos", []):
+                url = info["mLFileAddr"]["mLModelUrl"]
+                digest = url.rsplit("/", 1)[-1]
+                (path,) = (self._root / "client-workspace").rglob(f"{digest}.tar.gz")
+                self._artifacts.files[url] = path.read_bytes()
+        assert self.server is not None
+        self.server.receive_notification(NwdafMLModelTrainNotif.model_validate(payload))
+        return 204
+
+
+class BranchGo(Go):
+    """The Branch's Go: NRF resolves the Leaf, and training requests to it reach the Leaf."""
+
+    def __init__(self, leaf: Leaf) -> None:
+        super().__init__()
+        self._leaf = leaf
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == NRF_DISCOVERY_PATH and "target-nf-instance-id" in request.url.params:
+            assert request.url.params["target-nf-instance-id"] == LEAF_ID
+            return httpx.Response(200, request=request, json=_leaf_search_result())
+        if path.startswith(ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH):
+            assert request.headers[TARGET_API_ROOT_HEADER] == LEAF_ROOT
+            return self._leaf.handle(request)
+        return super().handle(request)
+
+
+def branch_engine(
+    tmp_path: Path, go: BranchGo, leaf: Leaf, artifacts: Artifacts
+) -> tuple[FLClientEngine, FLExperimentRegistry, FLServerEngine]:
+    """A Branch wired as app.py wires it: BranchWork over the lower FL Server process."""
+    settings = image_settings(tmp_path)
+    context = context_client(nf_instance_id=NODE_ID)
+    local_go = go_api(go.handle)
+    workspace = client_workspace(tmp_path, artifacts)
+    experiments = FLExperimentRegistry()
+    server = FLServerEngine(
+        FederatedLearningSettings(workspace_root=tmp_path / "client-workspace"),
+        FLServerSettings(),
+        context,
+        None,  # accuracy policy and model catalog: a Branch's lower process reads neither
+        None,
+        workspace,
+        FLClientResolver(context, NrfClient(local_go, 30)),
+        ModelTrainingClient(local_go, 30),
+        experiments=experiments,
+    )
+    leaf.server = server
+    coordinator = FLBranchPreparationCoordinator(
+        resolver=HierarchyNodeResolver(NrfClient(local_go, 30)),
+        nwdaf_context=context,
+        artifact_service=HierarchyArtifactService(workspace),
+        server=server,
+    )
+    work = BranchWork(coordinator, experiments, settings.callback_deadline_margin_seconds)
+    engine = client_engine(
+        tmp_path,
+        go,
+        artifacts,
+        settings,
+        branch=work,
+        experiments=experiments,
+        workspace=workspace,
+    )
+    return engine, experiments, server
+
+
+def _leaf_search_result() -> dict:
+    return {
+        "validityPeriod": 0,
+        "nfInstances": [
+            {
+                "nfInstanceId": LEAF_ID,
+                "nfStatus": "REGISTERED",
+                "nwdafInfo": {
+                    "mlAnalyticsList": [
+                        {
+                            "mlAnalyticsIds": [IMAGE_EVENT],
+                            "flCapabilityType": "FL_CLIENT",
+                            "mlModelInterInfo": {"vendorList": ["001122"]},
+                        }
+                    ]
+                },
+                "nfServices": [
+                    {
+                        "serviceInstanceId": "training-leaf",
+                        "serviceName": "nnwdaf-mlmodeltraining",
+                        "nfServiceStatus": "REGISTERED",
+                        "apiPrefix": LEAF_ROOT,
+                    }
+                ],
+            }
+        ],
+    }

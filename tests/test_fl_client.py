@@ -12,12 +12,16 @@ import pytest
 from adrf_fake import RETRIEVAL, FakeGo, new_coordinator
 from fl_client_world import (
     IMAGE_EVENT,
+    LEAF_ID,
     MNIST_INTEROPERABILITY,
     NODE_ID,
     TRAFFIC_INTEROPERABILITY,
     Artifacts,
+    BranchGo,
     Go,
+    Leaf,
     Server,
+    branch_engine,
     client_engine,
     image_settings,
     mnist_shard,
@@ -31,6 +35,7 @@ from harness_log_lines import assert_logged
 from py_mtlf.config import NotificationSettings
 from py_mtlf.core.federated_trainer import FederatedTrainer
 from py_mtlf.core.fl.client import FLClientCapacityError, FLClientState
+from py_mtlf.core.fl_experiment import ExperimentRole
 from py_mtlf.wire.fl_topology import FlTopologyReport
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc, NwdafMLModelTrainSubscPatch
 from py_mtlf.wire.training_errors import InvalidMessageError, RequirementsError
@@ -786,3 +791,76 @@ def test_branch_work_runs_only_with_feature_3_and_children(
         assert int(created.representation.supported_features or "0", 16) == 0
         assert created.representation.fl_topology is None
         assert "flTopologyReport" not in notification
+
+
+BRANCH_TOPOLOGY = {
+    "nfInstanceId": NODE_ID,
+    "policy": {
+        "allowAdditionalCandidates": False,
+        "additionalCandidatePriority": 0,
+        "selectionMethod": "priority",
+        "minAvailableNodes": 1,
+        "fractionTrain": 1.0,
+        "minTrainNodes": 1,
+        "acceptFailures": False,
+        "minCompletionRate": 1.0,
+    },
+    "strategy": LEAF_TOPOLOGY["strategy"],
+    "reportAfter": {"count": 1, "unit": "round"},
+    "children": [{**LEAF_TOPOLOGY, "nfInstanceId": LEAF_ID, "priority": 100}],
+}
+
+
+def test_branch_runs_one_lower_round_per_upper_round_and_releases_it_on_delete(tmp_path, world):
+    _go, artifacts, server = world
+    _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    leaf = Leaf(tmp_path, artifacts)
+    go = BranchGo(leaf)
+    engine, experiments, lower_server = branch_engine(tmp_path, go, leaf, artifacts)
+    payload = leaf_preparation(flTopology=BRANCH_TOPOLOGY)
+    try:
+        created = engine.create("upper", NwdafMLModelTrainSubsc.model_validate(payload))
+        preparation = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
+        wait_state(engine, "upper", FLClientState.PREPARED)
+        bound = experiments.active()
+        # A bound Branch is not taken over by another parent's Create; nothing changes.
+        with pytest.raises(RequirementsError) as takeover:
+            engine.create("other", rebound(flTopology=BRANCH_TOPOLOGY))
+        assert engine.get("upper").state is FLClientState.PREPARED
+        # The Root's round 5 model; the Branch runs its own lower round 0 with it (A-S5).
+        url = server.round_input(PROCESS, base, 5)
+        engine.patch("upper", round_patch(file_model(IMAGE_EVENT, url), 0))
+        result = go.wait_for(lambda item: item.get("roundInd") == 0)
+        wait_state(engine, "upper", FLClientState.READY)
+        aggregate = published_manifest(
+            tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"]
+        )
+        engine.delete("upper")
+        released = experiments.active()
+        with pytest.raises(KeyError):
+            leaf.engine.get("leaf-1")
+        # The procedure is released: another one is admitted.
+        engine.create("next", rebound(mlCorreId=OTHER_PROCESS, notifCorreId="prep-c"))
+    finally:
+        engine.close()
+        lower_server.close()
+        leaf.engine.close()
+    assert created.representation.supported_features == "4"
+    # D19: the Branch echoes the base model and reports its prepared child.
+    assert preparation["mLModelInfos"] == [file_model(IMAGE_EVENT, "http://server.example/base")]
+    (child,) = preparation["flTopologyReport"]["children"]
+    assert (child["nfInstanceId"], child["status"]) == (LEAF_ID, "ACTIVE")
+    assert (bound.plan_id, bound.assigned_role) == (PROCESS, ExperimentRole.BRANCH)
+    assert [item.parameter for item in takeover.value.violations] == ["mlCorreId"]
+    lower = [item for item in leaf.go.notifications if "roundInd" in item]
+    assert [(item["roundInd"], "termTrainReq" in item) for item in lower] == [(0, False)]
+    assert aggregate["result_type"] == "HIERARCHY_AGGREGATE"
+    assert aggregate["fl_metadata"]["round_ind"] == 0
+    assert [
+        item["participant_nf_instance_id"]
+        for item in aggregate["fl_metadata"]["subordinate_participants"]
+    ] == [LEAF_ID]
+    # Section 3.4: DELETE cancels the lower process, which deletes the Leaf resource, and
+    # ends the experiment the Branch bound.
+    assert leaf.requests == ["POST", "PATCH", "DELETE"]
+    assert released is None
