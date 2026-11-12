@@ -35,11 +35,7 @@ def _seeded_app(settings, bundle_path):
         }
     )
     return (
-        create_app(
-            seeded,
-            artifact_repository=repository,
-            nwdaf_context_client=context_client(),
-        ),
+        create_app(seeded, nwdaf_context_client=context_client()),
         artifact,
     )
 

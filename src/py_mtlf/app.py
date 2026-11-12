@@ -142,12 +142,8 @@ class _Monitoring:
     reconciler: MonitorSubscriptionReconciler
 
 
-def _services(
-    settings: Settings,
-    artifact_repository: ArtifactRepository | None,
-    nwdaf_context_client: NwdafContextClient | None,
-) -> _Services:
-    artifacts = artifact_repository or ArtifactRepository(
+def _services(settings: Settings, nwdaf_context_client: NwdafContextClient | None) -> _Services:
+    artifacts = ArtifactRepository(
         settings.storage.artifact_root,
         settings.artifact,
         settings.external_server.base_url,
@@ -225,10 +221,9 @@ def _services(
 def create_app(
     settings: Settings,
     *,
-    artifact_repository: ArtifactRepository | None = None,
     nwdaf_context_client: NwdafContextClient | None = None,
 ) -> FastAPI:
-    services = _services(settings, artifact_repository, nwdaf_context_client)
+    services = _services(settings, nwdaf_context_client)
     fl = _federated_learning(settings, services)
     monitoring = _monitoring(settings, services, fl)
     runtime = RuntimeState()
