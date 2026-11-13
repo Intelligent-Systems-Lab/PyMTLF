@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from urllib.parse import unquote, urlsplit
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
@@ -14,24 +15,21 @@ from py_mtlf.core.fl.artifacts import (
     hierarchy_aggregate_metadata,
     validate_model_compatibility,
 )
-from py_mtlf.core.fl.candidates import (
-    CandidatePool,
-    CandidateStatusCause,
-    LocalContractDefaults,
-    LocalExecutionRole,
-    resolve_effective_node_contract,
-)
 from py_mtlf.core.fl.client import ClientJob, RoundInput
 from py_mtlf.core.fl.discovery import NodeResolver, NodeRole
 from py_mtlf.core.fl.participant import (
+    CandidateStatusCause,
     ParticipantTarget,
     ProcedureSpec,
     RoundPolicy,
     artifact_metadata,
+    ranked,
+    select_round,
 )
 from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
+from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
 from py_mtlf.core.workloads import (
     IMAGE_CLASSIFICATION_EVENT,
@@ -40,16 +38,39 @@ from py_mtlf.core.workloads import (
     image_training_contract,
     validate_image_manifest,
 )
-from py_mtlf.wire.fl_topology import FlReportAfter, FlTopologyReport
+from py_mtlf.wire.fl_topology import (
+    FlReportAfter,
+    FlTopologyNode,
+    FlTopologyReport,
+    FlTopologyReportNode,
+)
 from py_mtlf.wire.ml_model import MLEventSubscription
 from py_mtlf.wire.ml_model_training import DCCFEvent, NwdafMLModelTrainSubsc
-from py_mtlf.wire.training_errors import InvalidParameter, RequirementsError
+from py_mtlf.wire.private import SelectedTarget
+from py_mtlf.wire.training_errors import InvalidParameter
+
+
+@dataclass
+class _Child:
+    """One explicit child of the Branch and how far its preparation got."""
+
+    node: FlTopologyNode
+    changed_at: datetime
+    status: str = "UNCONFIRMED"
+    cause: str | None = None
+    report: FlTopologyReport | None = None
+
+    def set(self, status: str, cause: str | None = None) -> None:
+        self.status = status
+        self.cause = cause
+        self.changed_at = datetime.now(UTC)
 
 
 @dataclass
 class _LowerProcess:
     procedure: FLProcedure
-    candidate_pool: CandidatePool
+    policy: RoundPolicy
+    priorities: dict[str, int]  # the ACTIVE children; they take part in every lower round
     next_round: int = 0
 
 
@@ -88,14 +109,21 @@ class BranchWork:
             return [InvalidParameter("flTopology", "is required for a Branch")]
         try:
             image_training_contract(event.ml_event, event.model_interoperability)
-            resolve_effective_node_contract(
-                node, role=LocalExecutionRole.INTERMEDIATE, defaults=LocalContractDefaults()
-            )
-        except RequirementsError as error:
-            return list(error.violations)
         except WorkloadContractError as error:
             return [InvalidParameter("mLEventSubscs[0]", str(error))]
-        return []
+        policy = node.policy
+        return [
+            InvalidParameter(path, "has no protocol value")
+            for path, value in (
+                ("policy.selectionMethod", policy and policy.selection_method),
+                ("policy.minAvailableNodes", policy and policy.minimum_available_nodes),
+                ("policy.fractionTrain", policy and policy.fraction_train),
+                ("policy.minTrainNodes", policy and policy.minimum_train_nodes),
+                ("policy.acceptFailures", policy and policy.accept_failures),
+                ("strategy", node.strategy),
+            )
+            if value is None
+        ]
 
     def prepare(self, job: ClientJob) -> FlTopologyReport | None:
         """Prepare every child (lower Create) and report them."""
@@ -142,25 +170,25 @@ class BranchWork:
         event = representation.ml_event_subscriptions[0]
         if self._nwdaf_context.get().nf_instance_id != node.nf_instance_id:
             raise RuntimeError("protocol Branch topology recipient changed")
-        contract = resolve_effective_node_contract(
-            node, role=LocalExecutionRole.INTERMEDIATE, defaults=LocalContractDefaults()
-        )
         with self._lock:
             if ml_correlation_id in self._lower:
                 raise RuntimeError("protocol Branch preparation already exists")
-        pool = CandidatePool(contract)
-        for child in contract.explicit_children:
-            if child.enabled is False:
-                continue
-            role = NodeRole.BRANCH if child.children else NodeRole.LEAF
-            pool.set_resolved(
-                self._resolver.resolve(
-                    nf_instance_id=child.nf_instance_id,
-                    role=role,
-                    ml_event=event.ml_event,
-                    model_interoperability=event.model_interoperability,
-                )
-            )
+        policy = RoundPolicy.from_wire(node.policy)
+        now = datetime.now(UTC)
+        children = {
+            normalize_nf_instance_id(child.nf_instance_id): _Child(child, now)
+            for child in node.children
+        }
+        targets = {
+            nf_id: self._resolver.resolve(
+                nf_instance_id=child.node.nf_instance_id,
+                role=NodeRole.BRANCH if child.node.children else NodeRole.LEAF,
+                ml_event=event.ml_event,
+                model_interoperability=event.model_interoperability,
+            ).target
+            for nf_id, child in children.items()
+            if child.node.enabled is not False
+        }
         procedure = self._procedures.start(
             ProcedureSpec(
                 ml_correlation_id=ml_correlation_id,
@@ -174,78 +202,88 @@ class BranchWork:
             transport=None,
         )
         try:
-            self._establish(procedure, pool, contract, ml_correlation_id)
+            self._establish(procedure, node, policy, children, targets, ml_correlation_id)
             with self._lock:
                 if self._closing:
                     raise RuntimeError("Branch preparation coordinator is closing")
-                self._lower[ml_correlation_id] = _LowerProcess(procedure, pool)
+                self._lower[ml_correlation_id] = _LowerProcess(
+                    procedure,
+                    policy,
+                    {
+                        nf_id: child.node.priority or 0
+                        for nf_id, child in children.items()
+                        if child.status == "ACTIVE"
+                    },
+                )
         except Exception:
             procedure.cancel("Branch preparation failed")
             raise
-        return pool.snapshot()
+        return _report(node, policy, children)
 
     def _establish(
-        self, procedure: FLProcedure, pool: CandidatePool, contract, ml_correlation_id: str
+        self,
+        procedure: FLProcedure,
+        node: FlTopologyNode,
+        policy: RoundPolicy,
+        children: dict[str, _Child],
+        targets: dict[str, SelectedTarget],
+        ml_correlation_id: str,
     ) -> None:
-        """Prepare candidates one at a time until the pool has enough ACTIVE children."""
+        """Prepare the children one at a time, best first, until enough of them are ACTIVE."""
         recorder = self._experiment_recorder
-        while not pool.ready():
-            intents = pool.next_establishment_intents(1)
-            if not intents:
-                raise RuntimeError("protocol Branch candidate pool did not reach readiness")
-            intent = intents[0]
+        priorities = {nf_id: children[nf_id].node.priority or 0 for nf_id in targets}
+        order = ranked(priorities, policy.selection_method)
+        for nf_id in order:
+            active = sum(child.status == "ACTIVE" for child in children.values())
+            if active >= policy.minimum_available_nodes and active >= policy.minimum_train_nodes:
+                return
+            child = children[nf_id]
             if recorder is not None:
                 recorder.record_decision(
                     ml_correlation_id=ml_correlation_id,
                     record_type="CANDIDATE_SELECTION",
-                    candidateNfInstanceIds=[item.nf_instance_id for item in pool.records()],
-                    selectedNfInstanceIds=[intent.nf_instance_id],
+                    candidateNfInstanceIds=sorted(children),
+                    selectedNfInstanceIds=[nf_id],
                 )
-            procedure.add_participants((self._target(intent, contract),))
+            child.set("DEPLOYING")
+            procedure.add_participants((self._target(node, nf_id, child, targets[nf_id]),))
             outcome = next(
                 item
                 for item in procedure.collect_preparation()
-                if item.nf_instance_id == intent.nf_instance_id
+                if item.nf_instance_id == nf_id
             )
             report = outcome.notification.fl_topology_report if outcome.notification else None
             failure = outcome.failure
             if report is None and not failure:
                 failure = CandidateStatusCause.REQUIREMENTS_NOT_MET.value
-            applied = pool.complete_establishment(
-                intent.nf_instance_id,
-                resource_location=outcome.resource_location,
-                failure_cause=failure or None,
-            )
-            if not applied:
-                raise RuntimeError("protocol Branch candidate completion became stale")
-            if report is not None and not failure:
-                pool.attach_child_report(intent.nf_instance_id, report)
-                if recorder is not None:
-                    recorder.record_decision(
-                        ml_correlation_id=ml_correlation_id,
-                        record_type="EDGE_CONFIRMED",
-                        childNfInstanceId=intent.nf_instance_id,
-                        subscriptionId=unquote(
-                            urlsplit(outcome.resource_location).path.rsplit("/", 1)[-1]
-                        ),
-                    )
+            if failure:
+                child.set("FAILED", failure)
+                continue
+            child.set("ACTIVE")
+            child.report = report
+            if recorder is not None:
+                recorder.record_decision(
+                    ml_correlation_id=ml_correlation_id,
+                    record_type="EDGE_CONFIRMED",
+                    childNfInstanceId=nf_id,
+                    subscriptionId=unquote(
+                        urlsplit(outcome.resource_location).path.rsplit("/", 1)[-1]
+                    ),
+                )
+        active = sum(child.status == "ACTIVE" for child in children.values())
+        if active < policy.minimum_available_nodes or active < policy.minimum_train_nodes:
+            raise RuntimeError("protocol Branch candidate pool did not reach readiness")
 
-    def _target(self, intent, contract) -> ParticipantTarget:
-        if intent.target is None:
-            raise RuntimeError("protocol Branch candidate target is unresolved")
-        instruction = intent.instruction
+    def _target(
+        self, node: FlTopologyNode, nf_id: str, child: _Child, target: SelectedTarget
+    ) -> ParticipantTarget:
         updates = {}
-        if instruction.strategy is None:
-            updates["strategy"] = contract.strategy.as_wire()
-        if instruction.report_after is None and intent.role is NodeRole.BRANCH:
+        if child.node.strategy is None:
+            updates["strategy"] = node.strategy
+        if child.node.report_after is None and child.node.children:
             updates["report_after"] = FlReportAfter(count=1, unit="round")
-        if updates:
-            instruction = instruction.model_copy(update=updates, deep=True)
-        return ParticipantTarget(
-            nf_instance_id=intent.nf_instance_id,
-            target=intent.target.target,
-            topology=instruction,
-        )
+        instruction = child.node.model_copy(update=updates, deep=True)
+        return ParticipantTarget(nf_instance_id=nf_id, target=target, topology=instruction)
 
     def run_round(self, job: ClientJob, round_input: RoundInput) -> str:
         """One lower round per upper round, forwarding the upper model reference."""
@@ -267,19 +305,11 @@ class BranchWork:
                 raise RuntimeError("protocol Branch lower process is unavailable")
             lower_round = lower.next_round
             lower.next_round += 1
-        policy = lower.candidate_pool.contract.policy
         outcome = lower.procedure.run_round(
             round_indicator=lower_round,
             round_input=round_input.artifact,
-            selected=lower.candidate_pool.select_round().participant_nf_instance_ids,
-            policy=RoundPolicy(
-                selection_method=policy.selection_method,
-                minimum_available_nodes=policy.minimum_available_nodes,
-                fraction_train=policy.fraction_train,
-                minimum_train_nodes=policy.minimum_train_nodes,
-                accept_failures=policy.accept_failures,
-                minimum_completion_rate=policy.minimum_completion_rate,
-            ),
+            selected=select_round(lower.priorities, lower.policy),
+            policy=lower.policy,
             reference=round_input.model.model_copy(deep=True),
             input_round=input_contract.fl_metadata.round_ind,
             timeout_seconds=parent_budget - self._callback_margin_seconds,
@@ -342,3 +372,40 @@ class BranchWork:
                 lower_global=lower_global.contract.fl_metadata,
             ),
         )
+
+
+def _report(
+    node: FlTopologyNode, policy: RoundPolicy, children: dict[str, _Child]
+) -> FlTopologyReport:
+    """What the Branch tells its parent: its own values and the state of every child."""
+    nodes = []
+    for nf_id in sorted(children):
+        child = children[nf_id]
+        value: dict[str, object] = {
+            "nfInstanceId": nf_id,
+            "status": child.status,
+            "statusTimestamp": child.changed_at.astimezone(UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+        }
+        if child.cause is not None:
+            value["statusCause"] = child.cause
+        if child.report is not None:
+            below = child.report
+            for key, field in (
+                ("policy", below.policy),
+                ("strategy", below.strategy),
+                ("reportAfter", below.report_after),
+            ):
+                if field is not None:
+                    value[key] = field
+            if below.children:
+                value["children"] = list(below.children)
+        nodes.append(FlTopologyReportNode.model_validate(value))
+    return FlTopologyReport(
+        nfInstanceId=normalize_nf_instance_id(node.nf_instance_id),
+        policy=policy.as_wire(),
+        strategy=node.strategy,
+        reportAfter=node.report_after,
+        children=nodes or None,
+    )

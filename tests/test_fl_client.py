@@ -810,6 +810,33 @@ BRANCH_TOPOLOGY = {
 }
 
 
+def test_branch_prepares_only_the_children_its_policy_needs_and_reports_the_rest(tmp_path, world):
+    _go, artifacts, server = world
+    server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    leaf = Leaf(tmp_path, artifacts)
+    go = BranchGo(leaf)
+    engine, lower_server = branch_engine(tmp_path, go, leaf, artifacts)
+    spare = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    topology = {
+        **BRANCH_TOPOLOGY,
+        "children": [
+            *BRANCH_TOPOLOGY["children"],
+            {**LEAF_TOPOLOGY, "nfInstanceId": spare, "priority": 1, "enabled": False},
+        ],
+    }
+    try:
+        payload = leaf_preparation(flTopology=topology)
+        engine.create("upper", NwdafMLModelTrainSubsc.model_validate(payload))
+        preparation = go.wait_for(lambda item: item["notifCorreId"] == "prep-a")
+    finally:
+        engine.close()
+        lower_server.close()
+        leaf.engine.close()
+    reported = preparation["flTopologyReport"]["children"]
+    children = {child["nfInstanceId"]: child["status"] for child in reported}
+    assert children == {LEAF_ID: "ACTIVE", spare: "UNCONFIRMED"}
+
+
 def test_branch_runs_one_lower_round_per_upper_round_and_releases_it_on_delete(tmp_path, world):
     _go, artifacts, server = world
     _base_url, base = server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)

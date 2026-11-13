@@ -26,8 +26,8 @@ from py_mtlf.core.fl.artifacts import (
     round_global_metadata,
     weighted_aggregate,
 )
-from py_mtlf.core.fl.candidates import CandidateStatusCause
 from py_mtlf.core.fl.participant import (
+    CandidateStatusCause,
     FLProcedureState,
     Participant,
     ParticipantTarget,

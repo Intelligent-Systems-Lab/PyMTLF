@@ -115,7 +115,7 @@ layers = [
     "admission | client_notify | model_fetch | procedure_table",
     "procedure",
     "training_ops",
-    "participant | round_model_adrf | candidates | publication",
+    "participant | round_model_adrf | publication",
     "workspace | discovery | topology",
     "artifacts",
     "trainer",

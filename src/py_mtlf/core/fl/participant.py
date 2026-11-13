@@ -49,6 +49,15 @@ class FLProcedureState(StrEnum):
     FAILED = "FAILED"
 
 
+class CandidateStatusCause(StrEnum):
+    """Why a participant's preparation failed (statusCause of a topology report child)."""
+
+    RESPONSE_TIMEOUT = "RESPONSE_TIMEOUT"
+    COMMUNICATION_FAILURE = "COMMUNICATION_FAILURE"
+    REQUIREMENTS_NOT_MET = "REQUIREMENTS_NOT_MET"
+    FEATURE_NOT_SUPPORTED = "FEATURE_NOT_SUPPORTED"
+
+
 class PreparationError(RuntimeError):
     """The participants a planner chose did not prepare; timed_out marks a missed deadline."""
 

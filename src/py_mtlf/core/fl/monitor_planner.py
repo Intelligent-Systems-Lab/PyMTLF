@@ -11,9 +11,9 @@ from __future__ import annotations
 from datetime import datetime
 
 from py_mtlf.core.accuracy_policy import ScopeReference
-from py_mtlf.core.fl.candidates import CandidateStatusCause
 from py_mtlf.core.fl.discovery import NodeResolver, NodeRole, tracking_area_keys
 from py_mtlf.core.fl.participant import (
+    CandidateStatusCause,
     ParticipantTarget,
     PreparationError,
     PreparationOutcome,
