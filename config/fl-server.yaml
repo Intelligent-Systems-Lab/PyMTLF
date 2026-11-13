@@ -40,7 +40,6 @@ artifact:
 federated_learning:
   # Temporary per-process and per-round artifacts; these are not completed models.
   workspace_root: "data/fl-workspaces"
-  workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
   # Timeout for discovery, subscription, update, and cleanup HTTP requests.

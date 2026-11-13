@@ -235,7 +235,6 @@ def test_invalid_training_device_is_rejected(value):
     "payload",
     [
         {"workspace_root": ""},
-        {"workspace_ttl_seconds": 0},
         {"artifact_download": {"timeout_seconds": 0}},
         {"artifact_download": {"allowed_origins": ["http://peer.example", "http://peer.example/"]}},
     ],

@@ -8,8 +8,7 @@ import shutil
 import tarfile
 import tempfile
 import threading
-import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -74,27 +73,15 @@ class DownloadedArchive:
 
 
 class FLArtifactReader:
-    def __init__(self, workspace: "FLWorkspace", path: Path, stream: BinaryIO) -> None:
-        self._workspace = workspace
-        self._path = path
+    def __init__(self, stream: BinaryIO) -> None:
         self._stream = stream
-        self._closed = False
 
     def iter_bytes(self, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
         try:
             while chunk := self._stream.read(chunk_size):
                 yield chunk
         finally:
-            self.close()
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
             self._stream.close()
-        finally:
-            self._workspace._release_reader(self._path)
 
 
 class FLWorkspace:
@@ -112,12 +99,8 @@ class FLWorkspace:
         self._downloader = downloader
         self._lock = threading.RLock()
         self._owned_directories: dict[str, set[Path]] = {}
-        self._released_plan_ids: dict[str, float] = {}
-        self._pending_release: set[Path] = set()
-        self._active_readers: dict[Path, int] = {}
 
     def open(self) -> None:
-        self._validate_workspace_root()
         try:
             self._root.mkdir(parents=True, exist_ok=True)
             for child in tuple(self._root.iterdir()):
@@ -126,22 +109,6 @@ class FLWorkspace:
             raise FLWorkspaceError("FL workspace startup cleanup failed") from error
         with self._lock:
             self._owned_directories.clear()
-            self._released_plan_ids.clear()
-            self._pending_release.clear()
-            self._active_readers.clear()
-
-    def cleanup_expired(self) -> None:
-        cutoff = time.time() - self._settings.workspace_ttl_seconds
-        for child in self._root.iterdir() if self._root.exists() else ():
-            if child.name == ".staging":
-                for staged in child.iterdir() if child.is_dir() else ():
-                    if staged.stat().st_mtime < cutoff:
-                        if staged.is_dir():
-                            shutil.rmtree(staged, ignore_errors=True)
-                        else:
-                            staged.unlink(missing_ok=True)
-        with self._lock:
-            self._prune_released_plans_locked()
 
     def download(
         self,
@@ -166,10 +133,50 @@ class FLWorkspace:
         *,
         owner_plan_id: str | None = None,
     ) -> DownloadedArchive:
-        self.cleanup_expired()
+        expected_digest = _artifact_url_digest(url)
+
+        def verify(digest: str, size: int) -> None:
+            if size == 0:
+                raise RuntimeError("FL artifact download is empty")
+            if digest != expected_digest:
+                raise FLArtifactIntegrityError(
+                    "FL artifact downloaded archive digest does not match URL"
+                )
+
+        return self._download(url, process_id, label, owner_plan_id, verify)
+
+    def download_adrf_archive(
+        self,
+        url: str,
+        process_id: str,
+        label: str,
+        *,
+        expected_size: int,
+        owner_plan_id: str | None = None,
+    ) -> DownloadedArchive:
+        """Download an ADRF-owned URL whose path does not expose the source digest."""
+        if expected_size <= 0 or expected_size > self._artifact_settings.max_compressed_bytes:
+            raise RuntimeError("ADRF model size is outside the configured limit")
+
+        def verify(digest: str, size: int) -> None:
+            if size != expected_size:
+                raise FLArtifactIntegrityError(
+                    "ADRF model artifact size does not match the store record"
+                )
+
+        return self._download(url, process_id, label, owner_plan_id, verify)
+
+    def _download(
+        self,
+        url: str,
+        process_id: str,
+        label: str,
+        owner_plan_id: str | None,
+        verify: Callable[[str, int], None],
+    ) -> DownloadedArchive:
+        """Stream url into the workspace, verify its digest and size, and validate the bundle."""
         allowed = set(self._settings.artifact_download.allowed_origins)
-        origin = _origin(url)
-        if allowed and origin not in allowed:
+        if allowed and _origin(url) not in allowed:
             raise RuntimeError("FL artifact origin is not allowed")
         directory = self._root / _safe(process_id) / "downloads"
         directory.mkdir(parents=True, exist_ok=True)
@@ -181,7 +188,6 @@ class FLWorkspace:
         )
         os.close(descriptor)
         temporary = Path(temporary_name)
-        expected_digest = _artifact_url_digest(url)
         digest = hashlib.sha256()
         size = 0
         try:
@@ -195,82 +201,13 @@ class FLWorkspace:
                             raise RuntimeError("FL artifact download exceeds the configured limit")
                         digest.update(chunk)
                         output.write(chunk)
-            if size == 0:
-                raise RuntimeError("FL artifact download is empty")
-            if digest.hexdigest() != expected_digest:
-                raise FLArtifactIntegrityError(
-                    "FL artifact downloaded archive digest does not match URL"
-                )
+            verify(digest.hexdigest(), size)
             validated = self._validate_archive(temporary)
             os.replace(temporary, path)
         except Exception:
             temporary.unlink(missing_ok=True)
             _remove_empty_download_parent(temporary, self._root)
             raise
-        temporary.unlink(missing_ok=True)
-        artifact = ArtifactMetadata(
-            key=expected_digest,
-            size_bytes=size,
-            path=path,
-            url=url,
-        )
-        if owner_plan_id is not None:
-            self._register_owned_directory(owner_plan_id, directory.parent)
-        return DownloadedArchive(metadata=artifact, validated=validated)
-
-    def download_adrf_archive(
-        self,
-        url: str,
-        process_id: str,
-        label: str,
-        *,
-        expected_size: int,
-        owner_plan_id: str | None = None,
-    ) -> DownloadedArchive:
-        """Download an ADRF-owned URL whose path does not expose the source digest."""
-        self.cleanup_expired()
-        allowed = set(self._settings.artifact_download.allowed_origins)
-        origin = _origin(url)
-        if allowed and origin not in allowed:
-            raise RuntimeError("FL artifact origin is not allowed")
-        if expected_size <= 0 or expected_size > self._artifact_settings.max_compressed_bytes:
-            raise RuntimeError("ADRF model size is outside the configured limit")
-        directory = self._root / _safe(process_id) / "downloads"
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{_safe(label)}.tar.gz"
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{_safe(label)}.",
-            suffix=".tar.gz",
-            dir=directory,
-        )
-        os.close(descriptor)
-        temporary = Path(temporary_name)
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            with self._downloader.open(url) as (status_code, chunks):
-                if status_code != 200:
-                    raise RuntimeError(f"ADRF model artifact download failed with {status_code}")
-                with temporary.open("wb") as output:
-                    for chunk in chunks:
-                        size += len(chunk)
-                        if size > self._artifact_settings.max_compressed_bytes:
-                            raise RuntimeError(
-                                "ADRF model artifact download exceeds the configured limit"
-                            )
-                        digest.update(chunk)
-                        output.write(chunk)
-            if size != expected_size:
-                raise FLArtifactIntegrityError(
-                    "ADRF model artifact size does not match the store record"
-                )
-            validated = self._validate_archive(temporary)
-            os.replace(temporary, path)
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            _remove_empty_download_parent(temporary, self._root)
-            raise
-        temporary.unlink(missing_ok=True)
         artifact = ArtifactMetadata(
             key=digest.hexdigest(),
             size_bytes=size,
@@ -282,19 +219,20 @@ class FLWorkspace:
         return DownloadedArchive(metadata=artifact, validated=validated)
 
     def release_plan(self, plan_id: str) -> None:
-        self.cleanup_expired()
         normalized = normalize_plan_id(plan_id)
         plan_directory = self._direct_child(normalized)
         with self._lock:
-            self._prune_released_plans_locked()
-            self._released_plan_ids[normalized] = (
-                time.monotonic() + self._settings.workspace_ttl_seconds
-            )
             directories = self._owned_directories.pop(normalized, set())
-            directories.add(plan_directory)
-            self._pending_release.update(directories)
-        failures = self._release_directories(directories)
-        if failures:
+        directories.add(plan_directory)
+        failed = False
+        for directory in directories:
+            try:
+                self._delete_direct_child(directory)
+            except (OSError, FLWorkspaceError):
+                # A local file that cannot be deleted is logged; it is not retried.
+                logger.warning("FL workspace cleanup failed path=%s", directory, exc_info=True)
+                failed = True
+        if failed:
             raise FLWorkspaceError("FL plan workspace release failed")
 
     def _validate_archive(self, path: Path) -> ValidatedArchive:
@@ -376,7 +314,6 @@ class FLWorkspace:
         metadata: dict[str, object],
         owner_plan_id: str | None = None,
     ) -> FLWorkspaceArtifact:
-        self.cleanup_expired()
         components = _model_components(base, model)
         manifest = _round_manifest(base, metadata)
         contract = validate_fl_artifact_manifest(manifest)
@@ -454,29 +391,6 @@ class FLWorkspace:
             },
         )
 
-    def resolve(
-        self,
-        process_id: str,
-        participant_id: str,
-        round_indicator: int,
-        role: str,
-        digest: str,
-    ) -> Path | None:
-        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
-            return None
-        path = (
-            self._root
-            / _safe(process_id)
-            / _safe(participant_id)
-            / str(round_indicator)
-            / _safe(role)
-            / f"{digest}.tar.gz"
-        )
-        with self._lock:
-            if self._is_pending_release(path):
-                return None
-            return path if path.is_file() else None
-
     def open_artifact(
         self,
         process_id: str,
@@ -495,81 +409,15 @@ class FLWorkspace:
             / _safe(role)
             / f"{digest}.tar.gz"
         )
-        with self._lock:
-            if self._is_pending_release(path):
-                return None
-            try:
-                stream = path.open("rb")
-            except (OSError, FLWorkspaceError):
-                return None
-            self._active_readers[path] = self._active_readers.get(path, 0) + 1
-        return FLArtifactReader(self, path, stream)
+        try:
+            return FLArtifactReader(path.open("rb"))
+        except OSError:
+            return None
 
     def _register_owned_directory(self, plan_id: str, directory: Path) -> None:
         normalized = normalize_plan_id(plan_id)
-        direct_child = self._direct_child(directory.name)
-        if directory.resolve() != direct_child:
-            raise FLWorkspaceError("FL artifact ownership path is not a direct workspace child")
         with self._lock:
-            self._prune_released_plans_locked()
-            released = normalized in self._released_plan_ids
-            if released:
-                self._pending_release.add(direct_child)
-            if direct_child in self._pending_release:
-                error = FLWorkspaceError("FL artifact owner was already released")
-            else:
-                self._owned_directories.setdefault(normalized, set()).add(direct_child)
-                return
-        self._release_directories({direct_child})
-        raise error
-
-    def _prune_released_plans_locked(self) -> None:
-        now = time.monotonic()
-        self._released_plan_ids = {
-            plan_id: deadline
-            for plan_id, deadline in self._released_plan_ids.items()
-            if deadline > now
-        }
-
-    def _release_reader(self, path: Path) -> None:
-        with self._lock:
-            count = self._active_readers.get(path, 0)
-            if count <= 1:
-                self._active_readers.pop(path, None)
-            else:
-                self._active_readers[path] = count - 1
-            ready = {
-                directory
-                for directory in self._pending_release
-                if not self._has_active_reader(directory)
-            }
-        self._release_directories(ready)
-
-    def _release_directories(self, directories: set[Path]) -> set[Path]:
-        failures: set[Path] = set()
-        for directory in directories:
-            with self._lock:
-                if self._has_active_reader(directory):
-                    continue
-            try:
-                self._delete_direct_child(directory)
-            except (OSError, FLWorkspaceError):
-                # A local file that cannot be deleted is logged; it is not retried.
-                logger.warning("FL workspace cleanup failed path=%s", directory, exc_info=True)
-                failures.add(directory)
-                continue
-            with self._lock:
-                self._pending_release.discard(directory)
-        return failures
-
-    def _has_active_reader(self, directory: Path) -> bool:
-        return any(
-            count > 0 and path.is_relative_to(directory)
-            for path, count in self._active_readers.items()
-        )
-
-    def _is_pending_release(self, path: Path) -> bool:
-        return any(path.is_relative_to(directory) for directory in self._pending_release)
+            self._owned_directories.setdefault(normalized, set()).add(directory)
 
     def _direct_child(self, name: str) -> Path:
         child = (self._root / name).resolve()
@@ -586,16 +434,6 @@ class FLWorkspace:
             shutil.rmtree(direct_child)
         else:
             direct_child.unlink(missing_ok=True)
-
-    def _validate_workspace_root(self) -> None:
-        root = self._root.resolve()
-        repository_root = Path(__file__).resolve().parents[3]
-        if (
-            root == Path(root.anchor)
-            or Path.cwd().resolve().is_relative_to(root)
-            or repository_root.is_relative_to(root)
-        ):
-            raise FLWorkspaceError("FL workspace root is unsafe")
 
 
 def _model_components(base: LoadedBundle, model: torch.nn.Module) -> dict[str, bytes]:

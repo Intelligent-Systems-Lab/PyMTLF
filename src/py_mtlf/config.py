@@ -353,7 +353,6 @@ class ExperimentRecordingSettings(FrozenSettings):
 
 class FederatedLearningSettings(FrozenSettings):
     workspace_root: Path = Path("data/fl-workspaces")
-    workspace_ttl_seconds: int = Field(default=3600, gt=0)
     request_timeout_seconds: float = Field(default=300, gt=0, le=3600)
     artifact_download: ArtifactDownloadSettings = ArtifactDownloadSettings()
     server: FLServerSettings | None = None

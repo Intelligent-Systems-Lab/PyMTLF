@@ -38,7 +38,6 @@ artifact:
 federated_learning:
   # Temporary workspace for downloaded global and generated local artifacts.
   workspace_root: "data/fl-workspaces"
-  workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
   # Timeout for outbound callback and supporting HTTP requests.

@@ -1,7 +1,5 @@
 import io
 import os
-import time
-from unittest.mock import Mock
 
 import httpx
 import joblib
@@ -238,31 +236,6 @@ def test_release_plan_removes_all_explicitly_owned_process_directories(tmp_path)
     assert unowned_flat.path.exists()
 
 
-def test_late_worker_cannot_republish_after_plan_release(tmp_path) -> None:
-    root_workspace = workspace(tmp_path / "root", "http://root.example")
-    root_workspace.release_plan(PLAN)
-    with pytest.raises(FLWorkspaceError, match="already released"):
-        root_workspace.publish(
-            process_id="late-process",
-            participant_id=ROOT,
-            round_indicator=0,
-            role="ROUND_INPUT",
-            base=base_bundle(),
-            model=base_bundle().model,
-            metadata={
-                "artifact_role": "ROUND_INPUT",
-                "fl_metadata": {
-                    "ml_corre_id": "late-process",
-                    "round_ind": 0,
-                    "client_training": {"epochs": 1},
-                },
-            },
-            owner_plan_id=PLAN,
-        )
-
-    assert not (tmp_path / "root" / "late-process").exists()
-
-
 def test_open_clears_previous_process_workspace_before_admission(tmp_path) -> None:
     root = tmp_path / "root"
     stale = root / "old-process" / "downloads" / "artifact.tar.gz"
@@ -282,12 +255,11 @@ def test_open_clears_previous_process_workspace_before_admission(tmp_path) -> No
     assert tuple(root.iterdir()) == ()
 
 
-def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(
-    tmp_path,
-    monkeypatch,
-) -> None:
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can delete from a read-only directory")
+def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(tmp_path) -> None:
     root = tmp_path / "root"
-    stale = root / "old-process" / "artifact.tar.gz"
+    stale_directory = root / "old-process"
+    stale = stale_directory / "artifact.tar.gz"
     stale.parent.mkdir(parents=True)
     stale.write_bytes(b"stale")
     root_workspace = FLWorkspace(
@@ -298,59 +270,31 @@ def test_open_fails_instead_of_admitting_with_partially_cleared_workspace(
         "http://root.example",
         ArtifactDownloader(httpx.Client(), 30),
     )
-    monkeypatch.setattr(
-        root_workspace,
-        "_delete_direct_child",
-        Mock(side_effect=OSError("busy")),
-    )
-
-    with pytest.raises(FLWorkspaceError, match="startup cleanup failed"):
-        root_workspace.open()
-
-    assert stale.exists()
+    stale_directory.chmod(0o500)
+    try:
+        with pytest.raises(FLWorkspaceError, match="startup cleanup failed"):
+            root_workspace.open()
+        assert stale.exists()
+    finally:
+        stale_directory.chmod(0o700)
 
 
-def test_cleanup_expired_removes_stale_staging_but_keeps_active_plan(tmp_path) -> None:
-    root_workspace = workspace(tmp_path / "root", "http://root.example")
-    active = publish_owned_round_input(root_workspace, PLAN)
-    staging = tmp_path / "root" / ".staging"
-    staging.mkdir()
-    staged_file = staging / "abandoned.tar.gz"
-    staged_file.write_bytes(b"partial")
-    old = time.time() - 7200
-    os.utime(active.path.parents[3], (old, old))
-    os.utime(staged_file, (old, old))
-
-    root_workspace.cleanup_expired()
-
-    assert active.path.exists()
-    assert not staged_file.exists()
-
-
-def test_open_reader_finishes_after_plan_release_and_new_resolve_is_not_found(tmp_path) -> None:
+def test_an_artifact_opened_before_plan_release_is_still_served_and_new_opens_find_nothing(
+    tmp_path,
+) -> None:
     root_workspace = workspace(tmp_path / "root", "http://root.example")
     artifact = publish_owned_round_input(root_workspace, PLAN)
-    reader = root_workspace.open_artifact(
+    location = (
         artifact.process_id,
         artifact.participant_id,
         artifact.round_indicator,
         artifact.role,
         artifact.digest,
     )
+    reader = root_workspace.open_artifact(*location)
     assert reader is not None
 
     root_workspace.release_plan(PLAN)
 
-    assert artifact.path.exists()
-    assert (
-        root_workspace.resolve(
-            artifact.process_id,
-            artifact.participant_id,
-            artifact.round_indicator,
-            artifact.role,
-            artifact.digest,
-        )
-        is None
-    )
+    assert root_workspace.open_artifact(*location) is None
     assert b"".join(reader.iter_bytes())
-    assert not artifact.path.exists()

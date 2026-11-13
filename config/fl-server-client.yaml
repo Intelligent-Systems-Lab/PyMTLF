@@ -25,7 +25,6 @@ publication:
 
 federated_learning:
   workspace_root: "data/fl-workspaces"
-  workspace_ttl_seconds: 3600
   lifecycle:
     terminal_status_ttl_seconds: 3600
   request_timeout_seconds: 300
