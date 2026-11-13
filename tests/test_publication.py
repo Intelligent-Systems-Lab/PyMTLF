@@ -1,5 +1,4 @@
 import json
-import tarfile
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -38,8 +37,6 @@ from py_mtlf.core.model_records import (
 from py_mtlf.core.seed_catalog import ModelCatalog
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.core.validation_evidence import (
-    HierarchyBranchValidation,
-    HierarchyValidation,
     ValidationSummary,
     WapeComponents,
 )
@@ -52,7 +49,6 @@ from py_mtlf.wire.internal_api import (
 NWDAF_ID = "11111111-1111-4111-8111-111111111111"
 ADRF_ID = "22222222-2222-4222-8222-222222222222"
 CLIENT_ID = "33333333-3333-4333-8333-333333333333"
-LEAF_ID = "44444444-4444-4444-8444-444444444444"
 DIGEST = "a" * 64
 
 
@@ -191,7 +187,7 @@ class PublicationRig:
             },
         )
 
-    def validated_candidate(self, hierarchy: HierarchyValidation | None = None):
+    def validated_candidate(self):
         return ValidatedCandidate(
             process_id="process-a",
             family_key=FAMILY,
@@ -204,7 +200,6 @@ class PublicationRig:
             required_scope_keys=("scope-a",),
             gate_would_accept=True,
             gate_rejection_reasons=(),
-            hierarchy_validation=hierarchy,
         )
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -245,33 +240,10 @@ def rig(tmp_path):
     value.close()
 
 
-def hierarchy_validation() -> HierarchyValidation:
-    return HierarchyValidation(
-        plan_id="55555555-5555-4555-8555-555555555555",
-        branches=(
-            HierarchyBranchValidation(
-                branch_nf_instance_id=CLIENT_ID,
-                subordinate_validation_summaries=(
-                    pending_publication()
-                    .validation_evidence[0]
-                    .model_copy(update={"participant_nf_instance_id": LEAF_ID}),
-                ),
-            ),
-        ),
-    )
+def test_publish_stores_the_final_model_in_adrf_through_go_and_commits_it(rig):
+    expected_consumers = [NWDAF_ID, CLIENT_ID]
 
-
-def final_fl_metadata(model) -> dict:
-    with tarfile.open(model.artifact.path, "r:gz") as archive:
-        return json.load(archive.extractfile("config.json"))["fl_metadata"]
-
-
-@pytest.mark.parametrize("hierarchical", [False, True], ids=("flat", "hierarchical"))
-def test_publish_stores_the_final_model_in_adrf_through_go_and_commits_it(rig, hierarchical):
-    hierarchy = hierarchy_validation() if hierarchical else None
-    expected_consumers = [NWDAF_ID, CLIENT_ID] + ([LEAF_ID] if hierarchical else [])
-
-    model = rig.publication.publish(rig.validated_candidate(hierarchy))
+    model = rig.publication.publish(rig.validated_candidate())
 
     find, store = [r for r in rig.requests if r.url.path == ADRF_MODEL_RECORDS_PATH]
     assert find.url.params["model-unique-ids"] == str(model.model_id)
@@ -285,11 +257,6 @@ def test_publish_stores_the_final_model_in_adrf_through_go_and_commits_it(rig, h
     assert model.adrf_reference.store_trans_id == "store-a"
     (pending,) = rig.state.snapshot().pending_publications
     assert pending.state is PublicationState.CUTOVER_PENDING
-    metadata = final_fl_metadata(model)
-    if hierarchical:
-        assert metadata["hierarchy_validation"] == hierarchy.model_dump(mode="json")
-    else:
-        assert "hierarchy_validation" not in metadata
 
 
 def test_publish_after_a_lost_store_response_finds_the_record_instead_of_reposting(tmp_path):

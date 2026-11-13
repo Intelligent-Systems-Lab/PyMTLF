@@ -17,7 +17,6 @@ from pydantic import (
     model_validator,
 )
 
-from py_mtlf.core.fl_hierarchy import normalize_plan_id
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 
 
@@ -48,60 +47,6 @@ class ValidationSummary(ArtifactContractModel):
     def validate_window(self) -> ValidationSummary:
         if self.end_time <= self.start_time:
             raise ValueError("validation summary end_time must be after start_time")
-        return self
-
-
-class HierarchyBranchValidation(ArtifactContractModel):
-    branch_nf_instance_id: str
-    subordinate_validation_summaries: tuple[ValidationSummary, ...] = Field(min_length=1)
-
-    @field_validator("branch_nf_instance_id")
-    @classmethod
-    def normalize_nf_instance_id(cls, value: str) -> str:
-        return str(UUID(value))
-
-    @model_validator(mode="after")
-    def validate_subordinates(self) -> HierarchyBranchValidation:
-        identifiers = [
-            item.participant_nf_instance_id
-            for item in self.subordinate_validation_summaries
-        ]
-        if identifiers != sorted(identifiers):
-            raise ValueError(
-                "subordinate validation summaries must use canonical NF instance ID ordering"
-            )
-        if len(set(identifiers)) != len(identifiers):
-            raise ValueError("subordinate validation summaries must be unique")
-        if self.branch_nf_instance_id in identifiers:
-            raise ValueError("Branch cannot also be a subordinate validation participant")
-        return self
-
-
-class HierarchyValidation(ArtifactContractModel):
-    plan_id: str
-    branches: tuple[HierarchyBranchValidation, ...] = Field(min_length=1)
-
-    @field_validator("plan_id")
-    @classmethod
-    def validate_plan_id(cls, value: str) -> str:
-        return normalize_plan_id(value)
-
-    @model_validator(mode="after")
-    def validate_topology(self) -> HierarchyValidation:
-        branch_ids = [item.branch_nf_instance_id for item in self.branches]
-        if branch_ids != sorted(branch_ids):
-            raise ValueError("hierarchy validation branches must use canonical ordering")
-        if len(set(branch_ids)) != len(branch_ids):
-            raise ValueError("hierarchy validation branches must be unique")
-        leaf_ids = [
-            summary.participant_nf_instance_id
-            for branch in self.branches
-            for summary in branch.subordinate_validation_summaries
-        ]
-        if len(set(leaf_ids)) != len(leaf_ids):
-            raise ValueError("hierarchy validation Leaves must be globally unique")
-        if set(branch_ids).intersection(leaf_ids):
-            raise ValueError("hierarchy validation Branches and Leaves must be disjoint")
         return self
 
 

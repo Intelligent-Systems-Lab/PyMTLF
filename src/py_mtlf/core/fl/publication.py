@@ -29,7 +29,7 @@ from py_mtlf.core.model_records import (
 )
 from py_mtlf.core.seed_catalog import CatalogModel, FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
-from py_mtlf.core.validation_evidence import HierarchyValidation, ValidationSummary
+from py_mtlf.core.validation_evidence import ValidationSummary
 from py_mtlf.wire.adrf import (
     AllowedConsumer,
     MLModelAddress,
@@ -57,7 +57,6 @@ class ValidatedCandidate:
     required_scope_keys: tuple[str, ...]
     gate_would_accept: bool
     gate_rejection_reasons: tuple[str, ...]
-    hierarchy_validation: HierarchyValidation | None = None
 
 
 class PublicationCoordinator:
@@ -214,7 +213,6 @@ class PublicationCoordinator:
                     gateRejectionReasons=candidate.gate_rejection_reasons,
                 ),
                 validationEvidence=candidate.validation_summaries,
-                hierarchyValidation=candidate.hierarchy_validation,
                 candidatePath=str(candidate.candidate_artifact.path),
                 candidateDigest=candidate.candidate_artifact.key,
                 requiredCutoverScopes=candidate.required_scope_keys,
@@ -276,15 +274,6 @@ class PublicationCoordinator:
                     "validation_summary": [
                         item.model_dump(mode="json") for item in publication.validation_evidence
                     ],
-                    **(
-                        {
-                            "hierarchy_validation": publication.hierarchy_validation.model_dump(
-                                mode="json"
-                            )
-                        }
-                        if publication.hierarchy_validation is not None
-                        else {}
-                    ),
                     "global_gate_accepted": True,
                     "created_at": created_at.isoformat(),
                 },
@@ -623,18 +612,11 @@ class PublicationCoordinator:
 
 
 def _allowed_consumer_ids(publication: PendingPublication, owner_instance_id: str) -> set[str]:
-    """Who may fetch the final model: the owner, the participants and the hierarchy's nodes."""
-    allowed = {
+    """Who may fetch the final model: the owner and the participants."""
+    return {
         owner_instance_id,
         *(item.participant_nf_instance_id for item in publication.participants_and_sample_counts),
     }
-    if publication.hierarchy_validation is not None:
-        for branch in publication.hierarchy_validation.branches:
-            allowed.add(branch.branch_nf_instance_id)
-            allowed.update(
-                item.participant_nf_instance_id for item in branch.subordinate_validation_summaries
-            )
-    return allowed
 
 
 def _recovered_resource_location(

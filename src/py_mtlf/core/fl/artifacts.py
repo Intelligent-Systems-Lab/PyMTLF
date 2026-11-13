@@ -20,7 +20,6 @@ from py_mtlf.core.trainer import LoadedBundle
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.core.validation_evidence import (
     ArtifactContractModel,
-    HierarchyValidation,
     ValidationSummary,
     WapeComponents,
 )
@@ -181,7 +180,6 @@ class FinalModelMetadata(CommonFLMetadata):
     previous_model_unique_id: int | None = Field(default=None, ge=0)
     participants: tuple[ParticipantSample, ...] = Field(min_length=1)
     validation_summary: tuple[ValidationSummary, ...] = Field(min_length=1)
-    hierarchy_validation: HierarchyValidation | None = None
     global_gate_accepted: bool
     created_at: AwareDatetime
 
@@ -199,24 +197,6 @@ class FinalModelMetadata(CommonFLMetadata):
             raise ValueError(
                 "validation summary must cover every participant once in canonical order"
             )
-        if self.hierarchy_validation is not None:
-            branch_ids = tuple(
-                item.branch_nf_instance_id
-                for item in self.hierarchy_validation.branches
-            )
-            if branch_ids != tuple(identifiers):
-                raise ValueError(
-                    "hierarchy validation branches must match final direct participants"
-                )
-            direct = {
-                item.participant_nf_instance_id: item for item in self.validation_summary
-            }
-            for branch in self.hierarchy_validation.branches:
-                _validate_subordinate_validation_summaries(
-                    branch.branch_nf_instance_id,
-                    direct[branch.branch_nf_instance_id],
-                    branch.subordinate_validation_summaries,
-                )
         if not self.global_gate_accepted:
             raise ValueError("FINAL_MODEL requires an accepted global gate")
         return self
