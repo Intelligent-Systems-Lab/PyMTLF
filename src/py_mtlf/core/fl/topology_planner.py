@@ -29,6 +29,7 @@ from py_mtlf.core.fl.candidates import (
 )
 from py_mtlf.core.fl.discovery import FLDiscoveryError, NodeResolver, NodeRole
 from py_mtlf.core.fl.participant import (
+    Participant,
     ParticipantTarget,
     PreparationError,
     PreparationOutcome,
@@ -398,9 +399,8 @@ class TopologyPlanner:
         """Drop the failed Branch; when more rounds follow, start repairing its group."""
         failed = group.active_branch
         confirmed = active_children(group.report)
-        failure = self._required_procedure().remove_participant(failed)
-        if failure:
-            logger.warning("Failed Branch cleanup remains pending nf=%s error=%s", failed, failure)
+        procedure = self._required_procedure()
+        participant = procedure.forget_participant(failed)
         group.pool.fail_relationship(failed, cause=CandidateStatusCause.COMMUNICATION_FAILURE)
         on_failure = self._required_topology().on_branch_failure
         with self._condition:
@@ -411,6 +411,8 @@ class TopologyPlanner:
             group.state = GroupState.BRANCH_REPLACING if replacing else GroupState.UNAVAILABLE
             self._condition.notify_all()
         self._record_topology_acceptance()
+        # The DELETE can wait for the failed node's request timeout, so it runs beside the repair.
+        self._executor.submit(self._delete_branch, procedure, participant)
         if not repair:
             return
         if on_failure == "reparent_leaves_to_root":
@@ -421,6 +423,15 @@ class TopologyPlanner:
             return
         logger.info("Root Branch replacement started failed_nf=%s", failed)
         self._submit(group, "", self._replace_branch, group, failed)
+
+    def _delete_branch(self, procedure: FLProcedure, participant: Participant) -> None:
+        failure = procedure.delete_participant(participant)
+        if failure:
+            logger.warning(
+                "Failed Branch cleanup remains pending nf=%s error=%s",
+                participant.nf_instance_id,
+                failure,
+            )
 
     def _submit(self, group: _Group, leaf_id: str, task, *args) -> None:
         try:

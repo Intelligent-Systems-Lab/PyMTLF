@@ -176,11 +176,19 @@ class FLProcedure:
         return tuple(self._outcome(p) for p in self.participants)
 
     def remove_participant(self, nf_instance_id: str) -> str:
-        """DELETE the participant's subscription and forget it; returns a cleanup failure."""
+        """Forget the participant and DELETE its subscription; returns a cleanup failure."""
+        return self.delete_participant(self.forget_participant(nf_instance_id))
+
+    def forget_participant(self, nf_instance_id: str) -> Participant:
+        """Take the participant out of the table so no later round is dispatched to it."""
         with self._condition:
             participant = self._participants.pop(nf_instance_id, None)
         if participant is None:
             raise KeyError(nf_instance_id)
+        return participant
+
+    def delete_participant(self, participant: Participant) -> str:
+        """DELETE a forgotten participant's subscription; returns a cleanup failure."""
         failure = self._delete(participant) if participant.resource_location else ""
         self._env.unbind(participant.notification_correlation_id)
         return failure
