@@ -26,9 +26,10 @@ from py_mtlf.core.fl.discovery import NodeResolver, NodeRole
 from py_mtlf.core.fl.participant import (
     ParticipantTarget,
     ProcedureSpec,
+    RoundPolicy,
     artifact_metadata,
 )
-from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy
+from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader

@@ -375,19 +375,6 @@ def branch_node(
     )
 
 
-def root_node(
-    topology: TopologyAssignment, group: TopologyBranchGroupAssignment
-) -> FlTopologyNode:
-    """The Root with one group's Branch candidates as children."""
-    return FlTopologyNode(
-        nfInstanceId=topology.root_nf_instance_id,
-        policy=_wire(FlPolicy, topology.policy),
-        strategy=_wire(FlStrategy, topology.strategy),
-        reportAfter=FlReportAfter(count=1, unit="round"),
-        children=[branch_node(group, branch) for branch in group.branches],
-    )
-
-
 def active_children(report: FlTopologyReport | None) -> tuple[str, ...]:
     """The NF instance IDs of the ACTIVE children in a topology report."""
     if report is None:

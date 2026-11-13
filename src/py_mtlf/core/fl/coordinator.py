@@ -35,10 +35,12 @@ from py_mtlf.core.fl.participant import (
     PreparationError,
     PreparationOutcome,
     RoundOutcome,
+    RoundPolicy,
     StartPlan,
     artifact_metadata,
+    select_round,
 )
-from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy, select_round
+from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.round_model_adrf import ModelTransport, RoundModelTransports
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact

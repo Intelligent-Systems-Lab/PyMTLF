@@ -21,8 +21,7 @@ from fl_server_world import (
 
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.artifacts import RoundGlobalArtifact
-from py_mtlf.core.fl.participant import ParticipantTarget
-from py_mtlf.core.fl.procedure import RoundPolicy, select_round
+from py_mtlf.core.fl.participant import ParticipantTarget, RoundPolicy, select_round
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.fl_topology import FlTopologyNode
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress

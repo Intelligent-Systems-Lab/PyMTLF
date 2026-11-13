@@ -19,14 +19,6 @@ from urllib.parse import unquote, urlsplit
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.core.experiment_recording import ExperimentRecorder
-from py_mtlf.core.fl.candidates import (
-    CandidatePool,
-    CandidateStatusCause,
-    EstablishmentIntent,
-    LocalContractDefaults,
-    LocalExecutionRole,
-    resolve_effective_node_contract,
-)
 from py_mtlf.core.fl.discovery import FLDiscoveryError, NodeResolver, NodeRole
 from py_mtlf.core.fl.participant import (
     Participant,
@@ -35,19 +27,22 @@ from py_mtlf.core.fl.participant import (
     PreparationOutcome,
     ProcedureSpec,
     RoundOutcome,
+    RoundPolicy,
     StartPlan,
+    ranked,
 )
-from py_mtlf.core.fl.procedure import FLProcedure, RoundPolicy
+from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.topology import (
     StaticTopology,
+    StaticTopologyBranch,
     StaticTopologyLeaf,
     TopologyAssignment,
     TopologyBranchGroupAssignment,
     active_children,
+    branch_node,
     branch_report_violation,
     leaf_node,
     realized_child,
-    root_node,
 )
 from py_mtlf.core.seed_catalog import CatalogModel
 from py_mtlf.wire.fl_topology import FlTopologyReport
@@ -67,10 +62,11 @@ class GroupState(StrEnum):
 
 @dataclass
 class _Group:
-    """A group with Branch candidates: the pool of candidates and the Branch in service."""
+    """A group with Branch candidates, in the order to try them, and the Branch in service."""
 
     assignment: TopologyBranchGroupAssignment
-    pool: CandidatePool
+    candidates: list[StaticTopologyBranch]
+    next_candidate: int = 0
     active_branch: str = ""
     report: FlTopologyReport | None = None
     location: str = ""
@@ -98,9 +94,9 @@ class _DirectLeaf:
 
 @dataclass(frozen=True)
 class _Attempt:
-    """The Branch candidate a group is establishing: the intent and its target."""
+    """The Branch candidate a group is establishing and its target."""
 
-    intent: EstablishmentIntent
+    nf_instance_id: str
     target: ParticipantTarget
 
 
@@ -157,12 +153,12 @@ class TopologyPlanner:
                 self._leaf_groups.append(assignment)
                 targets.extend(self._leaf_target(assignment, leaf) for leaf in _enabled(assignment))
                 continue
-            contract = resolve_effective_node_contract(
-                root_node(topology, assignment),
-                role=LocalExecutionRole.INTERMEDIATE,
-                defaults=LocalContractDefaults(),
+            enabled = {item.nf_instance_id: item for item in assignment.branches if item.enabled}
+            order = ranked(
+                {nf_id: item.priority for nf_id, item in enabled.items()},
+                topology.policy.selection_method,
             )
-            group = _Group(assignment, CandidatePool(contract))
+            group = _Group(assignment, [enabled[nf_id] for nf_id in order])
             attempt = self._next_branch(group)
             if attempt is None:
                 raise PreparationError("Branch candidate pool is exhausted")
@@ -190,38 +186,32 @@ class TopologyPlanner:
     def _next_branch(self, group: _Group) -> _Attempt | None:
         """The next candidate of the group, resolved through the NRF; None when none is left."""
         spec = self._required_spec()
-        while True:
-            intents = group.pool.next_establishment_intents(1)
-            if not intents:
-                return None
-            intent = intents[0]
+        while group.next_candidate < len(group.candidates):
+            branch = group.candidates[group.next_candidate]
+            group.next_candidate += 1
             self._record(
                 "CANDIDATE_SELECTION",
-                candidateNfInstanceIds=[item.nf_instance_id for item in group.pool.records()],
-                selectedNfInstanceIds=[intent.nf_instance_id],
+                candidateNfInstanceIds=_candidate_ids(group),
+                selectedNfInstanceIds=[branch.nf_instance_id],
             )
             try:
                 resolved = self._resolver.resolve(
-                    nf_instance_id=intent.nf_instance_id,
+                    nf_instance_id=branch.nf_instance_id,
                     role=NodeRole.BRANCH,
                     ml_event=spec.ml_event,
                     model_interoperability=spec.model_interoperability,
                 )
             except FLDiscoveryError:
-                group.pool.complete_establishment(
-                    intent.nf_instance_id,
-                    failure_cause=CandidateStatusCause.COMMUNICATION_FAILURE,
-                )
                 continue
-            intent = group.pool.resolve_establishment_intent(intent, resolved)
             return _Attempt(
-                intent,
+                branch.nf_instance_id,
                 ParticipantTarget(
-                    nf_instance_id=intent.nf_instance_id,
+                    nf_instance_id=branch.nf_instance_id,
                     target=resolved.target,
-                    topology=intent.instruction,
+                    topology=branch_node(group.assignment, branch),
                 ),
             )
+        return None
 
     # Preparation
 
@@ -230,8 +220,8 @@ class TopologyPlanner:
     ) -> None:
         self._procedure = procedure
         for group, attempt in zip(self._groups, self._attempts, strict=True):
-            outcome = _outcome(outcomes, attempt.target.nf_instance_id)
-            while not self._apply_preparation(group, attempt.intent, outcome):
+            outcome = _outcome(outcomes, attempt.nf_instance_id)
+            while not self._apply_preparation(group, attempt.nf_instance_id, outcome):
                 if outcome.resource_location:
                     procedure.remove_participant(outcome.nf_instance_id)
                 attempt = self._next_branch(group)
@@ -272,28 +262,17 @@ class TopologyPlanner:
         return True
 
     def _apply_preparation(
-        self, group: _Group, intent: EstablishmentIntent, outcome: PreparationOutcome
+        self, group: _Group, nf_instance_id: str, outcome: PreparationOutcome
     ) -> bool:
         """Take a prepared Branch into its group; False when the candidate did not prepare."""
         report = outcome.notification.fl_topology_report if outcome.notification else None
         if outcome.failure or report is None:
-            if not group.pool.complete_establishment(
-                intent.nf_instance_id,
-                resource_location=outcome.resource_location,
-                failure_cause=outcome.failure or CandidateStatusCause.REQUIREMENTS_NOT_MET,
-            ):
-                raise RuntimeError("Branch preparation completion became stale")
             return False
-        violation = branch_report_violation(group.assignment, intent.nf_instance_id, report)
+        violation = branch_report_violation(group.assignment, nf_instance_id, report)
         if violation:
             raise PreparationError(violation)
-        if not group.pool.complete_establishment(
-            intent.nf_instance_id, resource_location=outcome.resource_location
-        ):
-            raise RuntimeError("Branch preparation completion became stale")
-        group.pool.attach_child_report(intent.nf_instance_id, report)
         with self._condition:
-            group.active_branch = intent.nf_instance_id
+            group.active_branch = nf_instance_id
             group.report = report.model_copy(deep=True)
             group.location = outcome.resource_location
             group.state = GroupState.ACTIVE
@@ -301,7 +280,7 @@ class TopologyPlanner:
             self._condition.notify_all()
         self._record(
             "EDGE_CONFIRMED",
-            childNfInstanceId=intent.nf_instance_id,
+            childNfInstanceId=nf_instance_id,
             subscriptionId=_subscription_id(outcome.resource_location),
         )
         return True
@@ -309,15 +288,7 @@ class TopologyPlanner:
     # Rounds
 
     def policy(self) -> RoundPolicy:
-        policy = self._required_topology().policy
-        return RoundPolicy(
-            selection_method=policy.selection_method,
-            minimum_available_nodes=policy.minimum_available_nodes,
-            fraction_train=policy.fraction_train,
-            minimum_train_nodes=policy.minimum_train_nodes,
-            accept_failures=policy.accept_failures,
-            minimum_completion_rate=policy.minimum_completion_rate,
-        )
+        return RoundPolicy.from_wire(self._required_topology().policy)
 
     def wait_ready(self) -> None:
         """Wait until the Root's direct children satisfy its policy, while repairs may add more."""
@@ -401,7 +372,6 @@ class TopologyPlanner:
         confirmed = active_children(group.report)
         procedure = self._required_procedure()
         participant = procedure.forget_participant(failed)
-        group.pool.fail_relationship(failed, cause=CandidateStatusCause.COMMUNICATION_FAILURE)
         on_failure = self._required_topology().on_branch_failure
         with self._condition:
             group.active_branch = ""
@@ -464,12 +434,12 @@ class TopologyPlanner:
                 self._record(
                     "REPAIR_SELECTION",
                     childNfInstanceId=failed_branch,
-                    candidateNfInstanceIds=[item.nf_instance_id for item in group.pool.records()],
-                    selectedNfInstanceIds=[attempt.intent.nf_instance_id],
+                    candidateNfInstanceIds=_candidate_ids(group),
+                    selectedNfInstanceIds=[attempt.nf_instance_id],
                 )
                 outcome = procedure.prepare_replacement(attempt.target)
                 self._ensure_open()
-                if self._apply_preparation(group, attempt.intent, outcome):
+                if self._apply_preparation(group, attempt.nf_instance_id, outcome):
                     logger.info(
                         "Root Branch replacement ready replacement_nf=%s", outcome.nf_instance_id
                     )
@@ -588,6 +558,11 @@ class TopologyPlanner:
 
 def _enabled(assignment: TopologyBranchGroupAssignment) -> list[StaticTopologyLeaf]:
     return [leaf for leaf in assignment.leaves if leaf.enabled]
+
+
+def _candidate_ids(group: _Group) -> list[str]:
+    """Every Branch candidate of the group, as the decision records list them."""
+    return sorted(item.nf_instance_id for item in group.assignment.branches)
 
 
 def _outcome(outcomes: tuple[PreparationOutcome, ...], nf_instance_id: str) -> PreparationOutcome:

@@ -9,11 +9,9 @@ and after the rounds belong to the caller: the flat Server, the Root coordinator
 from __future__ import annotations
 
 import logging
-import math
-import random
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -36,6 +34,7 @@ from py_mtlf.core.fl.participant import (
     PreparationOutcome,
     ProcedureSpec,
     RoundOutcome,
+    RoundPolicy,
     Slot,
     creation_request,
     round_patch,
@@ -58,44 +57,6 @@ from py_mtlf.wire.ml_model_training import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class RoundPolicy:
-    """Who is selected each round and when the round counts (TS 23.288 section 6.2C.2.2)."""
-
-    selection_method: str
-    minimum_available_nodes: int
-    fraction_train: float
-    minimum_train_nodes: int
-    accept_failures: bool
-    minimum_completion_rate: float
-
-    @classmethod
-    def all_required(cls, node_count: int) -> RoundPolicy:
-        """Select everyone and accept only if everyone succeeds (B)."""
-        return cls("priority", node_count, 1.0, node_count, False, 1.0)
-
-    def accepts(self, successful: int, selected: int) -> bool:
-        if not self.accept_failures:
-            return successful == selected
-        return successful / selected >= self.minimum_completion_rate
-
-
-def select_round(
-    priorities: Mapping[str, int], policy: RoundPolicy, rng: random.Random | None = None
-) -> tuple[str, ...]:
-    """The participants of one round, by NF instance ID, out of the ACTIVE ones."""
-    count = min(
-        len(priorities),
-        max(math.floor(len(priorities) * policy.fraction_train), policy.minimum_train_nodes),
-    )
-    ordered = sorted(priorities)
-    if policy.selection_method == "priority":
-        ordered.sort(key=lambda nf_id: (-priorities[nf_id], nf_id))
-    else:
-        (rng or random).shuffle(ordered)
-    return tuple(sorted(ordered[:count]))
 
 
 _TIMEOUT = CandidateStatusCause.RESPONSE_TIMEOUT.value

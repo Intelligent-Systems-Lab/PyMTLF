@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import random
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -11,7 +14,7 @@ from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.workspace import FLWorkspaceArtifact
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.features import HIERARCHICAL_FL_ORCHESTRATION_FEATURE, feature_mask
-from py_mtlf.wire.fl_topology import FlTopologyNode
+from py_mtlf.wire.fl_topology import FlPolicy, FlTopologyNode
 from py_mtlf.wire.ml_model import MLEventNotification, MLEventSubscription
 from py_mtlf.wire.ml_model_training import (
     DataAvReq,
@@ -143,6 +146,74 @@ class PreparationOutcome:
     resource_location: str
     notification: NwdafMLModelTrainNotif | None
     failure: str
+
+
+@dataclass(frozen=True)
+class RoundPolicy:
+    """Who is selected each round and when the round counts (TS 23.288 section 6.2C.2.2)."""
+
+    selection_method: str
+    minimum_available_nodes: int
+    fraction_train: float
+    minimum_train_nodes: int
+    accept_failures: bool
+    minimum_completion_rate: float
+
+    @classmethod
+    def all_required(cls, node_count: int) -> RoundPolicy:
+        """Select everyone and accept only if everyone succeeds (B)."""
+        return cls("priority", node_count, 1.0, node_count, False, 1.0)
+
+    @classmethod
+    def from_wire(cls, policy: FlPolicy) -> RoundPolicy:
+        """The values of a topology policy; an unset completion rate means everyone must succeed."""
+        rate = policy.minimum_completion_rate
+        return cls(
+            policy.selection_method,
+            policy.minimum_available_nodes,
+            policy.fraction_train,
+            policy.minimum_train_nodes,
+            policy.accept_failures,
+            1.0 if rate is None else rate,
+        )
+
+    def as_wire(self) -> FlPolicy:
+        return FlPolicy(
+            selectionMethod=self.selection_method,
+            minAvailableNodes=self.minimum_available_nodes,
+            fractionTrain=self.fraction_train,
+            minTrainNodes=self.minimum_train_nodes,
+            acceptFailures=self.accept_failures,
+            minCompletionRate=self.minimum_completion_rate,
+        )
+
+    def accepts(self, successful: int, selected: int) -> bool:
+        if not self.accept_failures:
+            return successful == selected
+        return successful / selected >= self.minimum_completion_rate
+
+
+def ranked(
+    priorities: Mapping[str, int], selection_method: str, rng: random.Random | None = None
+) -> list[str]:
+    """The NF instance IDs in the order a policy prefers them: by priority, or shuffled."""
+    ordered = sorted(priorities)
+    if selection_method == "priority":
+        ordered.sort(key=lambda nf_id: (-priorities[nf_id], nf_id))
+    else:
+        (rng or random).shuffle(ordered)
+    return ordered
+
+
+def select_round(
+    priorities: Mapping[str, int], policy: RoundPolicy, rng: random.Random | None = None
+) -> tuple[str, ...]:
+    """The participants of one round, by NF instance ID, out of the ACTIVE ones."""
+    count = min(
+        len(priorities),
+        max(math.floor(len(priorities) * policy.fraction_train), policy.minimum_train_nodes),
+    )
+    return tuple(sorted(ranked(priorities, policy.selection_method, rng)[:count]))
 
 
 @dataclass(frozen=True)
