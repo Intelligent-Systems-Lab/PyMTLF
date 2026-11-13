@@ -11,7 +11,6 @@ not import a planner: app.py injects one per request (unification design 2.5).
 from __future__ import annotations
 
 import logging
-import random
 import threading
 import time
 from collections.abc import Callable
@@ -234,7 +233,6 @@ class FLCoordinator:
         self._parts = parts
         self._closed_loop = closed_loop
         self._terminal_status_ttl_seconds = terminal_status_ttl_seconds
-        self._random = random.Random()
         self._loader = TrustedBundleLoader()
         self._condition = threading.Condition(threading.RLock())
         self._records: dict[str, _Record] = {}
@@ -455,7 +453,7 @@ class FLCoordinator:
     ) -> RoundOutcome:
         planner.wait_ready()
         policy = planner.policy()
-        selected = select_round(planner.pool(), policy, self._random)
+        selected = select_round(planner.pool(), policy)
         self._set_round_state(record, FLProcedureState.ROUND_DISPATCH, round_indicator)
         round_input = self._parts.workspace.publish_round_input(
             process_id=record.ml_correlation_id,

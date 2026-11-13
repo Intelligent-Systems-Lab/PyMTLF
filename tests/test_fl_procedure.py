@@ -5,7 +5,6 @@ the Server's Create, PATCH and DELETE and notifies the procedure through the tab
 Server's callback route does.
 """
 
-import random
 import threading
 
 import pytest
@@ -264,17 +263,15 @@ def test_select_round_orders_by_priority_and_honours_fraction_and_minimum():
     assert select_round(priorities, RoundPolicy.all_required(4)) == ("a", "b", "c", "d")
 
 
-def test_random_selection_follows_the_policy_counts_and_is_reproducible_with_a_seed():
+def test_random_selection_follows_the_policy_counts_out_of_the_active_participants():
     priorities = {"a": 4, "b": 3, "c": 2, "d": 1}
-    policy = RoundPolicy("random", 4, 0.5, 2, False, 1.0)
 
-    first = select_round(priorities, policy, random.Random(17))
+    chosen = select_round(priorities, RoundPolicy("random", 4, 0.5, 2, False, 1.0))
+    everyone = select_round(priorities, RoundPolicy("random", 1, 1.0, 1, False, 1.0))
 
-    assert first == select_round(priorities, policy, random.Random(17))
-    assert len(first) == 2
-    assert set(first) <= set(priorities)
-    cap = RoundPolicy("random", 1, 1.0, 1, False, 1.0)
-    assert select_round(priorities, cap, random.Random(1)) == ("a", "b", "c", "d")
+    assert len(chosen) == 2
+    assert set(chosen) <= set(priorities)
+    assert everyone == ("a", "b", "c", "d")
 
 
 def test_equal_priorities_are_selected_in_nf_instance_id_order():

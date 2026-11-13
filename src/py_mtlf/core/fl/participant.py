@@ -202,27 +202,23 @@ class RoundPolicy:
         return successful / selected >= self.minimum_completion_rate
 
 
-def ranked(
-    priorities: Mapping[str, int], selection_method: str, rng: random.Random | None = None
-) -> list[str]:
+def ranked(priorities: Mapping[str, int], selection_method: str) -> list[str]:
     """The NF instance IDs in the order a policy prefers them: by priority, or shuffled."""
     ordered = sorted(priorities)
     if selection_method == "priority":
         ordered.sort(key=lambda nf_id: (-priorities[nf_id], nf_id))
     else:
-        (rng or random).shuffle(ordered)
+        random.shuffle(ordered)
     return ordered
 
 
-def select_round(
-    priorities: Mapping[str, int], policy: RoundPolicy, rng: random.Random | None = None
-) -> tuple[str, ...]:
+def select_round(priorities: Mapping[str, int], policy: RoundPolicy) -> tuple[str, ...]:
     """The participants of one round, by NF instance ID, out of the ACTIVE ones."""
     count = min(
         len(priorities),
         max(math.floor(len(priorities) * policy.fraction_train), policy.minimum_train_nodes),
     )
-    return tuple(sorted(ranked(priorities, policy.selection_method, rng)[:count]))
+    return tuple(sorted(ranked(priorities, policy.selection_method)[:count]))
 
 
 @dataclass(frozen=True)

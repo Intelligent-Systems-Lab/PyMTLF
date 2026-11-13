@@ -60,6 +60,10 @@ class _Child:
     cause: str | None = None
     report: FlTopologyReport | None = None
 
+    @property
+    def priority(self) -> int:
+        return self.node.priority or 0
+
     def set(self, status: str, cause: str | None = None) -> None:
         self.status = status
         self.cause = cause
@@ -210,7 +214,7 @@ class BranchWork:
                     procedure,
                     policy,
                     {
-                        nf_id: child.node.priority or 0
+                        nf_id: child.priority
                         for nf_id, child in children.items()
                         if child.status == "ACTIVE"
                     },
@@ -231,7 +235,7 @@ class BranchWork:
     ) -> None:
         """Prepare the children one at a time, best first, until enough of them are ACTIVE."""
         recorder = self._experiment_recorder
-        priorities = {nf_id: children[nf_id].node.priority or 0 for nf_id in targets}
+        priorities = {nf_id: children[nf_id].priority for nf_id in targets}
         order = ranked(priorities, policy.selection_method)
         for nf_id in order:
             active = sum(child.status == "ACTIVE" for child in children.values())
