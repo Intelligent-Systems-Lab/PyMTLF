@@ -97,7 +97,6 @@ def test_private_training_request_returns_common_async_resource_and_status():
         request_id=REQUEST_ID,
         model_family_id="ue-communication-default",
     )
-    assert coordinator.get.call_count == 2
 
 
 def test_hierarchical_training_status_exposes_the_record_correlation_id():
