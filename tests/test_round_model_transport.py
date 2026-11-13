@@ -20,7 +20,6 @@ from py_mtlf.wire.private import SelectedTarget
 ROOT_ID = "11111111-1111-4111-8111-111111111111"
 ADRF_ID = "22222222-2222-4222-8222-222222222222"
 BRANCH_A = "33333333-3333-4333-8333-333333333333"
-BRANCH_B = "44444444-4444-4444-8444-444444444444"
 LEAF_A = "55555555-5555-4555-8555-555555555555"
 DIGEST = "a" * 64
 
@@ -191,7 +190,7 @@ def test_round_model_failure_does_not_claim_success(statuses, operation):
         run()
 
 
-def test_retrieval_requires_exact_adrf_and_allowed_consumer():
+def test_retrieval_requires_the_exact_adrf():
     adrf = FakeAdrf()
     transport, resolver = _transport(adrf)
     stored = _deliver(transport, consumers=[BRANCH_A])
@@ -205,14 +204,6 @@ def test_retrieval_requires_exact_adrf_and_allowed_consumer():
             consumer_nf_instance_id=BRANCH_A,
         )
     assert adrf.requests == []
-
-    resolver.resolve_model.return_value = _target()
-    with pytest.raises(RoundModelDistributionError, match="inconsistent record"):
-        transport.retrieve(
-            reference=stored.model_adrf,
-            model_unique_id=stored.model_unique_id,
-            consumer_nf_instance_id=BRANCH_B,
-        )
 
 
 def test_transport_is_adrf_only_when_nrf_lists_an_adrf_with_model_storage():

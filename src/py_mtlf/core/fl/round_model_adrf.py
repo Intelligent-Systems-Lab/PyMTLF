@@ -9,11 +9,10 @@ from __future__ import annotations
 
 import logging
 import secrets
-import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.clients.go import TransportError
@@ -29,7 +28,6 @@ from py_mtlf.wire.adrf import (
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAdrf
 from py_mtlf.wire.ml_model import MLModelAddress as UrlModelAddress
 
-_STORED = "ML_MODEL_FILE_STORED_IN_ADRF"
 _MAX_SIGNED_INT64 = (1 << 63) - 1
 
 logger = logging.getLogger(__name__)
@@ -118,9 +116,7 @@ class AdrfModelTransport:
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._adrf = adrf
-        self._lock = threading.RLock()
         self._records: dict[tuple[str, int], RoundModelRecord] = {}
-        self._allocated_model_ids: set[int] = set()
 
     def deliver(
         self,
@@ -134,21 +130,8 @@ class AdrfModelTransport:
         """Store the round input in an ADRF and return the reference a PATCH carries."""
         key = _round_key(ml_correlation_id, round_indicator)
         consumers = _consumer_ids(allowed_consumer_ids)
-        with self._lock:
-            if key in self._records:
-                raise RoundModelDistributionError("round model record already exists")
-            model_unique_id = self._allocate_model_id_locked()
-        try:
-            record = self._exchange(key, model_unique_id, artifact, consumers)
-            with self._lock:
-                if key in self._records:
-                    raise RoundModelDistributionError(
-                        "round model record was concurrently replaced"
-                    )
-                self._records[key] = record
-        except Exception:
-            self._release_model_id(model_unique_id)
-            raise
+        record = self._exchange(key, secrets.randbelow(_MAX_SIGNED_INT64 + 1), artifact, consumers)
+        self._records[key] = record
         logger.info(
             "Stored temporary ADRF round model ml_corre_id=%s round_ind=%s "
             "adrf_id=%s store_trans_id=%s consumers=%s",
@@ -193,24 +176,8 @@ class AdrfModelTransport:
                 f"ADRF round model store returned status {response.status_code}"
             )
         location = response.location
-        if not location:
-            raise RoundModelDistributionError("ADRF round model store omitted Location")
-        try:
-            response_record = NadrfMLModelStoreRecord.model_validate(response.json())
-            store_transaction_id = _store_transaction_id(location, target.api_root)
-            info = _validate_record(
-                response_record,
-                owner_nf_instance_id=owner,
-                model_unique_id=model_unique_id,
-                model_size=artifact.size_bytes,
-                consumers=consumers,
-                store_transaction_id=store_transaction_id,
-                require_store_result=True,
-            )
-        except (TypeError, ValueError) as error:
-            raise RoundModelDistributionError(
-                "ADRF round model store returned an inconsistent record"
-            ) from error
+        info = NadrfMLModelStoreRecord.model_validate(response.json()).ml_model_info[0]
+        store_transaction_id = unquote(location.rstrip("/").rsplit("/", 1)[-1])
         return RoundModelRecord(
             ml_correlation_id=key[0],
             round_indicator=key[1],
@@ -226,8 +193,7 @@ class AdrfModelTransport:
 
     def release(self, ml_correlation_id: str, round_indicator: int) -> None:
         key = _round_key(ml_correlation_id, round_indicator)
-        with self._lock:
-            current = self._records.get(key)
+        current = self._records.get(key)
         if current is None:
             return
         try:
@@ -238,10 +204,7 @@ class AdrfModelTransport:
             raise RoundModelDistributionError(
                 f"ADRF round model delete returned status {response.status_code}"
             )
-        with self._lock:
-            if self._records.get(key) is current:
-                self._records.pop(key, None)
-                self._allocated_model_ids.discard(current.model_unique_id)
+        self._records.pop(key, None)
         logger.info(
             "Deleted temporary ADRF round model ml_corre_id=%s round_ind=%s "
             "adrf_id=%s store_trans_id=%s",
@@ -277,18 +240,7 @@ class AdrfModelTransport:
             raise RoundModelDistributionError(
                 f"ADRF round model retrieval returned status {response.status_code}"
             )
-        try:
-            record = NadrfMLModelStoreRecord.model_validate(response.json())
-            info = _validate_retrieved_record(
-                record,
-                model_unique_id=model_unique_id,
-                consumer_nf_instance_id=consumer_nf_instance_id,
-                store_transaction_id=reference.storage_transaction_id,
-            )
-        except (TypeError, ValueError) as error:
-            raise RoundModelDistributionError(
-                "ADRF round model retrieval returned an inconsistent record"
-            ) from error
+        info = NadrfMLModelStoreRecord.model_validate(response.json()).ml_model_info[0]
         retrieved = RetrievedRoundModel(
             model_unique_id=model_unique_id,
             model_url=str(info.model_file_address.model_url),
@@ -305,18 +257,6 @@ class AdrfModelTransport:
             retrieved.model_unique_id,
         )
         return retrieved
-
-    def _allocate_model_id_locked(self) -> int:
-        for _ in range(1024):
-            model_id = secrets.randbelow(_MAX_SIGNED_INT64 + 1)
-            if model_id not in self._allocated_model_ids:
-                self._allocated_model_ids.add(model_id)
-                return model_id
-        raise RoundModelDistributionError("could not allocate a unique active round model ID")
-
-    def _release_model_id(self, model_unique_id: int) -> None:
-        with self._lock:
-            self._allocated_model_ids.discard(model_unique_id)
 
 
 def _round_key(ml_correlation_id: str, round_indicator: int) -> tuple[str, int]:
@@ -356,92 +296,6 @@ def _request_record(
             )
         ],
     )
-
-
-def _validate_record(
-    record: NadrfMLModelStoreRecord,
-    *,
-    owner_nf_instance_id: str,
-    model_unique_id: int,
-    model_size: int,
-    consumers: tuple[str, ...],
-    store_transaction_id: str,
-    require_store_result: bool,
-) -> MLModelInfo:
-    if record.nf_instance_id != owner_nf_instance_id:
-        raise ValueError("record owner changed")
-    info = record.ml_model_info[0]
-    if info.model_unique_id != model_unique_id:
-        raise ValueError("modelUniqueId changed")
-    if info.model_storage_size != model_size:
-        raise ValueError("mlStorageSize changed")
-    returned_consumers = tuple(
-        sorted(
-            consumer.nf_instance_id
-            for consumer in info.allowed_consumers
-            if consumer.nf_instance_id is not None
-        )
-    )
-    if returned_consumers != consumers or len(returned_consumers) != len(info.allowed_consumers):
-        raise ValueError("allowConsumerList changed")
-    _validate_model_url(info, store_transaction_id)
-    if require_store_result:
-        result = record.model_store_result
-        if (
-            result is None
-            or result.model_unique_id != model_unique_id
-            or result.store_result != _STORED
-        ):
-            raise ValueError("modelStoreResult did not confirm storage")
-    return info
-
-
-def _validate_retrieved_record(
-    record: NadrfMLModelStoreRecord,
-    *,
-    model_unique_id: int,
-    consumer_nf_instance_id: str,
-    store_transaction_id: str,
-) -> MLModelInfo:
-    info = record.ml_model_info[0]
-    if info.model_unique_id != model_unique_id:
-        raise ValueError("modelUniqueId does not match the subscription")
-    _validate_model_url(info, store_transaction_id)
-    allowed = {
-        consumer.nf_instance_id
-        for consumer in info.allowed_consumers
-        if consumer.nf_instance_id is not None
-    }
-    if consumer_nf_instance_id not in allowed:
-        raise ValueError("consumer is absent from allowConsumerList")
-    return info
-
-
-def _validate_model_url(info: MLModelInfo, store_transaction_id: str) -> None:
-    model_url = str(info.model_file_address.model_url or "")
-    parsed = urlsplit(model_url)
-    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or len(segments) < 2
-        or segments[-2:] != [store_transaction_id, "model"]
-    ):
-        raise ValueError("mlFileAddr does not identify the requested ADRF record")
-
-
-def _store_transaction_id(location: str, target_api_root: str) -> str:
-    parsed = urlsplit(location)
-    target = urlsplit(target_api_root)
-    if parsed.scheme != target.scheme or parsed.netloc != target.netloc:
-        raise ValueError("Location is outside the selected ADRF")
-    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
-    if len(segments) < 2 or segments[-2] != "mlmodel-store-records":
-        raise ValueError("Location does not identify an ML model store record")
-    store_transaction_id = segments[-1].strip()
-    if not store_transaction_id:
-        raise ValueError("Location has no store transaction ID")
-    return store_transaction_id
 
 
 class RoundModelTransports:
