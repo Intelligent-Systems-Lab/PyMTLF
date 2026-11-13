@@ -1,15 +1,11 @@
 import json
-from unittest.mock import Mock
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from fl_client_world import IMAGE_EVENT, MNIST_INTEROPERABILITY, mnist_shard
-from nwdaf_context import recovering_context_client
 
 from py_mtlf.app import create_app
-from py_mtlf.clients.nwdaf_context import (
-    NwdafContext,
-)
 from py_mtlf.config import FederatedLearningSettings, FLClientSettings, Settings
 
 
@@ -98,20 +94,17 @@ def image_client(settings, tmp_path) -> tuple[Settings, dict]:
     return Settings.model_validate(payload), request
 
 
-def candidate_context() -> Mock:
-    client = Mock()
-    client.get.return_value = NwdafContext(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-        mtlf_endpoint="http://127.0.0.1:9292",
-    )
-    return client
+@pytest.fixture(autouse=True)
+def nwdaf_go(go_context):
+    go_context.nf_instance_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    go_context.api_root = "http://nwdaf.example"
+    return go_context
 
 
 def test_training_create_returns_backend_owned_id_under_go_api_root(settings, tmp_path):
     # Contract section 3.3: the backend generates the ID; Location uses the Go API root.
     configured = candidate_settings(settings, tmp_path)
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         first = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=flat_payload())
         location = first.headers["Location"]
         resource_id = location.rsplit("/", 1)[-1]
@@ -129,15 +122,14 @@ def test_training_create_returns_backend_owned_id_under_go_api_root(settings, tm
         assert duplicate.status_code == 403
 
 
-def test_training_create_creates_nothing_when_go_api_root_is_unavailable(settings, tmp_path):
+def test_training_create_creates_nothing_when_go_api_root_is_unavailable(
+    settings, tmp_path, nwdaf_go
+):
     configured = candidate_settings(settings, tmp_path)
-    context, recover = recovering_context_client(
-        nf_instance_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        api_root="http://nwdaf.example",
-    )
-    with TestClient(create_app(configured, nwdaf_context_client=context)) as client:
+    nwdaf_go.available = False
+    with TestClient(create_app(configured)) as client:
         rejected = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=flat_payload())
-        recover()
+        nwdaf_go.recover()
         # A resource left behind by the rejected request would make this a duplicate (403).
         created = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=flat_payload())
 
@@ -155,7 +147,7 @@ def test_receiving_create_records_actual_subscription_and_rejection(settings, tm
     payload = flat_payload()
     payload["mlCorreId"] = procedure_id
 
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         first = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=payload)
         assert first.status_code == 201
         resource_id = first.headers["location"].rsplit("/", 1)[-1]
@@ -210,7 +202,7 @@ def test_training_requirements_failure_identifies_invalid_parameters(
         ),
     )
     configured = Settings.model_validate(payload)
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         response = client.post(
             "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json={
@@ -247,7 +239,7 @@ def test_training_requirements_failure_identifies_invalid_parameters(
 
 def test_candidate_create_without_feature_is_a_flat_client(settings, tmp_path):
     configured = candidate_settings(settings, tmp_path)
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         flat = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=flat_payload())
         # Feature 3 offered: a Branch request, which this flat-only FL Client cannot serve.
         branch = client.post(
@@ -268,7 +260,7 @@ def test_candidate_retained_result_instruction_is_rejected_atomically(settings, 
     payload = candidate_payload()
     payload["retainedResultReq"] = True
     payload["flTopology"]["children"][0]["retainedResultReq"] = True
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         rejected = client.post(
             "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,
@@ -287,7 +279,7 @@ def test_branch_reporting_after_several_rounds_is_rejected(settings, tmp_path):
     configured = candidate_settings(settings, tmp_path)
     payload = candidate_payload()
     payload["flTopology"]["reportAfter"] = {"count": 2, "unit": "round"}
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         response = client.post(
             "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,
@@ -306,7 +298,7 @@ def test_candidate_nested_validation_reports_alias_path(settings, tmp_path):
         "aggregation": "sampleWeighted",
         "methodParameters": {"proximalMu": 0.01, "unknown": True},
     }
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         response = client.post(
             "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,
@@ -324,7 +316,7 @@ def test_candidate_nested_validation_reports_alias_path(settings, tmp_path):
 
 def test_candidate_patch_is_rejected_when_feature_was_not_negotiated(settings, tmp_path):
     configured, request = image_client(settings, tmp_path)
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         created = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=request)
         response = client.patch(
             created.headers["location"],
@@ -345,7 +337,7 @@ def test_candidate_patch_is_rejected_when_feature_was_not_negotiated(settings, t
 
 def test_candidate_put_is_rejected_when_feature_was_not_negotiated(settings, tmp_path):
     configured, request = image_client(settings, tmp_path)
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         created = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=request)
         replacement = {**request, "suppFeats": "4"}
         replacement["flTopology"]["children"][0]["priority"] = 80
@@ -361,7 +353,7 @@ def test_candidate_receiver_mismatch_is_structured_bad_request(settings, tmp_pat
     configured = candidate_settings(settings, tmp_path)
     payload = candidate_payload()
     payload["flTopology"]["nfInstanceId"] = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-    with TestClient(create_app(configured, nwdaf_context_client=candidate_context())) as client:
+    with TestClient(create_app(configured)) as client:
         response = client.post(
             "/nnwdaf-mlmodeltraining/v1/subscriptions",
             json=payload,

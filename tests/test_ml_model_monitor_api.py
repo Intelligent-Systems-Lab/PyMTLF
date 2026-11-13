@@ -4,7 +4,6 @@ from contextlib import contextmanager
 import pytest
 from fastapi.testclient import TestClient
 from go_stand_in import GoStandIn
-from nwdaf_context import context_client, recovering_context_client
 from polling import wait_until
 
 from py_mtlf.app import create_app
@@ -54,8 +53,9 @@ class CatalogStub:
         return type("Current", (), {"version_key": self.version_key})()
 
 
+@pytest.mark.usefixtures("go_context")
 def test_registration_resource_uses_standard_create_and_delete_semantics(settings):
-    app = create_app(settings, nwdaf_context_client=context_client(api_root="http://go.example"))
+    app = create_app(settings)
     with TestClient(app) as client:
         created = client.post(
             "/nnwdaf-mlmodelmonitor/v1/registrations",
@@ -74,13 +74,13 @@ def test_registration_resource_uses_standard_create_and_delete_semantics(setting
     assert missing.headers["content-type"].startswith("application/problem+json")
 
 
-def test_registration_is_not_created_when_go_api_root_is_unavailable(settings):
-    context, recover = recovering_context_client()
-    app = create_app(settings, nwdaf_context_client=context)
+def test_registration_is_not_created_when_go_api_root_is_unavailable(settings, go_context):
+    go_context.available = False
+    app = create_app(settings)
     with TestClient(app) as client:
         rejected = client.post("/nnwdaf-mlmodelmonitor/v1/registrations", json=registration_body())
         stored_after_rejection = app.state.monitor_registrations.snapshot()
-        recover()
+        go_context.recover()
         created = client.post("/nnwdaf-mlmodelmonitor/v1/registrations", json=registration_body())
 
     assert rejected.status_code == 503
@@ -150,7 +150,7 @@ def active_monitor(settings):
             )
         }
     )
-    app = create_app(settings, nwdaf_context_client=context_client())
+    app = create_app(settings)
     app.state.accuracy_policy = AccuracyPolicy(settings.accuracy_policy, CatalogStub())
     try:
         with TestClient(app) as client:

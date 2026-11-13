@@ -2,14 +2,16 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client, recovering_context_client
 
 from py_mtlf.app import create_app
 from py_mtlf.clients.go import GoApi
 from py_mtlf.clients.model_provision import ModelProvisionClient
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
 from py_mtlf.core.artifacts import ArtifactRepository
+
+pytestmark = pytest.mark.usefixtures("go_context")
 
 
 def _seeded_app(settings, bundle_path):
@@ -35,7 +37,7 @@ def _seeded_app(settings, bundle_path):
         }
     )
     return (
-        create_app(seeded, nwdaf_context_client=context_client()),
+        create_app(seeded),
         artifact,
     )
 
@@ -135,7 +137,7 @@ def test_non_immediate_create_enqueues_notification_and_crud_is_serial(settings,
 
 
 def test_no_matching_seed_never_returns_fake_model_url(settings):
-    app = create_app(settings, nwdaf_context_client=context_client())
+    app = create_app(settings)
     body = _subscription(immediate=True)
     body["mLEventSubscs"][0]["mLEvent"] = "NF_LOAD"
     with TestClient(app) as client:
@@ -149,7 +151,7 @@ def test_no_matching_seed_never_returns_fake_model_url(settings):
 
 
 def test_consumer_supplied_model_notification_is_not_stored_or_echoed(settings):
-    app = create_app(settings, nwdaf_context_client=context_client())
+    app = create_app(settings)
     body = _subscription(immediate=True)
     body["mLEventSubscs"][0]["mLEvent"] = "NF_LOAD"
     body["mLEventNotifs"] = [
@@ -201,16 +203,18 @@ def test_generic_seed_is_reported_once_for_multiple_covered_demands(
     assert len(response.json()["mLEventNotifs"]) == 1
 
 
-def test_provision_subscription_is_not_created_when_go_api_root_is_unavailable(settings):
-    context, recover = recovering_context_client()
-    app = create_app(settings, nwdaf_context_client=context)
+def test_provision_subscription_is_not_created_when_go_api_root_is_unavailable(
+    settings, go_context
+):
+    go_context.available = False
+    app = create_app(settings)
     with TestClient(app) as client:
         rejected = client.post(
             "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=_subscription(immediate=False),
         )
         stored_after_rejection = app.state.provision_store.snapshot()
-        recover()
+        go_context.recover()
         created = client.post(
             "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json=_subscription(immediate=False),
@@ -224,7 +228,7 @@ def test_provision_subscription_is_not_created_when_go_api_root_is_unavailable(s
 
 
 def test_standard_route_validation_is_problem_details_400(settings):
-    with TestClient(create_app(settings, nwdaf_context_client=context_client())) as client:
+    with TestClient(create_app(settings)) as client:
         response = client.post(
             "/nnwdaf-mlmodelprovision/v1/subscriptions",
             json={

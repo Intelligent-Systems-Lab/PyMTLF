@@ -21,7 +21,6 @@ from adrf_fake import (
     three_ue_fake,
 )
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client
 
 from py_mtlf.app import create_app, create_external_app
 from py_mtlf.core.dataset import DatasetJobState
@@ -172,7 +171,7 @@ def test_job_fails_when_adrf_notifies_more_fetch_ids_than_the_job_limit():
 
 
 def test_retrieval_notification_route_is_on_the_external_listener(settings):
-    app = create_app(settings, nwdaf_context_client=context_client())
+    app = create_app(settings)
     notification = {
         "notifCorrId": "unknown",
         "timeStamp": "2026-11-11T09:31:00Z",

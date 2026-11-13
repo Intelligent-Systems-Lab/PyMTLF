@@ -4,9 +4,12 @@ import logging
 import tarfile
 from pathlib import Path
 
+import httpx
 import pytest
 from harness_log_lines import assert_logged
+from nwdaf_context import GoContext
 
+import py_mtlf.app
 from py_mtlf.config import (
     FederatedLearningSettings,
     FLClientSettings,
@@ -122,3 +125,17 @@ def harness_log_lines(request):
         "\n".join(record.getMessage() for record in caplog.get_records("call")),
         *marker.args,
     )
+
+
+@pytest.fixture
+def go_context(monkeypatch) -> GoContext:
+    """Serve the containing NWDAF's context to apps built by create_app in this test."""
+    go = GoContext()
+    monkeypatch.setattr(
+        py_mtlf.app,
+        "http_client",
+        lambda timeout: httpx.Client(
+            transport=httpx.MockTransport(go.handle), follow_redirects=False, timeout=timeout
+        ),
+    )
+    return go

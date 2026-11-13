@@ -1,8 +1,8 @@
 import hashlib
+import os
 
 import pytest
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client
 
 from py_mtlf.app import create_app, create_external_app
 from py_mtlf.core.fl.workspace import FLWorkspaceError
@@ -12,7 +12,6 @@ def test_health_is_ready_after_startup(settings):
     with TestClient(
         create_app(
             settings,
-            nwdaf_context_client=context_client(),
         )
     ) as client:
         assert client.get("/health/live").status_code == 404
@@ -26,7 +25,6 @@ def test_health_is_ready_after_startup(settings):
 def test_app_supports_repeated_startup_and_shutdown(settings):
     app = create_app(
         settings,
-        nwdaf_context_client=context_client(),
     )
 
     for _ in range(2):
@@ -41,7 +39,6 @@ def test_workspace_startup_cleanup_failure_prevents_app_startup(settings):
     stale.chmod(0o500)  # its contents can no longer be removed
     app = create_app(
         settings,
-        nwdaf_context_client=context_client(),
     )
 
     try:
@@ -54,18 +51,16 @@ def test_workspace_startup_cleanup_failure_prevents_app_startup(settings):
         stale.chmod(0o700)
 
 
-def test_readiness_detects_artifact_storage_failure(settings, monkeypatch):
-    app = create_app(
-        settings,
-        nwdaf_context_client=context_client(),
-    )
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_readiness_detects_artifact_storage_failure(settings):
+    app = create_app(settings)
+    root = settings.storage.artifact_root
     with TestClient(app) as client:
-
-        def fail_probe():
-            raise OSError("storage unavailable")
-
-        monkeypatch.setattr(app.state.artifacts, "probe", fail_probe)
-        response = client.get("/health/ready")
+        root.chmod(0o500)  # the artifact store can no longer be written
+        try:
+            response = client.get("/health/ready")
+        finally:
+            root.chmod(0o700)
 
     assert response.status_code == 503
     assert response.json()["artifacts"] == "unavailable"

@@ -3,7 +3,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from nwdaf_context import context_client
 from pydantic import ValidationError
 
 from py_mtlf.app import create_app, create_external_app
@@ -109,7 +108,6 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
     configured = settings.__class__.model_validate(payload)
     app = create_app(
         configured,
-        nwdaf_context_client=context_client(),
     )
 
     with TestClient(app):
@@ -121,7 +119,6 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
 def test_fl_server_owns_model_services(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "server", server=True),
-        nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
         assert app.state.fl_procedures is not None
@@ -145,7 +142,6 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
     workspace = tmp_path / "client"
     app = create_app(
         with_engines(settings, workspace, client=True),
-        nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
         assert app.state.fl_procedures is None
@@ -167,10 +163,10 @@ def test_fl_client_starts_foundation_without_server_coordinators(settings, tmp_p
     assert workspace.is_dir()
 
 
+@pytest.mark.usefixtures("go_context")
 def test_combined_profile_enables_both_fl_engines(settings, tmp_path):
     app = create_app(
         with_engines(settings, tmp_path / "combined", server=True, client=True),
-        nwdaf_context_client=context_client(),
     )
     with TestClient(app) as client:
         assert app.state.fl_procedures is not None
@@ -198,7 +194,6 @@ def test_hierarchy_training_request_api_validates_requests(settings, tmp_path):
     write_topology(topology_path)
     enabled = create_app(
         with_hierarchy(settings, tmp_path / "enabled", topology_path),
-        nwdaf_context_client=context_client(),
     )
 
     with TestClient(enabled), TestClient(create_external_app(enabled)) as client:

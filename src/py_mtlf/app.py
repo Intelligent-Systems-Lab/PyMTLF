@@ -142,7 +142,7 @@ class _Monitoring:
     reconciler: MonitorSubscriptionReconciler
 
 
-def _services(settings: Settings, nwdaf_context_client: NwdafContextClient | None) -> _Services:
+def _services(settings: Settings) -> _Services:
     artifacts = ArtifactRepository(
         settings.storage.artifact_root,
         settings.artifact,
@@ -154,9 +154,7 @@ def _services(settings: Settings, nwdaf_context_client: NwdafContextClient | Non
     provision_store = ProvisionResourceStore(catalog, state_lock)
     http = http_client(settings.containing_nwdaf.request_timeout_seconds)
     go = GoApi(http, settings.containing_nwdaf.internal_api_root)
-    nwdaf_context = nwdaf_context_client or NwdafContextClient(
-        go, settings.containing_nwdaf.request_timeout_seconds
-    )
+    nwdaf_context = NwdafContextClient(go, settings.containing_nwdaf.request_timeout_seconds)
     recording = settings.federated_learning.experiment_recording
     adrf_resolver = AdrfResolver(
         settings.adrf, NrfClient(go, settings.adrf.discovery_timeout_seconds)
@@ -218,12 +216,8 @@ def _services(settings: Settings, nwdaf_context_client: NwdafContextClient | Non
     )
 
 
-def create_app(
-    settings: Settings,
-    *,
-    nwdaf_context_client: NwdafContextClient | None = None,
-) -> FastAPI:
-    services = _services(settings, nwdaf_context_client)
+def create_app(settings: Settings) -> FastAPI:
+    services = _services(settings)
     fl = _federated_learning(settings, services)
     monitoring = _monitoring(settings, services, fl)
     runtime = RuntimeState()
