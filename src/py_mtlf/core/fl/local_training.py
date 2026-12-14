@@ -64,13 +64,9 @@ class LocalTraining:
     def violations(self, value: NwdafMLModelTrainSubsc) -> list[InvalidParameter]:
         violations = self._workload.violations(value.ml_event_subscriptions[0])
         node = value.fl_topology
-        if node is not None and (
-            node.strategy is None or node.report_after is None or node.report_after.unit != "epoch"
-        ):
+        if node is not None and (node.strategy is None or node.report_after is None):
             violations.append(
-                InvalidParameter(
-                    "flTopology", "a training node requires strategy and reportAfter in epochs"
-                )
+                InvalidParameter("flTopology", "a training node requires strategy and reportAfter")
             )
         return violations
 

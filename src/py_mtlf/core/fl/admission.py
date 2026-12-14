@@ -102,24 +102,37 @@ def reject_retained_instruction(value: NwdafMLModelTrainSubsc) -> None:
         raise RequirementsError(violations)
 
 
-def reject_multi_round_branch(value: NwdafMLModelTrainSubsc) -> None:
-    """A Branch reports after exactly one lower round; a larger round count gets 403."""
+def reject_unsupported_instruction(value: NwdafMLModelTrainSubsc) -> None:
+    """Candidate schema sections 5 (rule 18) and 5.1: an instruction this node cannot follow
+    gets 403 instead of being carried out differently. Each receiver checks its own node."""
     node = value.fl_topology
-    if (
-        node is not None
-        and node.children
-        and node.report_after is not None
-        and node.report_after.unit == "round"
-        and node.report_after.count > 1
-    ):
-        raise RequirementsError(
-            [
-                InvalidParameter(
-                    "flTopology.reportAfter",
-                    "Branch reporting after more than one round is not supported",
-                )
-            ]
+    if node is None:
+        return
+    violations: list[InvalidParameter] = []
+    policy = node.policy
+    if policy is not None and policy.selection_method not in {None, "priority", "random"}:
+        violations.append(
+            InvalidParameter("flTopology.policy.selectionMethod", "must be priority or random")
         )
+    if node.strategy is not None and node.strategy.aggregation != "sampleWeighted":
+        violations.append(
+            InvalidParameter("flTopology.strategy.aggregation", "must be sampleWeighted")
+        )
+    report_after = node.report_after
+    unit = "round" if node.children else "epoch"
+    if report_after is not None and report_after.unit != unit:
+        violations.append(
+            InvalidParameter("flTopology.reportAfter.unit", f"must be {unit} for this node")
+        )
+    elif report_after is not None and node.children and report_after.count > 1:
+        violations.append(
+            InvalidParameter(
+                "flTopology.reportAfter",
+                "Branch reporting after more than one round is not supported",
+            )
+        )
+    if violations:
+        raise RequirementsError(violations)
 
 
 def reject_topology_update(topology_present: bool) -> None:

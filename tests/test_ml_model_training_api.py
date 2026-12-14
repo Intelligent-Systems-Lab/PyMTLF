@@ -290,6 +290,40 @@ def test_branch_reporting_after_several_rounds_is_rejected(settings, tmp_path):
     assert response.json()["invalidParams"][0]["param"] == "flTopology.reportAfter"
 
 
+@pytest.mark.parametrize(
+    ("param", "extension"),
+    [
+        ("policy.selectionMethod", {"policy": {"selectionMethod": "vendorSelection"}}),
+        (
+            "strategy.aggregation",
+            {
+                "strategy": {
+                    "method": "fedProx",
+                    "aggregation": "vendorWeighted",
+                    "methodParameters": {"proximalMu": 0.01},
+                }
+            },
+        ),
+        ("reportAfter.unit", {"reportAfter": {"count": 1, "unit": "window"}}),
+    ],
+)
+@pytest.mark.parametrize("has_children", [True, False])
+def test_instruction_the_receiver_cannot_follow_is_rejected(
+    settings, tmp_path, param, extension, has_children
+):
+    """Conformance TOP-09: known to the schema, not executable here, so 403 and no resource."""
+    payload = candidate_payload()
+    payload["flTopology"].update(extension)
+    if not has_children:
+        del payload["flTopology"]["children"]
+    with TestClient(create_app(candidate_settings(settings, tmp_path))) as client:
+        response = client.post("/nnwdaf-mlmodeltraining/v1/subscriptions", json=payload)
+
+    assert response.status_code == 403
+    assert response.json()["cause"] == "ML_MODEL_TRAINING_REQS_NOT_MET"
+    assert [item["param"] for item in response.json()["invalidParams"]] == [f"flTopology.{param}"]
+
+
 def test_candidate_nested_validation_reports_alias_path(settings, tmp_path):
     configured = candidate_settings(settings, tmp_path)
     payload = candidate_payload()

@@ -22,9 +22,9 @@ from py_mtlf.core.dataset import DatasetSnapshot
 from py_mtlf.core.fl.admission import (
     check_validation,
     preparation_violations,
-    reject_multi_round_branch,
     reject_retained_instruction,
     reject_topology_update,
+    reject_unsupported_instruction,
 )
 from py_mtlf.core.fl.artifacts import (
     RoundInputArtifact,
@@ -296,7 +296,7 @@ class FLClientEngine:
         node = value.fl_topology
         if node is not None:
             reject_retained_instruction(value)
-            reject_multi_round_branch(value)
+            reject_unsupported_instruction(value)
             validate_candidate_subscription_receiver(
                 value, self._nwdaf_context.get().nf_instance_id
             )
