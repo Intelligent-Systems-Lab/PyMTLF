@@ -1,9 +1,10 @@
 import logging
 import math
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
@@ -163,6 +164,15 @@ def _bucket_rows(
     return tuple(rows)
 
 
+def _value_rows(
+    timestamped: tuple[tuple[datetime, np.ndarray], ...], feature_count: int
+) -> np.ndarray:
+    """The rows without their timestamps, as one array even when there are none."""
+    if not timestamped:
+        return np.empty((0, feature_count), dtype=np.float64)
+    return np.asarray([item[1] for item in timestamped], dtype=np.float64)
+
+
 class TrainingDatasetBuilder:
     def __init__(self, settings: FittingSettings) -> None:
         self._settings = settings
@@ -207,11 +217,7 @@ class TrainingDatasetBuilder:
         scopes = []
         for scope_key in snapshot.required_scope_keys:
             timestamped = observations.get(scope_key, ())
-            values = (
-                np.asarray([item[1] for item in timestamped], dtype=np.float64)
-                if timestamped
-                else np.empty((0, len(feature_order)), dtype=np.float64)
-            )
+            values = _value_rows(timestamped, len(feature_order))
             scope = self._scope_dataset(
                 scope_key,
                 values,
@@ -259,7 +265,7 @@ class TrainingDatasetBuilder:
         output_indices: tuple[int, ...],
         purge: int,
         *,
-        observation_timestamps: tuple[datetime, ...] = (),
+        observation_timestamps: tuple[datetime, ...],
     ) -> ScopeTrainingData:
         candidate_inputs, candidate_targets = self._windows(
             values,
@@ -267,25 +273,14 @@ class TrainingDatasetBuilder:
             out_seq_len,
             output_indices,
         )
-        retained_count = len(candidate_inputs) - purge
-        if retained_count >= 2:
-            validation_count = max(
-                1,
-                int(math.floor(retained_count * self._settings.validation_ratio)),
-            )
-            validation_count = min(validation_count, retained_count - 1)
-            training_start = validation_count + purge
-            validation_inputs = candidate_inputs[:validation_count]
-            validation_targets = candidate_targets[:validation_count]
-            training_inputs = candidate_inputs[training_start:]
-            training_targets = candidate_targets[training_start:]
-            training_observations = values[training_start:]
-        else:
-            validation_inputs = candidate_inputs[:0]
-            validation_targets = candidate_targets[:0]
-            training_inputs = candidate_inputs
-            training_targets = candidate_targets
-            training_observations = values
+        validation, training = self._split(len(candidate_inputs), purge)
+        training = self._recent(training, observation_timestamps, purge)
+        validation_inputs = candidate_inputs[validation]
+        validation_targets = candidate_targets[validation]
+        training_inputs = candidate_inputs[training.start : training.stop]
+        training_targets = candidate_targets[training.start : training.stop]
+        # The rows of the training windows: each window ends purge rows after it starts.
+        training_observations = values[training.start : training.stop + purge]
         training_eligible = len(training_inputs) > 0
         evaluation_eligible = len(validation_inputs) > 0
         reason = ""
@@ -307,6 +302,37 @@ class TrainingDatasetBuilder:
             evaluation_eligible=evaluation_eligible,
             exclusion_reason=reason,
         )
+
+    def _split(self, count: int, purge: int) -> tuple[np.ndarray, range]:
+        """The validation and the training windows out of count, oldest first.
+
+        Validation is the oldest windows, or half of them from each end. purge windows are left
+        out between validation and training, so that they share no row.
+        """
+        ends = 2 if self._settings.validation_split == "oldest_and_newest" else 1
+        retained = count - ends * purge
+        if retained <= ends:
+            # Too little data for every part to have a window: nothing is left to validate on.
+            return np.arange(0), range(count)
+        per_end = max(1, math.floor(retained * self._settings.validation_ratio / ends))
+        per_end = min(per_end, (retained - 1) // ends)
+        validation = np.arange(per_end)
+        if ends == 1:
+            return validation, range(per_end + purge, count)
+        validation = np.concatenate((validation, np.arange(count - per_end, count)))
+        return validation, range(per_end + purge, count - per_end - purge)
+
+    def _recent(self, training: range, timestamps: tuple[datetime, ...], purge: int) -> range:
+        """The training windows whose rows all lie in the last training_window_seconds of the
+        training rows."""
+        seconds = self._settings.training_window_seconds
+        if seconds is None or not training:
+            return training
+        newest = timestamps[training[-1] + purge]
+        first = bisect_right(
+            timestamps, newest - timedelta(seconds=seconds), training.start, training.stop
+        )
+        return range(first, training.stop)
 
     @staticmethod
     def _windows(

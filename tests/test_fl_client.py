@@ -7,7 +7,10 @@ import json
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import joblib
+import numpy as np
 import pytest
 from adrf_fake import RETRIEVAL, FakeGo, new_coordinator
 from fl_client_world import (
@@ -15,6 +18,7 @@ from fl_client_world import (
     LEAF_ID,
     MNIST_INTEROPERABILITY,
     NODE_ID,
+    SEEDS,
     TRAFFIC_INTEROPERABILITY,
     Artifacts,
     BranchGo,
@@ -31,6 +35,7 @@ from fl_client_world import (
     wait_state,
 )
 from harness_log_lines import assert_logged
+from sklearn.preprocessing import StandardScaler
 
 from py_mtlf.config import NotificationSettings
 from py_mtlf.core.fl.client import FLClientCapacityError, FLClientState
@@ -280,6 +285,61 @@ def test_flat_round_and_final_validation_use_the_prepared_data(tmp_path, world, 
     assert check["fl_metadata"]["evaluation"]["evaluation_stage"] == "FINAL_VALIDATION"
     assert check["fl_metadata"]["evaluation"]["start_time"] == "2026-07-01T00:00:00+00:00"
     assert_logged(caplog.text, "client_local_result_ready", "client_final_validation_ready")
+
+
+def two_input_seed(directory: Path) -> Path:
+    """The traffic seed model taking uplink and downlink volume, twelve rows in."""
+    seed = SEEDS / "initial"
+    directory.mkdir()
+    config = json.loads((seed / "config.json").read_text(encoding="utf-8"))
+    config["model"]["input_size"] = 2
+    config["inference"].update(feature_order=["ul_vol", "dl_vol"], seq_length=12)
+    (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    source = (seed / "model.py").read_text(encoding="utf-8")
+    (directory / "model.py").write_text(source, encoding="utf-8")
+    namespace: dict = {}
+    exec(source, namespace)
+    state = namespace["Model"](
+        **{key: config["model"][key] for key in ("input_size", "output_size", "num_channels")}
+    ).state_dict()
+    weights = np.empty(len(state), dtype=object)
+    weights[:] = [value.numpy() for value in state.values()]
+    np.save(directory / "model.npy", weights, allow_pickle=True)
+    rows = np.log1p(np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 9.0]]))
+    joblib.dump(StandardScaler().fit(rows), directory / "scaler.pkl")
+    return directory
+
+
+def test_a_client_trains_and_validates_a_two_input_model_on_its_configured_split(tmp_path, world):
+    go, artifacts, server = world
+    seed = two_input_seed(tmp_path / "two-input")
+    base_url, base = server.base(str(seed), None, TRAFFIC_INTEROPERABILITY)
+    datasets = new_coordinator(adrf_go())
+    settings = traffic_settings()
+    training = settings.training.model_copy(
+        update={"validation_split": "oldest_and_newest", "training_window_seconds": 30}
+    )
+    settings = settings.model_copy(update={"training": training})
+    engine = client_engine(tmp_path, go, artifacts, settings, datasets=datasets)
+    try:
+        engine.create("sub-a", traffic_preparation(base_url))
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+        round_input = file_model("UE_COMMUNICATION", server.round_input(PROCESS, base, 0))
+        engine.patch("sub-a", round_patch(round_input, 0))
+        result = go.wait_for(lambda item: item.get("roundInd") == 0)
+        wait_state(engine, "sub-a", FLClientState.READY)
+        candidate = file_model("UE_COMMUNICATION", server.round_global(PROCESS, base, 0))
+        engine.patch("sub-a", round_patch(candidate, 1, mLAccChkFlg=True, skipFlInd=True))
+        validation = go.wait_for(lambda item: item.get("roundInd") == 1)
+    finally:
+        engine.close()
+        datasets.shutdown()
+    local = published_manifest(tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
+    # 100 rows a second apart make 88 windows. Three from each end validate; of those left
+    # for training, the ones within 30 s of the newest training row are 19.
+    assert local["fl_metadata"]["training_sample_count"] == 19
+    check = published_manifest(tmp_path, validation["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
+    assert check["fl_metadata"]["evaluation"]["evaluation_sample_count"] == 6
 
 
 def test_flat_round_input_of_another_round_is_terminated_with_the_command_round(tmp_path, world):

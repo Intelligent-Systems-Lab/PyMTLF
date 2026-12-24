@@ -7,7 +7,10 @@ cutover.
 """
 
 import logging
+import re
 import threading
+import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -54,7 +57,14 @@ def intent(*owners: str) -> RetrainIntent:
 class Flat:
     """B's coordinator with the closed loop around it; the policy and publication are mocks."""
 
-    def __init__(self, tmp_path, *, round_count: int = 2, final_validation=None) -> None:
+    def __init__(
+        self,
+        tmp_path,
+        *,
+        round_count: int = 2,
+        final_validation=None,
+        trigger_delay_seconds: float = 0,
+    ) -> None:
         self.policy = Mock()
         self.publication = Mock()
         self.provision_notifications = Mock()
@@ -63,7 +73,10 @@ class Flat:
             tmp_path,
             nodes=(CLIENT_A, CLIENT_B),
             round_count=round_count,
-            orchestration=DEGRADATION_NONE,
+            # A fraction of a second, which the configured integer cannot express.
+            orchestration=DEGRADATION_NONE.model_copy(
+                update={"trigger_delay_seconds": trigger_delay_seconds}
+            ),
             planner_for=lambda resolver: lambda request: MonitorScopePlanner(
                 resolver, request.scopes
             ),
@@ -344,3 +357,49 @@ def test_a_client_failing_the_last_round_ends_the_process_before_validation(flat
         ]
     assert len(flat.rig.world.adrf_requests("POST")) == 2
     assert [client.deleted for client in flat.rig.world.clients.values()] == [1, 1]
+
+
+def accept(flat, caplog) -> str:
+    """Deliver a degradation intent and return the accepted request, which may still wait."""
+    caplog.set_level(logging.INFO)
+    flat.policy.take_intents.return_value = (intent(CLIENT_A, CLIENT_B),)
+    flat.coordinator.accept_policy_intents()
+    return re.search(r"Accepted FL request request_id=(\S+)", caplog.text).group(1)
+
+
+def test_an_accepted_degradation_waits_before_preparing(tmp_path, caplog):
+    flat = Flat(tmp_path, round_count=1, trigger_delay_seconds=0.5)
+    try:
+        accepted_at = datetime.now(UTC)
+        request_id = accept(flat, caplog)
+        flat.policy.reset_mock()
+
+        # A second degradation during the wait is discarded as one during training is.
+        flat.coordinator.accept_policy_intents()
+        assert flat.coordinator.get(request_id).state is FLProcedureState.ACCEPTED
+        assert flat.rig.world.clients[CLIENT_A].creates == []
+        flat.policy.discard_intents.assert_called_once_with()
+        flat.policy.take_intents.assert_not_called()
+
+        assert flat.rig.wait(request_id).state is FLProcedureState.CUTOVER_PENDING
+    finally:
+        flat.close()
+    # The data window is the one up to the end of the wait, not up to the degradation.
+    (create,) = flat.rig.world.clients[CLIENT_A].creates
+    (window,) = create["mLModelTrainInfos"][0]["dataAvReq"]["timeWindows"]
+    assert datetime.fromisoformat(window["stopTime"]) - accepted_at >= timedelta(seconds=0.5)
+
+
+def test_closing_ends_the_wait_after_a_degradation(tmp_path, caplog):
+    flat = Flat(tmp_path, trigger_delay_seconds=3600)
+    request_id = accept(flat, caplog)
+
+    started = time.monotonic()
+    flat.close()
+
+    assert time.monotonic() - started < 5
+    status = flat.coordinator.get(request_id)
+    assert status.state is FLProcedureState.FAILED
+    assert status.failure_cause == "SHUTDOWN"
+    assert flat.rig.world.clients[CLIENT_A].creates == []
+    flat.policy.complete_retrain.assert_called_once_with(FAMILY)

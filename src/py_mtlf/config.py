@@ -142,6 +142,10 @@ class FittingRuntimeSettings(FrozenSettings):
     batch_size: int = Field(default=32, gt=0)
     learning_rate: float = Field(default=0.001, gt=0)
     validation_ratio: float = Field(default=0.10, gt=0, lt=1)
+    # "oldest_and_newest" takes half of validation_ratio from each end of the data.
+    validation_split: Literal["oldest", "oldest_and_newest"] = "oldest"
+    # Train only on rows of the last this many seconds of the training rows; unset trains on all.
+    training_window_seconds: int | None = Field(default=None, gt=0)
     random_seed: int = Field(default=42, ge=0)
 
     @field_validator("device")
@@ -317,6 +321,9 @@ class OrchestrationSettings(FrozenSettings):
 
     trigger: Literal["degradation", "api"]
     topology: Literal["none", "file", "tracking_area"]
+    # How long an accepted degradation waits before preparation, so that data of the degraded
+    # conditions accumulates; read with trigger "degradation" only.
+    trigger_delay_seconds: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def validate_combination(self) -> "OrchestrationSettings":
@@ -327,6 +334,11 @@ class OrchestrationSettings(FrozenSettings):
             raise ValueError(
                 f"orchestration trigger '{self.trigger}' with topology '{self.topology}' "
                 f"is not supported; supported: {supported}"
+            )
+        if self.trigger != "degradation" and "trigger_delay_seconds" in self.model_fields_set:
+            raise ValueError(
+                "federated_learning.orchestration.trigger_delay_seconds is not read by "
+                f"orchestration trigger '{self.trigger}'"
             )
         return self
 

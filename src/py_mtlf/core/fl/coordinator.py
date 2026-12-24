@@ -350,6 +350,7 @@ class FLCoordinator:
     def _run(self, record: _Record) -> None:
         request = record.request
         try:
+            self._wait_trigger_delay(request)
             self._set_state(record, FLProcedureState.PREPARING)
             model = self._model_to_train(request)
             record.base_artifact_key = model.artifact.key
@@ -372,6 +373,13 @@ class FLCoordinator:
             self._fail(record, error)
         finally:
             self._finish(record)
+
+    def _wait_trigger_delay(self, request: TrainingRequest) -> None:
+        """Hold an accepted degradation in ACCEPTED for the configured time, or until close."""
+        delay = self._orchestration.trigger_delay_seconds
+        if delay and request.trigger_source == DEGRADATION:
+            with self._condition:
+                self._condition.wait_for(lambda: self._closing, timeout=delay)
 
     def _model_to_train(self, request: TrainingRequest) -> CatalogModel:
         model = self._parts.catalog.current(request.model_family_id)

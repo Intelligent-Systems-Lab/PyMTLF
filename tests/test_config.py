@@ -494,6 +494,45 @@ def test_consistent_orchestration_loads(payload):
 DEGRADATION = {"server": {}, "orchestration": DEGRADATION_NONE}
 
 
+@pytest.mark.parametrize("orchestration", [DEGRADATION_NONE, DEGRADATION_TRACKING_AREA])
+def test_a_degradation_waits_only_when_configured(orchestration):
+    def delay(values: dict) -> int:
+        payload = {"server": {}, "orchestration": values}
+        return FederatedLearningSettings.model_validate(payload).orchestration.trigger_delay_seconds
+
+    assert delay(orchestration) == 0
+    assert delay({**orchestration, "trigger_delay_seconds": 300}) == 300
+
+
+@pytest.mark.parametrize(
+    ("orchestration", "seconds", "message"),
+    [
+        pytest.param(API_FILE, 0, "not read by orchestration trigger 'api'", id="api"),
+        pytest.param(DEGRADATION_NONE, -1, "greater than or equal to 0", id="negative"),
+    ],
+)
+def test_a_trigger_delay_that_is_not_read_or_negative_is_refused(orchestration, seconds, message):
+    payload = {
+        "server": {},
+        "orchestration": {**orchestration, "trigger_delay_seconds": seconds},
+    }
+    if orchestration is API_FILE:
+        payload["topology"] = TOPOLOGY
+
+    with pytest.raises(ValidationError, match=message):
+        FederatedLearningSettings.model_validate(payload)
+
+
+def test_training_split_settings_default_to_the_oldest_rows_and_all_of_them():
+    defaults = FLClientSettings(training_data={"collection_trigger": "consumer_subscription"})
+
+    assert defaults.training.validation_split == "oldest"
+    assert defaults.training.training_window_seconds is None
+    for values in ({"validation_split": "newest"}, {"training_window_seconds": 0}):
+        with pytest.raises(ValidationError):
+            FittingSettings(**values)
+
+
 @pytest.mark.parametrize(
     "payload",
     [

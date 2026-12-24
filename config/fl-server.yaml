@@ -58,6 +58,9 @@ federated_learning:
     # "tracking_area" groups the monitored scopes' Clients under Branches by tracking area.
     # Supported pairs: degradation with none or tracking_area, api with file.
     topology: "none"
+    # Seconds between an accepted degradation and preparation, so that data of the new
+    # conditions accumulates; trigger "degradation" only.
+    trigger_delay_seconds: 0
   server:
     # Initial preparation deadline offered to every selected Client.
     preparation_timeout_seconds: 300

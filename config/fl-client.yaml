@@ -72,8 +72,13 @@ federated_learning:
       batch_size: 32
       # Adam learning rate for each local fitting round.
       learning_rate: 0.001
-      # Oldest share of retained sliding-window samples used for validation.
+      # Share of the sliding-window samples used for validation.
       validation_ratio: 0.10
+      # "oldest" validates on the oldest samples; "oldest_and_newest" takes half of the
+      # share from each end. No row is shared with training.
+      validation_split: "oldest"
+      # Train only on the last this many seconds of the training rows; null trains on all.
+      training_window_seconds: null
       # Deterministic split, shuffle, and fitting seed.
       random_seed: 42
 

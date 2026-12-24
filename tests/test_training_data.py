@@ -310,3 +310,94 @@ def test_a_scope_without_records_has_empty_rows_of_the_model_features():
 def test_unknown_repeated_or_missing_features_are_refused(features):
     with pytest.raises(TrainingDataError, match="feature order"):
         TrainingDatasetBuilder(FittingSettings()).build(snapshot(), manifest_of(*features))
+
+
+def ramp_snapshot(rows: int, step_seconds: int) -> DatasetSnapshot:
+    """Both scopes' rows step_seconds apart; row i has ul_vol i + 4 and dl_vol i + 6."""
+    value = snapshot()
+    start = value.time_window.start_time
+    items = notification_items(rows, ramp=True)
+    for index, item in enumerate(items):
+        item["timeStamp"] = (start + timedelta(seconds=index * step_seconds)).isoformat()
+    return replace(
+        value,
+        time_window=TimeWindow(
+            startTime=start, stopTime=start + timedelta(seconds=rows * step_seconds)
+        ),
+        records=(
+            upf_record("record-a", "scope-a", items),
+            upf_record("record-b", "scope-b", items),
+        ),
+    )
+
+
+def short_manifest() -> dict[str, object]:
+    """Uplink and downlink volume, twelve rows in."""
+    value = manifest_of("ul_vol", "dl_vol")
+    value["inference"]["seq_length"] = 12
+    return value
+
+
+def row_numbers(inputs, targets) -> set[int]:
+    """The rows that windows of the ramp use; ul_vol of row i is i + 4."""
+    return {int(value) - 4 for value in inputs[:, :, 0].ravel()} | {
+        int(value) - 4 for value in targets[:, 0]
+    }
+
+
+def split_of(rows: int, **settings):
+    builder = TrainingDatasetBuilder(FittingSettings(**settings))
+    return builder.build(ramp_snapshot(rows, 5), short_manifest()).scopes[0]
+
+
+@pytest.mark.parametrize("rows", [39, 62, 600])
+def test_validation_from_both_ends_shares_no_row_with_training(rows):
+    scope = split_of(rows, validation_split="oldest_and_newest")
+
+    validation = row_numbers(scope.validation_inputs, scope.validation_targets)
+    training = row_numbers(scope.training_inputs, scope.training_targets)
+    assert not validation & training
+    # Both ends are validated on, with half of validation_ratio and at least one window each.
+    per_end = max(1, int((rows - 12 - 2 * 12) * 0.10 / 2))
+    assert scope.validation_sample_count == 2 * per_end
+    assert {0, rows - 1} <= validation
+    assert max(row for row in validation if row < min(training)) == 12 + per_end - 1
+    assert min(training) == 12 + per_end
+    assert max(training) == rows - 1 - 12 - per_end
+    assert scope.training_observations[:, 0].tolist() == [row + 4 for row in sorted(training)]
+
+
+def test_the_recent_period_is_counted_back_from_the_newest_training_row():
+    scope = split_of(600, validation_split="oldest_and_newest", training_window_seconds=1200)
+
+    everything = split_of(600, validation_split="oldest_and_newest")
+    newest = max(row_numbers(everything.training_inputs, everything.training_targets))
+    # 1200 s of 5 s rows: 240 rows, which hold 228 windows of twelve rows and their target.
+    assert len(scope.training_observations) == 240
+    assert scope.training_sample_count == 228
+    assert row_numbers(scope.training_inputs, scope.training_targets) == set(
+        range(newest - 239, newest + 1)
+    )
+    # Validation does not move with the training period.
+    assert scope.validation_inputs.tolist() == everything.validation_inputs.tolist()
+
+
+def test_the_recent_period_ends_at_the_newest_row_without_a_newer_validation_part():
+    scope = split_of(600, training_window_seconds=1200)
+
+    assert row_numbers(scope.training_inputs, scope.training_targets) == set(range(360, 600))
+    assert scope.validation_sample_count == split_of(600).validation_sample_count
+
+
+@pytest.mark.parametrize(
+    ("rows", "settings"),
+    [
+        # Three windows are needed around the two purged gaps; 38 rows leave two.
+        pytest.param(38, {"validation_split": "oldest_and_newest"}, id="both-ends"),
+        # Thirteen rows make one window, so a 60 s period holds none.
+        pytest.param(600, {"training_window_seconds": 60}, id="period-shorter-than-a-window"),
+    ],
+)
+def test_too_little_data_for_the_split_fails_the_triggering_scope(rows, settings):
+    with pytest.raises(TrainingDataError, match="triggering scope"):
+        split_of(rows, **settings)

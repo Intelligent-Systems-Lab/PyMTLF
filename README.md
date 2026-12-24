@@ -78,13 +78,19 @@ Tracked profiles are examples and must be adapted for a real deployment:
 | `config/topology/hierarchical-topology.yaml` | Example Root topology, participant policies, FedProx strategy, reporting cadence, and branch-failure action. |
 | `config/topology/single-layer-topology.yaml` | Example topology without a Branch: the Root trains its Leaves directly, with the flat-equivalent Root policy. |
 
-`federated_learning.orchestration` takes two keys:
+`federated_learning.orchestration` takes a `trigger` and a `topology`:
 
 | `trigger` | `topology` | Behavior |
 | --- | --- | --- |
 | `degradation` | `none` | Trains the monitored scopes' Clients on accuracy degradation, then runs final validation, publication, and cutover. |
 | `degradation` | `tracking_area` | As `degradation` with `none`, with the monitored scopes' Clients grouped under Branches by tracking area. |
 | `api` | `file` | Follows the topology file and is triggered through the private API. |
+
+With `trigger: degradation`, `trigger_delay_seconds` (default 0) holds an
+accepted degradation that long before preparation, so that data of the new
+conditions accumulates. The request stays `ACCEPTED`, further degradations are
+discarded as during training, and the requested data window is the one ending
+after the wait. Setting it with `trigger: api` is a startup error.
 
 A process fails to start with any other pair, when
 `federated_learning.topology.config_file` does not match `topology` (`file`
@@ -167,6 +173,16 @@ configuration, weights, Python model definition, and scaler state. The model's
 `dl_vol`, `total_nb_pkts`, `ul_nb_pkts`, `dl_nb_pkts`, `ul_thr`, `dl_thr`,
 `ul_pkt_thr` and `dl_pkt_thr`, each at most once. The rows follow that order, and
 the scaler and `model.input_size` must match it.
+
+Two keys of `client.training` choose the traffic samples:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `validation_split` | `oldest` | `oldest` validates on the oldest `validation_ratio` of the samples. `oldest_and_newest` takes half of that ratio from each end, at least one sample each, and trains on what lies between. |
+| `training_window_seconds` | unset | Train only on samples whose rows all lie in the last this many seconds of the training rows, which end before the newest validation part. Unset trains on all of them. |
+
+With either split the rows of training and validation do not overlap. Too little
+data for both fails the preparation.
 
 MNIST and CIFAR-10 use a shared small-CNN architecture with dataset-specific
 initial weights. Image clients read a deployment-mounted `.npz` file containing
