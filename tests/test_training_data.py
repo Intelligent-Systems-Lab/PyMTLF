@@ -261,3 +261,52 @@ def test_dataset_evidence_identifies_the_traffic_workload_and_counts():
         "training_sample_count",
         "validation_sample_count",
     }
+
+
+def manifest_of(*features: str) -> dict[str, object]:
+    value = manifest()
+    value["model"] = {"input_size": len(features), "output_size": 2}
+    value["inference"] = {**value["inference"], "feature_order": list(features)}
+    return value
+
+
+def test_a_model_may_take_a_subset_of_the_known_features_in_its_own_order():
+    # Observation i of the ramp has ul_vol i + 4 and dl_vol i + 6.
+    dataset = TrainingDatasetBuilder(FittingSettings()).build(
+        snapshot(observations=62, ramp=True), manifest_of("dl_vol", "ul_vol")
+    )
+
+    assert dataset.feature_order == ("dl_vol", "ul_vol")
+    assert dataset.output_fields == ("ul_vol", "dl_vol")
+    assert dataset.output_indices == (1, 0)
+    scope = dataset.scopes[0]
+    assert scope.observations.shape == (62, 2)
+    assert scope.training_inputs.shape == (1, 30, 2)
+    assert scope.training_inputs[0, 0].tolist() == [31 + 6, 31 + 4]
+    assert scope.training_targets[0].tolist() == [61 + 4, 61 + 6]
+
+
+def test_a_scope_without_records_has_empty_rows_of_the_model_features():
+    value = snapshot()
+    value = replace(value, records=value.records[:1])
+
+    empty = TrainingDatasetBuilder(FittingSettings()).build(
+        value, manifest_of("ul_vol", "dl_vol")
+    ).scopes[1]
+
+    assert empty.observations.shape == (0, 2)
+    assert not empty.training_eligible
+
+
+@pytest.mark.parametrize(
+    "features",
+    [
+        ("ul_vol", "dl_vol", "latency"),
+        ("ul_vol", "dl_vol", "ul_vol"),
+        (),
+    ],
+    ids=("unknown", "duplicate", "empty"),
+)
+def test_unknown_repeated_or_missing_features_are_refused(features):
+    with pytest.raises(TrainingDataError, match="feature order"):
+        TrainingDatasetBuilder(FittingSettings()).build(snapshot(), manifest_of(*features))

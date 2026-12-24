@@ -146,15 +146,18 @@ def _notification_items(record: object) -> Iterator[object]:
             yield from notification.get("notificationItems", [])
 
 
-def _bucket_rows(buckets: dict[datetime, _Bucket]) -> tuple[tuple[datetime, np.ndarray], ...]:
-    """One feature row per timestamp, in time order; rows that are not finite and >= 0 drop."""
+def _bucket_rows(
+    buckets: dict[datetime, _Bucket], feature_order: tuple[str, ...]
+) -> tuple[tuple[datetime, np.ndarray], ...]:
+    """One row of the model's features per timestamp, in time order; rows that are not finite
+    and >= 0 drop."""
     rows = []
     for timestamp, bucket in sorted(buckets.items()):
         values = dict(bucket.sums)
         for field in bucket.rate_sums:
             count = bucket.rate_counts[field]
             values[field] = bucket.rate_sums[field] / count if count else 0.0
-        row = np.asarray([values[field] for field in FEATURE_ORDER], dtype=np.float64)
+        row = np.asarray([values[field] for field in feature_order], dtype=np.float64)
         if np.isfinite(row).all() and (row >= 0).all():
             rows.append((timestamp, row))
     return tuple(rows)
@@ -177,7 +180,12 @@ class TrainingDatasetBuilder:
         output_fields = tuple(inference.get("output_fields") or ())
         seq_length = inference.get("seq_length")
         out_seq_len = inference.get("out_seq_len", 1)
-        if feature_order != FEATURE_ORDER:
+        # The model chooses its inputs: any of the known fields, each once, in its own order.
+        if (
+            not feature_order
+            or any(field not in FEATURE_ORDER for field in feature_order)
+            or len(set(feature_order)) != len(feature_order)
+        ):
             raise TrainingDataError("current bundle feature order is not supported")
         if not output_fields or any(field not in feature_order for field in output_fields):
             raise TrainingDataError("current bundle output fields are invalid")
@@ -193,13 +201,17 @@ class TrainingDatasetBuilder:
         if inference.get("preprocessing") != "log1p_standard_scaler":
             raise TrainingDataError("current bundle preprocessing is not supported")
 
-        observations = self._observations(snapshot)
+        observations = self._observations(snapshot, feature_order)
         output_indices = tuple(feature_order.index(field) for field in output_fields)
         purge = seq_length + out_seq_len - 1
         scopes = []
         for scope_key in snapshot.required_scope_keys:
             timestamped = observations.get(scope_key, ())
-            values = tuple(item[1] for item in timestamped)
+            values = (
+                np.asarray([item[1] for item in timestamped], dtype=np.float64)
+                if timestamped
+                else np.empty((0, len(feature_order)), dtype=np.float64)
+            )
             scope = self._scope_dataset(
                 scope_key,
                 values,
@@ -241,7 +253,7 @@ class TrainingDatasetBuilder:
     def _scope_dataset(
         self,
         scope_key: str,
-        observations: tuple[np.ndarray, ...],
+        values: np.ndarray,
         seq_length: int,
         out_seq_len: int,
         output_indices: tuple[int, ...],
@@ -249,11 +261,6 @@ class TrainingDatasetBuilder:
         *,
         observation_timestamps: tuple[datetime, ...] = (),
     ) -> ScopeTrainingData:
-        values = (
-            np.asarray(observations, dtype=np.float64)
-            if observations
-            else np.empty((0, len(FEATURE_ORDER)), dtype=np.float64)
-        )
         candidate_inputs, candidate_targets = self._windows(
             values,
             seq_length,
@@ -311,7 +318,7 @@ class TrainingDatasetBuilder:
         count = len(observations) - seq_length - out_seq_len + 1
         if count <= 0:
             return (
-                np.empty((0, seq_length, len(FEATURE_ORDER)), dtype=np.float64),
+                np.empty((0, seq_length, observations.shape[1]), dtype=np.float64),
                 np.empty((0, out_seq_len * len(output_indices)), dtype=np.float64),
             )
         inputs = []
@@ -330,6 +337,7 @@ class TrainingDatasetBuilder:
     def _observations(
         self,
         snapshot: DatasetSnapshot,
+        feature_order: tuple[str, ...],
     ) -> dict[str, tuple[tuple[datetime, np.ndarray], ...]]:
         scope_buckets: dict[str, dict[datetime, _Bucket]] = defaultdict(dict)
         skipped = _Skipped()
@@ -348,7 +356,8 @@ class TrainingDatasetBuilder:
                 skipped.invalid_measurements,
             )
         return {
-            scope_key: _bucket_rows(buckets) for scope_key, buckets in scope_buckets.items()
+            scope_key: _bucket_rows(buckets, feature_order)
+            for scope_key, buckets in scope_buckets.items()
         }
 
     def _add_item(

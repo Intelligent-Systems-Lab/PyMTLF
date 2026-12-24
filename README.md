@@ -162,7 +162,11 @@ The example topology supports:
 ## Workloads and Model Bundles
 
 UE communication forecasting uses the existing bundle family containing model
-configuration, weights, Python model definition, and scaler state.
+configuration, weights, Python model definition, and scaler state. The model's
+`inference.feature_order` chooses its inputs: any of `total_vol`, `ul_vol`,
+`dl_vol`, `total_nb_pkts`, `ul_nb_pkts`, `dl_nb_pkts`, `ul_thr`, `dl_thr`,
+`ul_pkt_thr` and `dl_pkt_thr`, each at most once. The rows follow that order, and
+the scaler and `model.input_size` must match it.
 
 MNIST and CIFAR-10 use a shared small-CNN architecture with dataset-specific
 initial weights. Image clients read a deployment-mounted `.npz` file containing
