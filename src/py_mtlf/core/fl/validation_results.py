@@ -72,9 +72,7 @@ def _summaries(
         subordinates = metadata.subordinate_validation_summaries or ()
         identifiers = tuple(item.participant_nf_instance_id for item in subordinates)
         if identifiers != participant.reported_children:
-            raise RuntimeError(
-                "Branch final validation subordinate set does not match admission"
-            )
+            raise RuntimeError("Branch final validation subordinate set does not match admission")
         return subordinates
     evaluation = metadata.evaluation
     return (

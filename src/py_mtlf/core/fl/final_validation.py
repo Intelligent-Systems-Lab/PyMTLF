@@ -122,8 +122,7 @@ class FinalValidation:
             )
         }
         scope_keys = {
-            normalize_nf_instance_id(scope.consumer_id): scope.scope_key
-            for scope in request.scopes
+            normalize_nf_instance_id(scope.consumer_id): scope.scope_key for scope in request.scopes
         }
         return self._apply_gate(request, procedure.ml_correlation_id, summaries, scope_keys)
 
