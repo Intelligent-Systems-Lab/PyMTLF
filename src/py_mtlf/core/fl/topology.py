@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import UUID
 
 import yaml
@@ -21,6 +23,7 @@ from py_mtlf.wire.fl_topology import (
     FlTopologyNode,
     FlTopologyReport,
 )
+from py_mtlf.wire.ml_model_training import DCCFEvent
 
 
 class TopologyConfigurationError(ValueError):
@@ -276,6 +279,31 @@ class TopologyAssignment(TopologyContractModel):
     branch_groups: tuple[TopologyBranchGroupAssignment, ...] = Field(min_length=1)
 
 
+@dataclass(frozen=True)
+class DataScope:
+    """What a direct child of the Root is asked to take data from, in place of the model's own."""
+
+    ml_event_filter: dict
+    target_ue: dict | None
+
+
+@dataclass(frozen=True)
+class TopologyPlan:
+    """One process's assignment and the data requirement of its direct children."""
+
+    assignment: TopologyAssignment
+    data_event: DCCFEvent
+    data_scopes: Mapping[str, DataScope] = field(default_factory=dict)  # by direct child
+
+
+class TopologySource(Protocol):
+    """Where a hierarchical process's topology comes from: the file or the tracking areas."""
+
+    def plan(
+        self, *, root_nf_instance_id: str, ml_event: str, model_interoperability: str
+    ) -> TopologyPlan: ...
+
+
 class StaticTopology:
     def __init__(self, topology: StaticTopologyFile) -> None:
         self._topology = topology
@@ -293,6 +321,15 @@ class StaticTopology:
         if not isinstance(raw, dict):
             raise TopologyConfigurationError("static topology must be a YAML mapping")
         return cls(StaticTopologyFile.model_validate(raw))
+
+    def plan(
+        self, *, root_nf_instance_id: str, ml_event: str, model_interoperability: str
+    ) -> TopologyPlan:
+        """The file's assignment; every child is asked for the model's own data."""
+        del model_interoperability
+        return TopologyPlan(
+            self.build(root_nf_instance_id=root_nf_instance_id), DCCFEvent(nwdafEvent=ml_event)
+        )
 
     def build(self, *, root_nf_instance_id: str) -> TopologyAssignment:
         root_id = _normalize_uuid4(root_nf_instance_id, "containing Root NF instance ID")

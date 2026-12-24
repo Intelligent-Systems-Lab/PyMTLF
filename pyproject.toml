@@ -109,7 +109,7 @@ containers = ["py_mtlf.core.fl"]
 exhaustive = true
 layers = [
     "final_validation",
-    "coordinator | topology_planner | monitor_planner | branch | local_training",
+    "coordinator | topology_planner | monitor_planner | tracking_area_topology | branch | local_training",
     "workloads",
     "client",
     "admission | client_notify | model_fetch | procedure_table",

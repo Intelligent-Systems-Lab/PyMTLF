@@ -269,6 +269,9 @@ class DelayPolicySettings(FrozenSettings):
 
 class ClientTrainingSettings(FrozenSettings):
     epochs: int = Field(default=18, gt=0, strict=True)
+    # FedProx mu of every Leaf, unset meaning 0; read with orchestration topology
+    # "tracking_area" only, since a topology file carries its own.
+    proximal_mu: float | None = Field(default=None, ge=0)
 
 
 class FLServerSettings(FrozenSettings):
@@ -298,17 +301,22 @@ class TopologySettings(FrozenSettings):
 
 
 # The (trigger, topology) pairs the top-level coordinator can run.
-SUPPORTED_ORCHESTRATIONS = (("degradation", "none"), ("api", "file"))
+SUPPORTED_ORCHESTRATIONS = (
+    ("degradation", "none"),
+    ("degradation", "tracking_area"),
+    ("api", "file"),
+)
 
 
 class OrchestrationSettings(FrozenSettings):
     """What this NWDAF does at the top: what starts training and where participants come from.
 
-    Topology "none" takes them from the monitored scopes, "file" from the topology file.
+    Topology "none" takes them from the monitored scopes, "file" from the topology file, and
+    "tracking_area" from the monitored scopes grouped under Branches by tracking area.
     """
 
     trigger: Literal["degradation", "api"]
-    topology: Literal["none", "file"]
+    topology: Literal["none", "file", "tracking_area"]
 
     @model_validator(mode="after")
     def validate_combination(self) -> "OrchestrationSettings":
@@ -426,6 +434,14 @@ def _reject_unread_server_keys(
             else "orchestration topology 'file', whose epochs come from the file"
         )
         raise ValueError(f"federated_learning.server.client_training is not read by {reader}")
+    if (
+        "proximal_mu" in server.client_training.model_fields_set
+        and orchestration.topology != "tracking_area"
+    ):
+        raise ValueError(
+            "federated_learning.server.client_training.proximal_mu is not read by "
+            f"orchestration topology '{orchestration.topology}'"
+        )
     if "final_validation" in server.model_fields_set and (
         orchestration is None or orchestration.trigger != "degradation"
     ):

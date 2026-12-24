@@ -62,8 +62,9 @@ from py_mtlf.core.fl.monitor_planner import MonitorScopePlanner
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.publication import PublicationCoordinator
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
-from py_mtlf.core.fl.topology import StaticTopology
+from py_mtlf.core.fl.topology import StaticTopology, TopologySource
 from py_mtlf.core.fl.topology_planner import TopologyPlanner
+from py_mtlf.core.fl.tracking_area_topology import TrackingAreaTopology
 from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.fl.workloads import ImageWorkload, TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
@@ -481,25 +482,43 @@ def _planners(
     fl_settings: FederatedLearningSettings, services: _Services, nodes: NodeResolver
 ) -> Callable[[TrainingRequest], ParticipantPlanner]:
     """The participant planner of the orchestration topology, built anew for every request."""
+    if fl_settings.orchestration.topology == "none":
+
+        def monitor_planner(request: TrainingRequest) -> ParticipantPlanner:
+            return MonitorScopePlanner(nodes, request.scopes)
+
+        return monitor_planner
+    source = _topology_source(fl_settings, nodes)
+
+    def topology_planner(request: TrainingRequest) -> ParticipantPlanner:
+        return TopologyPlanner(
+            topology=source(request),
+            resolver=nodes,
+            nwdaf_context=services.nwdaf_context,
+            recorder=services.recorder,
+        )
+
+    return topology_planner
+
+
+def _topology_source(
+    fl_settings: FederatedLearningSettings, nodes: NodeResolver
+) -> Callable[[TrainingRequest], TopologySource]:
+    """The topology of each request: the file's, or one grouped from the request's scopes."""
     if fl_settings.orchestration.topology == "file":
         if fl_settings.topology is None:
             raise RuntimeError("validated topology configuration is incomplete")
         topology = StaticTopology.load(fl_settings.topology.config_file)
-
-        def planner(request: TrainingRequest) -> ParticipantPlanner:
-            del request
-            return TopologyPlanner(
-                topology=topology,
-                resolver=nodes,
-                nwdaf_context=services.nwdaf_context,
-                recorder=services.recorder,
-            )
-    else:
-
-        def planner(request: TrainingRequest) -> ParticipantPlanner:
-            return MonitorScopePlanner(nodes, request.scopes)
-
-    return planner
+        return lambda request: topology
+    if fl_settings.server is None:
+        raise RuntimeError("validated orchestration configuration is incomplete")
+    training = fl_settings.server.client_training
+    return lambda request: TrackingAreaTopology(
+        nodes,
+        request.scopes,
+        epochs=training.epochs,
+        proximal_mu=training.proximal_mu or 0.0,
+    )
 
 
 def _close_federated_learning(fl: _FederatedLearning, datasets: DatasetCoordinator) -> None:

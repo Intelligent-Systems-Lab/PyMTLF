@@ -1,16 +1,19 @@
-"""TopologyPlanner: the participants of a hierarchical FL process come from the topology file.
+"""TopologyPlanner: the participants of a hierarchical FL process come from a topology source.
 
+The source is the topology file or the grouping of the monitored Leaves by tracking area.
 The Root's direct children are the Branch of each group that has Branches, and the enabled
 Leaves of each group that has none (a single-layer topology, unification design 1.4). A
 Branch that fails a round is replaced by the next candidate of its group, or its Leaves are
 reparented to the Root, in the background: the rounds go on with the children that remain.
-A direct Leaf that fails is dropped and never repaired.
+A direct Leaf that fails is dropped and never repaired. A topology without a failure action
+repairs nothing.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -33,11 +36,12 @@ from py_mtlf.core.fl.participant import (
 )
 from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.topology import (
-    StaticTopology,
+    DataScope,
     StaticTopologyBranch,
     StaticTopologyLeaf,
     TopologyAssignment,
     TopologyBranchGroupAssignment,
+    TopologySource,
     active_children,
     branch_node,
     branch_report_violation,
@@ -45,9 +49,9 @@ from py_mtlf.core.fl.topology import (
     realized_child,
 )
 from py_mtlf.core.seed_catalog import CatalogModel
-from py_mtlf.wire.fl_topology import FlTopologyReport
+from py_mtlf.wire.fl_topology import FlTopologyNode, FlTopologyReport
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
-from py_mtlf.wire.ml_model_training import DCCFEvent
+from py_mtlf.wire.private import SelectedTarget
 
 logger = logging.getLogger(__name__)
 
@@ -104,12 +108,12 @@ class TopologyPlanner:
     def __init__(
         self,
         *,
-        topology: StaticTopology,
+        topology: TopologySource,
         resolver: NodeResolver,
         nwdaf_context: NwdafContextClient,
         recorder: ExperimentRecorder | None,
     ) -> None:
-        self._file = topology
+        self._source = topology
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._recorder = recorder
@@ -119,6 +123,7 @@ class TopologyPlanner:
         )
         self._closed = False
         self._topology: TopologyAssignment | None = None
+        self._data_scopes: Mapping[str, DataScope] = {}
         self._spec: ProcedureSpec | None = None
         self._procedure: FLProcedure | None = None
         self._groups: list[_Group] = []
@@ -134,8 +139,14 @@ class TopologyPlanner:
         descriptor = model.descriptor
         if not descriptor.model_interoperability:
             raise RuntimeError("FL base model has no model interoperability identifier")
-        topology = self._file.build(root_nf_instance_id=self._nwdaf_context.get().nf_instance_id)
+        planned = self._source.plan(
+            root_nf_instance_id=self._nwdaf_context.get().nf_instance_id,
+            ml_event=descriptor.event,
+            model_interoperability=descriptor.model_interoperability,
+        )
+        topology = planned.assignment
         self._topology = topology
+        self._data_scopes = planned.data_scopes
         self._spec = ProcedureSpec(
             ml_correlation_id=ml_correlation_id,
             ml_event=descriptor.event,
@@ -144,7 +155,7 @@ class TopologyPlanner:
             base_model=MLEventNotification(
                 event=descriptor.event, mLFileAddr=MLModelAddress(mLModelUrl=model.artifact.url)
             ),
-            data_event=DCCFEvent(nwdafEvent=descriptor.event),
+            data_event=planned.data_event,
             owner_plan_id=ml_correlation_id,
         )
         targets = []
@@ -177,10 +188,18 @@ class TopologyPlanner:
             ml_event=spec.ml_event,
             model_interoperability=spec.model_interoperability,
         )
+        return self._target(leaf.nf_instance_id, node.target, leaf_node(assignment, leaf))
+
+    def _target(
+        self, nf_instance_id: str, target: SelectedTarget, node: FlTopologyNode
+    ) -> ParticipantTarget:
+        scope = self._data_scopes.get(nf_instance_id)
         return ParticipantTarget(
-            nf_instance_id=leaf.nf_instance_id,
-            target=node.target,
-            topology=leaf_node(assignment, leaf),
+            nf_instance_id=nf_instance_id,
+            target=target,
+            topology=node,
+            ml_event_filter=scope.ml_event_filter if scope else None,
+            target_ue=scope.target_ue if scope else None,
         )
 
     def _next_branch(self, group: _Group) -> _Attempt | None:
@@ -205,10 +224,10 @@ class TopologyPlanner:
                 continue
             return _Attempt(
                 branch.nf_instance_id,
-                ParticipantTarget(
-                    nf_instance_id=branch.nf_instance_id,
-                    target=resolved.target,
-                    topology=branch_node(group.assignment, branch),
+                self._target(
+                    branch.nf_instance_id,
+                    resolved.target,
+                    branch_node(group.assignment, branch),
                 ),
             )
         return None
@@ -371,8 +390,9 @@ class TopologyPlanner:
         failed = group.active_branch
         confirmed = active_children(group.report)
         procedure = self._required_procedure()
-        participant = procedure.forget_participant(failed)
         on_failure = self._required_topology().on_branch_failure
+        # Without a failure action the process fails, and closing it deletes every subscription.
+        participant = None if on_failure is None else procedure.forget_participant(failed)
         with self._condition:
             group.active_branch = ""
             group.report = None
@@ -381,6 +401,8 @@ class TopologyPlanner:
             group.state = GroupState.BRANCH_REPLACING if replacing else GroupState.UNAVAILABLE
             self._condition.notify_all()
         self._record_topology_acceptance()
+        if participant is None:
+            return
         # The DELETE can wait for the failed node's request timeout, so it runs beside the repair.
         self._executor.submit(self._delete_branch, procedure, participant)
         if not repair:

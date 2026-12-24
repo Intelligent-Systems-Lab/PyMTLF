@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from py_mtlf.core.accuracy_policy import ScopeReference
-from py_mtlf.core.fl.discovery import NodeResolver, NodeRole, tracking_area_keys
+from py_mtlf.core.fl.discovery import NodeResolver, NodeRole, scope_tracking_areas
 from py_mtlf.core.fl.participant import (
     CandidateStatusCause,
     ParticipantTarget,
@@ -132,10 +132,3 @@ class MonitorScopePlanner:
 
     def close(self) -> None:
         """Nothing runs in the background."""
-
-
-def scope_tracking_areas(scope: ScopeReference) -> list[dict]:
-    """The TAIs of a scope's network area (or area of interest) as the NRF query lists them."""
-    area = scope.ml_event_filter.get("networkArea") or scope.ml_event_filter.get("aoi") or {}
-    tais = area.get("tais") if isinstance(area, dict) else []
-    return [dict(item) for item in tais or [] if tracking_area_keys([item])]

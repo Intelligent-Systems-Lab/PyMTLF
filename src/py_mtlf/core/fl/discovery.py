@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from py_mtlf.clients.go import TransportError
 from py_mtlf.clients.nrf import DiscoveryError, NrfClient
+from py_mtlf.core.accuracy_policy import ScopeReference
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.core.workloads import IMAGE_MODEL_INTEROPERABILITY
 from py_mtlf.wire.private import SelectedTarget
@@ -58,19 +59,7 @@ class NodeResolver:
         if not model_interoperability.strip():
             raise ValueError("model_interoperability must not be blank")
         profile_interoperability = _profile_interoperability(model_interoperability)
-
-        capability = (
-            "FL_SERVER_AND_CLIENT"
-            if role is NodeRole.BRANCH
-            else "FL_CLIENT"
-        )
-        query_entry: dict[str, object] = {
-            "mlAnalyticsIds": [ml_event],
-            "flCapabilityType": capability,
-            "mlModelInterInfo": {"vendorList": [profile_interoperability]},
-        }
-        if tracking_areas:
-            query_entry["trackingAreaList"] = list(tracking_areas)
+        query_entry = _query_entry(role, ml_event, profile_interoperability, tracking_areas)
         try:
             profiles = _search_result_profiles(
                 self._search(query_entry=query_entry, target_nf_instance_id=nf_id)
@@ -113,11 +102,44 @@ class NodeResolver:
             nf_instance_id=nf_id, role=role, target=targets[0], tracking_areas=served
         )
 
+    def branches(
+        self,
+        *,
+        ml_event: str,
+        model_interoperability: str,
+        tracking_areas: Sequence[dict],
+    ) -> dict[str, frozenset[str]]:
+        """Every REGISTERED Branch for the event and model format, with the TAI keys it serves.
+
+        The NRF matches a profile that shares one TAI with the query, so the caller judges
+        coverage. A profile that serves no TAI is left out.
+        """
+        interoperability = _profile_interoperability(model_interoperability)
+        query_entry = _query_entry(NodeRole.BRANCH, ml_event, interoperability, tracking_areas)
+        found: dict[str, frozenset[str]] = {}
+        try:
+            for profile in _search_result_profiles(self._search(query_entry=query_entry)):
+                if not isinstance(profile, dict):
+                    raise FLDiscoveryError("NRF discovery returned a malformed NF profile")
+                if profile.get("nfStatus") != "REGISTERED":
+                    continue
+                served = _served_areas(
+                    profile,
+                    role=NodeRole.BRANCH,
+                    ml_event=ml_event,
+                    model_interoperability=interoperability,
+                )
+                if served:
+                    found[normalize_nf_instance_id(profile.get("nfInstanceId"))] = served
+        except (TransportError, DiscoveryError, ValueError) as error:
+            raise FLDiscoveryError("NRF discovery of the Branches failed") from error
+        return found
+
     def _search(
         self,
         *,
         query_entry: dict[str, object],
-        target_nf_instance_id: str,
+        target_nf_instance_id: str = "",
     ) -> object:
         params = {
             "target-nf-type": "NWDAF",
@@ -129,8 +151,27 @@ class NodeResolver:
                 sort_keys=True,
             ),
         }
-        params["target-nf-instance-id"] = target_nf_instance_id
+        if target_nf_instance_id:
+            params["target-nf-instance-id"] = target_nf_instance_id
         return self._nrf.search(params)
+
+
+def _query_entry(
+    role: NodeRole,
+    ml_event: str,
+    model_interoperability: str,
+    tracking_areas: Sequence[dict],
+) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "mlAnalyticsIds": [ml_event],
+        "flCapabilityType": (
+            "FL_SERVER_AND_CLIENT" if role is NodeRole.BRANCH else "FL_CLIENT"
+        ),
+        "mlModelInterInfo": {"vendorList": [model_interoperability]},
+    }
+    if tracking_areas:
+        entry["trackingAreaList"] = list(tracking_areas)
+    return entry
 
 
 def _served_areas(
@@ -178,6 +219,13 @@ def tracking_area_keys(areas: Sequence[object]) -> set[str]:
         if mcc and mnc and tac:
             keys.add(f"{mcc}-{mnc}-{tac}")
     return keys
+
+
+def scope_tracking_areas(scope: ScopeReference) -> list[dict]:
+    """The TAIs of a scope's network area (or area of interest) as the NRF query lists them."""
+    area = scope.ml_event_filter.get("networkArea") or scope.ml_event_filter.get("aoi") or {}
+    tais = area.get("tais") if isinstance(area, dict) else []
+    return [dict(item) for item in tais or [] if tracking_area_keys([item])]
 
 
 def _nwdaf_infos(profile: dict) -> tuple[dict, ...]:

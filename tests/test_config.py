@@ -22,6 +22,7 @@ from py_mtlf.config import (
 from py_mtlf.core.fl.topology import StaticTopology
 
 CLIENT = FLClientSettings(training_data={"collection_trigger": "consumer_subscription"})
+DEGRADATION_TRACKING_AREA = {"trigger": "degradation", "topology": "tracking_area"}
 
 
 def test_defaults_use_confirmed_phase_one_values():
@@ -399,6 +400,27 @@ API_FILE = {"trigger": "api", "topology": "file"}
             id="none-with-topology-file",
         ),
         pytest.param(
+            {"server": {}, "orchestration": DEGRADATION_TRACKING_AREA, "topology": TOPOLOGY},
+            "topology 'tracking_area' must not configure federated_learning.topology",
+            id="tracking-area-with-topology-file",
+        ),
+        pytest.param(
+            {
+                "server": {},
+                "orchestration": {"trigger": "api", "topology": "tracking_area"},
+            },
+            "trigger 'api' with topology 'tracking_area' is not supported",
+            id="api-with-tracking-area",
+        ),
+        pytest.param(
+            {
+                "server": {"client_training": {"proximal_mu": 0.01}},
+                "orchestration": DEGRADATION_NONE,
+            },
+            "client_training.proximal_mu is not read by orchestration topology 'none'",
+            id="none-with-proximal-mu",
+        ),
+        pytest.param(
             {"server": {}, "orchestration": API_FILE},
             "topology 'file' requires federated_learning.topology",
             id="file-without-topology-file",
@@ -447,6 +469,16 @@ def test_inconsistent_orchestration_fails_to_load(payload, message):
                 "orchestration": DEGRADATION_NONE,
             },
             id="degradation-reads-epochs-and-final-validation",
+        ),
+        pytest.param(
+            {
+                "server": {
+                    "client_training": {"epochs": 4, "proximal_mu": 0.01},
+                    "final_validation": {},
+                },
+                "orchestration": DEGRADATION_TRACKING_AREA,
+            },
+            id="tracking-area-reads-epochs-and-proximal-mu",
         ),
         pytest.param(
             {"server": {}, "orchestration": API_FILE, "topology": TOPOLOGY},
@@ -533,6 +565,7 @@ def test_unread_settings_are_not_configurable(payload):
         "fl-server-client.yaml",
         "fl-client-image-classification.yaml",
         "fl-server-hierarchy.yaml",
+        "fl-server-tracking-area.yaml",
     ],
 )
 def test_tracked_engine_profiles_are_valid(profile):

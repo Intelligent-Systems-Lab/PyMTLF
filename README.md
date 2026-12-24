@@ -70,6 +70,7 @@ Tracked profiles are examples and must be adapted for a real deployment:
 | File | Purpose |
 | --- | --- |
 | `config/fl-server.yaml` | Flat FL Server triggered by accuracy degradation. |
+| `config/fl-server-tracking-area.yaml` | Hierarchical FL Server triggered by accuracy degradation, grouping the monitored Clients under Branches by tracking area. |
 | `config/fl-client.yaml` | FL Client taking training data from ADRF for the UEs in `tgtRepUe`. |
 | `config/fl-server-client.yaml` | Combined Server and Client engines for an Intermediate node. |
 | `config/fl-server-hierarchy.yaml` | Root-side static hierarchical orchestration with a private manual trigger. |
@@ -82,16 +83,45 @@ Tracked profiles are examples and must be adapted for a real deployment:
 | `trigger` | `topology` | Behavior |
 | --- | --- | --- |
 | `degradation` | `none` | Trains the monitored scopes' Clients on accuracy degradation, then runs final validation, publication, and cutover. |
+| `degradation` | `tracking_area` | As `degradation` with `none`, with the monitored scopes' Clients grouped under Branches by tracking area. |
 | `api` | `file` | Follows the topology file and is triggered through the private API. |
 
 A process fails to start with any other pair, when
 `federated_learning.topology.config_file` does not match `topology` (`file`
-requires it, `none` forbids it), or when the topology file does not load. It also
+requires it, the others forbid it), or when the topology file does not load. It also
 fails to start when a `server` key would never be read:
 `server.client_training` with `topology: file` (epochs come from the topology's
-`report_after`), `server.final_validation` without `trigger: degradation`, and
-either one on a Branch. The FL workspace is temporary and must not overlap
+`report_after`), `server.client_training.proximal_mu` without
+`topology: tracking_area`, `server.final_validation` without
+`trigger: degradation`, and either section on a Branch. The FL workspace is temporary and must not overlap
 durable artifact, publication, model-state, or experiment-record directories.
+
+## Grouping By Tracking Area
+
+With `topology: tracking_area`, every monitored scope of the model family is a
+Leaf, identified by the NF that registered the monitor and located by the TAIs
+of its `networkArea`. The Root asks the NRF for NWDAFs with
+`FL_SERVER_AND_CLIENT` for the same analytics and model format:
+
+| Case | Result |
+| --- | --- |
+| One Branch's profile serves all of the Leaf's TAIs | The Leaf goes under that Branch. |
+| No Branch does, including a Branch that registers no TAI | The Leaf is a direct child of the Root. |
+| More than one does | The training fails. |
+
+Every node must take part and succeed; a failure fails the training and nothing
+is repaired. Every Leaf trains `server.client_training.epochs` epochs per round
+with FedProx (`proximal_mu`) and sample-weighted aggregation.
+
+The data requirement uses standard fields. The Root asks a Branch for the UPF
+`USER_DATA_USAGE_TRENDS` of its Leaves' TAIs and UE group, so the Leaves of one
+Branch must agree on `tgtUe` and on the event filter apart from `networkArea`.
+A Branch forwards the requirement and time window, limiting
+`networkArea.tais` for each child to the TAIs its NRF profile serves. A Leaf
+trains on the ADRF records whose `networkArea` equals the one it was asked for.
+
+A run that has a Branch does not yet complete: a Branch does not forward final
+validation, so the process ends as failed after its last round.
 
 ## Hierarchical FL Contract
 

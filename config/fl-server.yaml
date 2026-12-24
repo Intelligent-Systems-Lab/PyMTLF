@@ -54,8 +54,9 @@ federated_learning:
     # "degradation" trains on accuracy degradation; "api" trains on the private
     # training-request API.
     trigger: "degradation"
-    # "none" trains the monitored scopes' Clients; "file" follows federated_learning.topology.
-    # Supported pairs: degradation with none, api with file.
+    # "none" trains the monitored scopes' Clients; "file" follows federated_learning.topology;
+    # "tracking_area" groups the monitored scopes' Clients under Branches by tracking area.
+    # Supported pairs: degradation with none or tracking_area, api with file.
     topology: "none"
   server:
     # Initial preparation deadline offered to every selected Client.

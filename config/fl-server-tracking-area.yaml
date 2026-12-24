@@ -1,0 +1,135 @@
+# Root of a hierarchical FL Server triggered by accuracy degradation. The monitored scopes'
+# Clients are grouped under the Branches that the NRF lists for their tracking areas; a
+# Branch runs config/fl-server-client.yaml and a Leaf config/fl-client.yaml.
+server:
+  # Interface to listen on. Use 0.0.0.0 only when peers must reach this process.
+  binding_host: "127.0.0.1"
+  # HTTP listen port for this PyMTLF process.
+  port: 9092
+
+# Listener for connections that do not pass through Go: model downloads
+# and the testbed training trigger. Go's backend endpoint points at server.
+external_server:
+  binding_host: "127.0.0.1"
+  port: 9192
+  # Address other NFs use to reach this listener.
+  base_url: "http://127.0.0.1:9192"
+
+containing_nwdaf:
+  internal_api_root: "http://127.0.0.1:8091"
+  request_timeout_seconds: 40
+
+storage:
+  # Immutable, content-addressed completed-model bundles.
+  artifact_root: "data/artifacts"
+model_state:
+  # Durable completed-model catalog and latest-model state.
+  directory: "data/model-state"
+publication:
+  # Restart-safe ADRF publication checkpoints.
+  directory: "data/publications"
+  request_timeout_seconds: 300
+  retry_interval_seconds: 2
+  retry_max_interval_seconds: 30
+
+artifact:
+  max_compressed_bytes: 268435456
+  max_extracted_bytes: 1073741824
+  max_single_file_bytes: 536870912
+  max_entries: 32
+
+federated_learning:
+  # Temporary per-process and per-round artifacts; these are not completed models.
+  workspace_root: "data/fl-workspaces"
+  lifecycle:
+    terminal_status_ttl_seconds: 3600
+  # Timeout for discovery, subscription, update, and cleanup HTTP requests.
+  request_timeout_seconds: 300
+  artifact_download:
+    # Trusted Branch and Client origins from which round-local bundles may be downloaded.
+    # The Leaves' profiles must trust this Root too: they download the base model from it.
+    allowed_origins:
+      - "http://127.0.0.1:9193"
+      - "http://127.0.0.1:9194"
+    timeout_seconds: 300
+  orchestration:
+    # "degradation" trains on accuracy degradation; "api" trains on the private
+    # training-request API.
+    trigger: "degradation"
+    # "none" trains the monitored scopes' Clients; "file" follows federated_learning.topology;
+    # "tracking_area" groups the monitored scopes' Clients under Branches by tracking area.
+    # Supported pairs: degradation with none or tracking_area, api with file.
+    topology: "tracking_area"
+  server:
+    # Initial preparation deadline offered to every selected Client.
+    preparation_timeout_seconds: 300
+    # Historical data interval requested from each Branch and Client during preparation.
+    preparation_data_window_seconds: 3600
+    # Deadline offered for each fitting round and final validation round.
+    round_timeout_seconds: 300
+    # Number of FedAvg fitting rounds; final validation is an additional round.
+    round_count: 2
+    # What every Leaf is told: local dataset passes per fitting round (its reportAfter) and
+    # the FedProx proximal term (unset means 0).
+    client_training:
+      epochs: 18
+      proximal_mu: 0.01
+    delay_policy:
+      # Maximum Client-requested deadline extensions accepted per operation.
+      max_extensions: 1
+      # Maximum seconds granted by one accepted extension.
+      max_extension_seconds: 300
+    final_validation:
+      # false logs validation results but still permits candidate promotion.
+      enforce_performance_gate: false
+      # Per-scope WAPE regression allowed when the gate is enabled.
+      max_scope_wape_regression: 0.02
+
+model_provision:
+  seed_models:
+    - family_id: "ue-communication-default"
+      model_id: 1
+      artifact_key: "5b11c450bc11d0d41474ad5a720d473e59ba2e9c41f2a321b83384e12593db7f"
+      event: "UE_COMMUNICATION"
+      event_filter: {}
+      target_ue: null
+      model_interoperability: "001122"
+      use_case_context: ""
+
+notification:
+  # Delivery policy for Model Provision notifications.
+  request_timeout_seconds: 40
+  initial_backoff_seconds: 0.2
+  max_backoff_seconds: 2
+
+model_monitor:
+  report_period_seconds: 90
+  # Cancel the monitor after two missed periods plus a 30-second grace window.
+  missed_report_threshold: 2
+  watchdog_grace_seconds: 30
+  request_timeout_seconds: 40
+  discovery_timeout_seconds: 40
+  retry_interval_seconds: 1
+  retry_max_interval_seconds: 30
+
+accuracy_policy:
+  enabled: true
+  reference_buffer_size: 12
+  min_reference_samples: 5
+  min_std: 0.14
+  fixed_floor: 0.05
+  z_score_threshold: 1.3
+  decision_window_size: 5
+  required_hits: 3
+  scope_state_ttl_seconds: 600
+
+adrf:
+  # ADRF is always discovered through Go.
+  discovery_timeout_seconds: 40
+  request_timeout_seconds: 120
+  retry_initial_backoff_seconds: 2
+  retry_max_backoff_seconds: 30
+
+log:
+  # Allowed values: "DEBUG", "INFO", "WARNING", "ERROR", or "CRITICAL".
+  level: "INFO"
