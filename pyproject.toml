@@ -112,7 +112,7 @@ layers = [
     "coordinator | topology_planner | monitor_planner | tracking_area_topology | branch | local_training",
     "workloads",
     "client",
-    "admission | client_notify | model_fetch | procedure_table",
+    "admission | client_notify | model_fetch | procedure_table | validation_results",
     "procedure",
     "training_ops",
     "participant | round_model_adrf | publication",

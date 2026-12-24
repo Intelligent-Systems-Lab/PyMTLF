@@ -134,6 +134,11 @@ child to the TAIs that child's NRF profile serves. A child that serves none of
 them fails the Branch preparation; a filter without `networkArea` is forwarded
 unchanged.
 
+A Branch also serves final validation (`mLAccChkFlg` and `skipFlInd`): it sends
+the same `PATCH`, with the model reference unchanged, to its children and answers
+once all of them succeeded. Its `ACCURACY_CHECK` result carries the summed error
+and actual values and `subordinate_validation_summaries`, one per child.
+
 Each direct parent-child edge has its own `subscriptionId` and `notifCorreId`.
 `mlCorreId` correlates the edge-local resources that belong to one hierarchical
 procedure. `roundInd` remains local to the Model Training relationship that

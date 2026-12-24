@@ -60,7 +60,7 @@ def preparation_violations(
 
 
 def check_validation(value: NwdafMLModelTrainSubsc, *, prepared: bool) -> None:
-    """Final validation (B-S9) needs the inputs that preparation froze."""
+    """Final validation (B-S9) needs what preparation established; the LocalWork says so."""
     violations: list[InvalidParameter] = []
     if value.ml_accuracy_check_flag is not True:
         violations.append(InvalidParameter("mLAccChkFlg", "must be true for final validation"))

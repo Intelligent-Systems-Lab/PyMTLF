@@ -21,7 +21,7 @@ from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.artifacts import (
     LocalResultExpectation,
     RoundLocalResultType,
-    accepted_sample_count,
+    accepted_local_result,
     check_round_input,
     round_global_metadata,
     weighted_aggregate,
@@ -45,7 +45,7 @@ from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.features import HIERARCHICAL_FL_ORCHESTRATION_FEATURE, includes_feature
-from py_mtlf.wire.fl_topology import FlTopologyReport, require_candidate_feature
+from py_mtlf.wire.fl_topology import require_candidate_feature
 from py_mtlf.wire.ml_model import MLEventNotification
 from py_mtlf.wire.ml_model_training import (
     MLTrainReportInfo,
@@ -107,7 +107,14 @@ class FLProcedure:
             return tuple(self._participants[key] for key in sorted(self._participants))
 
     def sample_counts(self) -> dict[str, int]:
-        return {item.nf_instance_id: item.sample_count for item in self.participants}
+        """The samples of the last aggregated round by training node: a Branch's children
+        in place of the Branch."""
+        counts: dict[str, int] = {}
+        for item in self.participants:
+            counts.update(
+                item.subordinate_sample_counts or {item.nf_instance_id: item.sample_count}
+            )
+        return counts
 
     # Preparation
 
@@ -271,10 +278,7 @@ class FLProcedure:
         without it the procedure's ModelTransport delivers round_input.
         """
         participants = self._select(selected)
-        timeout = min(
-            timeout_seconds or self._settings.round_timeout_seconds,
-            self._settings.round_timeout_seconds,
-        )
+        timeout = self._round_timeout(timeout_seconds)
         try:
             model = reference or self._deliver(round_indicator, round_input, participants)
             try:
@@ -335,20 +339,29 @@ class FLProcedure:
         )
 
     def run_validation_round(
-        self, *, round_indicator: int, candidate: ArtifactMetadata
+        self,
+        *,
+        round_indicator: int,
+        candidate: ArtifactMetadata,
+        reference: MLEventNotification | None = None,
+        timeout_seconds: int | None = None,
     ) -> RoundOutcome:
-        """Final validation (B): every participant evaluates the candidate; none may fail."""
+        """Final validation (B): every participant evaluates the candidate; none may fail.
+
+        reference and timeout_seconds are as in run_round.
+        """
         participants = self._select([p.nf_instance_id for p in self.participants])
-        timeout = self._settings.round_timeout_seconds
+        timeout = self._round_timeout(timeout_seconds)
         try:
-            model = self._deliver(round_indicator, candidate, participants)
+            model = reference or self._deliver(round_indicator, candidate, participants)
             try:
                 slots = self._dispatch(
                     participants, round_indicator, model, timeout, None, None, validation=True
                 )
                 self._wait(slots, timeout, f"round {round_indicator} deadline expired")
             finally:
-                self._release(round_indicator)
+                if reference is None:
+                    self._release(round_indicator)
             failed = [p.nf_instance_id for p in participants if _failed(p.round)]
             if failed:
                 raise RuntimeError(f"participant final validation failed: {','.join(failed)}")
@@ -363,6 +376,10 @@ class FLProcedure:
         except Exception as error:
             self.cancel(str(error))
             raise
+
+    def _round_timeout(self, requested: int | None) -> int:
+        limit = self._settings.round_timeout_seconds
+        return min(requested or limit, limit)
 
     def _select(self, selected: Sequence[str]) -> list[Participant]:
         with self._condition:
@@ -469,9 +486,8 @@ class FLProcedure:
                 owner_plan_id=self.spec.owner_plan_id,
             )
             bundle = self._loader.load(downloaded)
-            topology = participant.target.topology
-            branch = topology is not None and bool(topology.children)
-            count = accepted_sample_count(
+            branch = participant.is_branch
+            metadata = accepted_local_result(
                 base,
                 bundle,
                 LocalResultExpectation(
@@ -480,13 +496,18 @@ class FLProcedure:
                     if branch
                     else RoundLocalResultType.TRAINING,
                     participant.expected_scope,
-                    _reported_children(participant) if branch else None,
+                    participant.reported_children if branch else None,
                 ),
                 ml_correlation_id=self.ml_correlation_id,
                 round_indicator=round_indicator,
             )
-            participant.sample_count = count
-            results.append((bundle, count))
+            participant.sample_count = metadata.training_sample_count
+            if branch:
+                participant.subordinate_sample_counts = {
+                    item.participant_nf_instance_id: item.training_sample_count
+                    for item in metadata.subordinate_participants
+                }
+            results.append((bundle, participant.sample_count))
         model = weighted_aggregate(base, results)
         return self._env.workspace.publish(
             process_id=self.ml_correlation_id,
@@ -692,23 +713,12 @@ def _failed(slot: Slot | None) -> bool:
     )
 
 
-def _reported_children(participant: Participant) -> tuple[str, ...]:
-    report = _topology_report(participant)
-    children = report.children if report else None
-    return tuple(sorted(c.nf_instance_id for c in children or () if c.status == "ACTIVE"))
-
-
-def _topology_report(participant: Participant) -> FlTopologyReport | None:
-    slot = participant.preparation
-    return slot.notification.fl_topology_report if slot and slot.notification else None
-
-
 def _allowed_consumers(participants: Iterable[Participant]) -> tuple[str, ...]:
     """The round's participants and the ACTIVE descendants of their last topology report."""
     allowed = set()
     for participant in participants:
         allowed.add(participant.nf_instance_id)
-        report = _topology_report(participant)
+        report = participant.topology_report
         pending = list(report.children or ()) if report else []
         while pending:
             node = pending.pop()

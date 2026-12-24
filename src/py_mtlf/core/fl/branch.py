@@ -9,10 +9,12 @@ from urllib.parse import unquote, urlsplit
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import FLClientSettings
+from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl.artifacts import (
     FLArtifactContractError,
     RoundGlobalArtifact,
+    hierarchy_accuracy_metadata,
     hierarchy_aggregate_metadata,
     validate_model_compatibility,
 )
@@ -34,6 +36,7 @@ from py_mtlf.core.fl.participant import (
 )
 from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.validation_results import read_validation_result
 from py_mtlf.core.fl.workloads import TRAFFIC_EVENT, check_traffic_base, traffic_violations
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
@@ -88,7 +91,8 @@ class BranchWork:
     """Run the Branch's children through a lower FLProcedure.
 
     The Branch forwards the model reference it received unchanged (reportAfter is one round)
-    and reports HIERARCHY_AGGREGATE; it does not choose a ModelTransport.
+    and reports HIERARCHY_AGGREGATE; it does not choose a ModelTransport. Final validation is
+    forwarded the same way: the Branch holds no data, so its children evaluate for it.
     """
 
     def __init__(
@@ -166,10 +170,54 @@ class BranchWork:
         if validate_image_manifest(bundle.manifest) != expected:
             raise RuntimeError("FL preparation image dataset is incompatible")
 
-    def validate(self, job: ClientJob, candidate: LoadedBundle) -> str:
-        """Never reached: a Branch freezes no dataset, so validation is refused with 403."""
-        del job, candidate
-        raise RuntimeError("a Branch does not run final validation")
+    def can_validate(self, job: ClientJob) -> bool:
+        """The children hold the data, so validation needs the lower process."""
+        with self._lock:
+            return job.value.ml_correlation_id in self._lower
+
+    def validate(self, job: ClientJob, candidate: ArtifactMetadata) -> str:
+        """Have every child validate the parent's candidate and report their results together."""
+        representation = job.value
+        ml_correlation_id = representation.ml_correlation_id or ""
+        lower_timeout = self._lower_timeout(representation)
+        lower, lower_round = self._next_lower_round(ml_correlation_id)
+        outcome = lower.procedure.run_validation_round(
+            round_indicator=lower_round,
+            candidate=candidate,
+            reference=representation.ml_model_infos[0].model_copy(deep=True),
+            timeout_seconds=lower_timeout,
+        )
+        bundle = self._loader.load(candidate)
+        subordinates = [
+            summary
+            for participant in lower.procedure.participants
+            for summary in read_validation_result(
+                self._workspace,
+                participant,
+                outcome.notifications[participant.nf_instance_id],
+                bundle,
+                ml_correlation_id=ml_correlation_id,
+                round_indicator=lower_round,
+            )
+        ]
+        upper_round = representation.round_indicator or 0
+        branch_id = self._nwdaf_context.get().nf_instance_id
+        return self._workspace.publish(
+            process_id=ml_correlation_id,
+            participant_id=branch_id,
+            round_indicator=upper_round,
+            role="ROUND_LOCAL",
+            base=bundle,
+            model=bundle.model,
+            owner_plan_id=ml_correlation_id,
+            metadata=hierarchy_accuracy_metadata(
+                ml_correlation_id=ml_correlation_id,
+                round_indicator=upper_round,
+                branch_nf_instance_id=branch_id,
+                training_scope=job.scope,
+                subordinates=subordinates,
+            ),
+        ).url
 
     def cancel(self, ml_correlation_id: str) -> None:
         with self._lock:
@@ -325,19 +373,11 @@ class BranchWork:
         upper_round = representation.round_indicator
         if not ml_correlation_id or upper_round is None:
             raise ValueError("protocol Branch round requires procedure and round identity")
-        report = representation.ml_training_report_info
-        parent_budget = report.maximum_response_time if report is not None else None
-        if parent_budget is None or parent_budget <= self._callback_margin_seconds:
-            raise RuntimeError("protocol Branch budget cannot contain lower execution")
+        lower_timeout = self._lower_timeout(representation)
         input_contract = round_input.contract
         if input_contract.fl_metadata.ml_corre_id != ml_correlation_id:
             raise RuntimeError("protocol Branch input belongs to another procedure")
-        with self._lock:
-            lower = self._lower.get(ml_correlation_id)
-            if lower is None:
-                raise RuntimeError("protocol Branch lower process is unavailable")
-            lower_round = lower.next_round
-            lower.next_round += 1
+        lower, lower_round = self._next_lower_round(ml_correlation_id)
         outcome = lower.procedure.run_round(
             round_indicator=lower_round,
             round_input=round_input.artifact,
@@ -345,7 +385,7 @@ class BranchWork:
             policy=lower.policy,
             reference=round_input.model.model_copy(deep=True),
             input_round=input_contract.fl_metadata.round_ind,
-            timeout_seconds=parent_budget - self._callback_margin_seconds,
+            timeout_seconds=lower_timeout,
         )
         if self._experiment_recorder is not None:
             self._experiment_recorder.record_decision(
@@ -362,6 +402,23 @@ class BranchWork:
         return self._publish_aggregate(
             job, round_input.bundle, outcome.aggregate, lower_round, upper_round
         ).url
+
+    def _lower_timeout(self, representation: NwdafMLModelTrainSubsc) -> int:
+        """The parent's budget for this command less the time to report back."""
+        report = representation.ml_training_report_info
+        budget = report.maximum_response_time if report is not None else None
+        if budget is None or budget <= self._callback_margin_seconds:
+            raise RuntimeError("protocol Branch budget cannot contain lower execution")
+        return budget - self._callback_margin_seconds
+
+    def _next_lower_round(self, ml_correlation_id: str) -> tuple[_LowerProcess, int]:
+        with self._lock:
+            lower = self._lower.get(ml_correlation_id)
+            if lower is None:
+                raise RuntimeError("protocol Branch lower process is unavailable")
+            lower_round = lower.next_round
+            lower.next_round += 1
+        return lower, lower_round
 
     def _publish_aggregate(
         self,

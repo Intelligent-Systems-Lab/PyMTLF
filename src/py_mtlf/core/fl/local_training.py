@@ -4,6 +4,7 @@ import logging
 from typing import Protocol
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
+from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl.artifacts import (
     RoundGlobalArtifact,
@@ -122,20 +123,27 @@ class LocalTraining:
         )
         return published
 
-    def validate(self, job: ClientJob, candidate: LoadedBundle) -> str:
+    def can_validate(self, job: ClientJob) -> bool:
+        """Final validation needs the base model and the dataset that preparation froze."""
+        return job.inputs.base is not None and job.inputs.snapshot is not None
+
+    def validate(self, job: ClientJob, candidate_artifact: ArtifactMetadata) -> str:
         """B's final validation: WAPE of the candidate and the base on the frozen data."""
         value = job.value
         if job.inputs.base is None or job.inputs.snapshot is None:
             raise RuntimeError("final validation has no frozen preparation inputs")
         base = self._loader.load(job.inputs.base)
+        candidate = self._loader.load(candidate_artifact)
         contract = validate_fl_artifact_manifest(candidate.manifest)
         if not isinstance(contract, RoundGlobalArtifact):
             raise RuntimeError("final validation candidate is not a ROUND_GLOBAL artifact")
         validate_model_compatibility(base, candidate)
-        if (
+        if value.fl_topology is None and (
             value.round_indicator is None
             or contract.fl_metadata.round_ind != value.round_indicator - 1
         ):
+            # B: the candidate is the Server's previous round. A hierarchical Leaf receives the
+            # Root's reference, whose round may differ from its parent's command.
             raise RuntimeError("final validation candidate identity does not match the command")
         if contract.fl_metadata.ml_corre_id != value.ml_correlation_id:
             raise RuntimeError("final validation candidate does not match the upper process")

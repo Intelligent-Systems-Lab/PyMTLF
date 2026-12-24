@@ -169,6 +169,8 @@ class World:
         self.adrf = adrf
         # (base, candidate) absolute error sums a Client reports in its final validation.
         self.validation_errors: dict[str, tuple[float, float]] = {}
+        # The children a Branch reports results for, where they are not those it prepared.
+        self.validated_children: dict[str, list[str]] = {}
         self.requests: list[httpx.Request] = []
         self.bodies: list[dict] = []
         self.files: dict[str, bytes] = {}
@@ -348,12 +350,37 @@ class World:
         return {"roundInd": patch["roundInd"], "mLModelInfos": [self.model_json(published.url)]}
 
     def validation_result(self, client: FakeClient, patch: dict) -> dict:
-        """The Client's ACCURACY_CHECK result: the candidate is better than the base."""
+        """The ACCURACY_CHECK result: the candidate is better than the base unless
+        validation_errors says otherwise. A Branch reports the sums of its children's."""
         correlation_id = client.creates[0]["mlCorreId"]
-        base_error, candidate_error = self.validation_errors.get(client.nf_id, (5.0, 2.0))
         scope = TrainingScopeDescriptor.from_training_request(
             NwdafMLModelTrainSubsc.model_validate(client.creates[0]), 0
-        )
+        ).model_dump(by_alias=True, mode="json")
+        children = self.validated_children.get(client.nf_id, children_of(client.creates[0]))
+        branch = {}
+        if children:
+            summaries = [
+                {
+                    "participant_nf_instance_id": child,
+                    "training_scope": scope,
+                    **self.evaluation(child),
+                }
+                for child in sorted(children)
+            ]
+            branch = {"subordinate_validation_summaries": summaries}
+            evaluation = {
+                **self.evaluation(client.nf_id),
+                "evaluation_sample_count": 10 * len(summaries),
+                **{
+                    side: {
+                        key: sum(item[side][key] for item in summaries)
+                        for key in ("absolute_error_sum", "absolute_actual_sum")
+                    }
+                    for side in ("base", "candidate")
+                },
+            }
+        else:
+            evaluation = self.evaluation(client.nf_id)
         published = self.client_workspace.publish(
             process_id=correlation_id,
             participant_id=client.nf_id,
@@ -368,23 +395,24 @@ class World:
                     "ml_corre_id": correlation_id,
                     "round_ind": patch["roundInd"],
                     "participant_nf_instance_id": client.nf_id,
-                    "training_scope": scope.model_dump(by_alias=True, mode="json"),
-                    "evaluation": {
-                        "evaluation_stage": "FINAL_VALIDATION",
-                        "evaluation_sample_count": 10,
-                        "start_time": "2026-11-13T00:00:00Z",
-                        "end_time": "2026-11-13T00:10:00Z",
-                        "base": {"absolute_error_sum": base_error, "absolute_actual_sum": 10.0},
-                        "candidate": {
-                            "absolute_error_sum": candidate_error,
-                            "absolute_actual_sum": 10.0,
-                        },
-                    },
+                    "training_scope": scope,
+                    "evaluation": {"evaluation_stage": "FINAL_VALIDATION", **evaluation},
+                    **branch,
                 },
             },
         )
         self.files[published.url] = published.path.read_bytes()
         return {"roundInd": patch["roundInd"], "mLModelInfos": [self.model_json(published.url)]}
+
+    def evaluation(self, nf_id: str) -> dict:
+        base_error, candidate_error = self.validation_errors.get(nf_id, (5.0, 2.0))
+        return {
+            "evaluation_sample_count": 10,
+            "start_time": "2026-11-13T00:00:00Z",
+            "end_time": "2026-11-13T00:10:00Z",
+            "base": {"absolute_error_sum": base_error, "absolute_actual_sum": 10.0},
+            "candidate": {"absolute_error_sum": candidate_error, "absolute_actual_sum": 10.0},
+        }
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)

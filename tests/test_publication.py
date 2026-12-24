@@ -102,6 +102,40 @@ RECORDS = f"{ADRF_ROOT}/nadrf-mlmodelmanagement/v1/mlmodel-store-records"
 PYMTLF_URL = "http://py-mtlf.example"
 
 
+def seed_state(family: str, artifact_key: str) -> DurableModelState:
+    """The durable state of a family that has only its seed model."""
+    return DurableModelState(
+        lastAllocatedModelId=1,
+        families={
+            family: ModelCatalogRecord(
+                latestModelId=1,
+                nextModelId=2,
+                revisions=(
+                    CompletedRevision(
+                        modelUniqueId=1,
+                        origin=RevisionOrigin.SEED,
+                        artifactKey=artifact_key,
+                        artifactDigest=artifact_key,
+                        createdAt=datetime(2026, 7, 1, tzinfo=UTC),
+                    ),
+                ),
+            )
+        },
+    )
+
+
+def stored_record(content: bytes) -> dict:
+    """ADRF's confirmation of an ML model store request."""
+    record = json.loads(content)
+    info = record["mlModelInfo"][0]
+    info["mlFileAddr"] = {"mLModelUrl": f"{RECORDS}/store-a/model"}
+    record["modelStoreResult"] = {
+        "modelUniqueId": info["modelUniqueId"],
+        "storeResult": "ML_MODEL_FILE_STORED_IN_ADRF",
+    }
+    return record
+
+
 class PublicationRig:
     """A real PublicationCoordinator over a real catalog, repository and workspace.
 
@@ -133,7 +167,7 @@ class PublicationRig:
         )
         self.catalog.open()
         self.state = DurableModelStateRepository(tmp_path / "state")
-        self.state.open(self._initial_state())
+        self.state.open(seed_state(FAMILY, self.base.key))
         self.catalog.restore(self.state.snapshot())
         go = go_api(self.handle)
         self.workspace = FLWorkspace(
@@ -167,26 +201,6 @@ class PublicationRig:
         )
         return self.repository.publish(path)
 
-    def _initial_state(self) -> DurableModelState:
-        return DurableModelState(
-            lastAllocatedModelId=1,
-            families={
-                FAMILY: ModelCatalogRecord(
-                    latestModelId=1,
-                    nextModelId=2,
-                    revisions=(
-                        CompletedRevision(
-                            modelUniqueId=1,
-                            origin=RevisionOrigin.SEED,
-                            artifactKey=self.base.key,
-                            artifactDigest=self.base.key,
-                            createdAt=datetime(2026, 7, 1, tzinfo=UTC),
-                        ),
-                    ),
-                )
-            },
-        )
-
     def validated_candidate(self):
         return ValidatedCandidate(
             process_id="process-a",
@@ -213,13 +227,7 @@ class PublicationRig:
             if self.record is None:
                 return httpx.Response(204)
             return httpx.Response(200, json=self.record)
-        record = json.loads(request.content)
-        info = record["mlModelInfo"][0]
-        info["mlFileAddr"] = {"mLModelUrl": f"{RECORDS}/store-a/model"}
-        record["modelStoreResult"] = {
-            "modelUniqueId": info["modelUniqueId"],
-            "storeResult": "ML_MODEL_FILE_STORED_IN_ADRF",
-        }
+        record = stored_record(request.content)
         self.record = record
         if self.lose_first_store_response:
             self.lose_first_store_response = False

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from urllib.parse import unquote, urlsplit
@@ -14,7 +14,7 @@ from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.workspace import FLWorkspaceArtifact
 from py_mtlf.core.training_scope import TrainingScopeDescriptor
 from py_mtlf.wire.features import HIERARCHICAL_FL_ORCHESTRATION_FEATURE, feature_mask
-from py_mtlf.wire.fl_topology import FlPolicy, FlTopologyNode
+from py_mtlf.wire.fl_topology import FlPolicy, FlTopologyNode, FlTopologyReport
 from py_mtlf.wire.ml_model import MLEventNotification, MLEventSubscription
 from py_mtlf.wire.ml_model_training import (
     DataAvReq,
@@ -131,10 +131,30 @@ class Participant:
     preparation: Slot | None = None
     round: Slot | None = None
     sample_count: int = 0
+    # A Branch only: the samples each of its children contributed to sample_count.
+    subordinate_sample_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def nf_instance_id(self) -> str:
         return self.target.nf_instance_id
+
+    @property
+    def is_branch(self) -> bool:
+        topology = self.target.topology
+        return topology is not None and bool(topology.children)
+
+    @property
+    def topology_report(self) -> FlTopologyReport | None:
+        """What the participant reported when it prepared."""
+        slot = self.preparation
+        return slot.notification.fl_topology_report if slot and slot.notification else None
+
+    @property
+    def reported_children(self) -> tuple[str, ...]:
+        """The ACTIVE children of the topology report; a Branch result covers exactly these."""
+        report = self.topology_report
+        children = report.children if report else None
+        return tuple(sorted(c.nf_instance_id for c in children or () if c.status == "ACTIVE"))
 
     @property
     def subscription_id(self) -> str:

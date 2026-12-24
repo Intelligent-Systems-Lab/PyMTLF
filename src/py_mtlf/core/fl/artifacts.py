@@ -397,15 +397,15 @@ def check_round_input(base: LoadedBundle, ml_correlation_id: str, round_indicato
         raise RuntimeError("Server aggregation input identity does not match round")
 
 
-def accepted_sample_count(
+def accepted_local_result(
     base: LoadedBundle,
     result: LoadedBundle,
     expected: LocalResultExpectation,
     *,
     ml_correlation_id: str,
     round_indicator: int,
-) -> int:
-    """Check one downloaded local result against its assignment; return its sample count."""
+) -> RoundLocalTrainingMetadata | RoundLocalHierarchyAggregateMetadata:
+    """Check one downloaded local result against its assignment; return its metadata."""
 
     contract = validate_fl_artifact(manifest_projection(result.manifest))
     if not isinstance(contract, RoundLocalArtifact):
@@ -431,7 +431,7 @@ def accepted_sample_count(
         or metadata.training_scope != expected.training_scope
     ):
         raise RuntimeError("participant local artifact identity does not match assignment")
-    return metadata.training_sample_count
+    return metadata
 
 
 def weighted_aggregate(base: LoadedBundle, results: Sequence[tuple[LoadedBundle, int]]):
@@ -479,6 +479,47 @@ def hierarchy_aggregate_metadata(
             "training_sample_count": lower_global.aggregated_training_sample_count,
             "subordinate_participants": [
                 item.model_dump(mode="python") for item in lower_global.participants
+            ],
+        },
+    }
+
+
+def hierarchy_accuracy_metadata(
+    *,
+    ml_correlation_id: str,
+    round_indicator: int,
+    branch_nf_instance_id: str,
+    training_scope: TrainingScopeDescriptor,
+    subordinates: Sequence[ValidationSummary],
+) -> dict[str, object]:
+    """The ROUND_LOCAL metadata a Branch publishes for its children's final validation."""
+
+    ordered = sorted(subordinates, key=lambda item: item.participant_nf_instance_id)
+
+    def sums(components: Sequence[WapeComponents]) -> dict[str, float]:
+        return {
+            "absolute_error_sum": sum(item.absolute_error_sum for item in components),
+            "absolute_actual_sum": sum(item.absolute_actual_sum for item in components),
+        }
+
+    return {
+        "artifact_role": "ROUND_LOCAL",
+        "result_type": "ACCURACY_CHECK",
+        "fl_metadata": {
+            "ml_corre_id": ml_correlation_id,
+            "round_ind": round_indicator,
+            "participant_nf_instance_id": branch_nf_instance_id,
+            "training_scope": training_scope.model_dump(by_alias=True, mode="json"),
+            "evaluation": {
+                "evaluation_stage": "FINAL_VALIDATION",
+                "evaluation_sample_count": sum(item.evaluation_sample_count for item in ordered),
+                "start_time": min(item.start_time for item in ordered).isoformat(),
+                "end_time": max(item.end_time for item in ordered).isoformat(),
+                "base": sums([item.base for item in ordered]),
+                "candidate": sums([item.candidate for item in ordered]),
+            },
+            "subordinate_validation_summaries": [
+                item.model_dump(mode="json") for item in ordered
             ],
         },
     }

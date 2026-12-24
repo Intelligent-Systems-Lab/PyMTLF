@@ -699,6 +699,29 @@ def test_one_procedure_at_a_time_and_unique_notification_correlation(tmp_path, w
         engine.close()
 
 
+@pytest.mark.parametrize("hierarchical", [False, True])
+def test_only_a_plain_leaf_needs_the_candidate_of_the_previous_round(
+    tmp_path, world, caplog, hierarchical
+):
+    go, artifacts, server = world
+    base_url, base = server.base("initial", None, TRAFFIC_INTEROPERABILITY)
+    datasets = new_coordinator(adrf_go())
+    engine = client_engine(tmp_path, go, artifacts, traffic_settings(), datasets=datasets)
+    extension = {"suppFeats": "4", "flTopology": LEAF_TOPOLOGY} if hierarchical else {}
+    try:
+        engine.create("sub-a", traffic_preparation(base_url, **extension))
+        wait_state(engine, "sub-a", FLClientState.PREPARED)
+        candidate = file_model("UE_COMMUNICATION", server.round_global(PROCESS, base, 0))
+        # A Branch counts its own lower rounds; the Root's candidate keeps the Root's.
+        engine.patch("sub-a", round_patch(candidate, 4, mLAccChkFlg=True, skipFlInd=True))
+        result = go.wait_for(lambda item: item.get("roundInd") == 4)
+    finally:
+        engine.close()
+        datasets.shutdown()
+    assert ("termTrainReq" in result) is not hierarchical
+    assert ("does not match the command" in caplog.text) is not hierarchical
+
+
 def test_final_validation_and_topology_changes_are_refused_on_a_leaf(tmp_path, world):
     go, artifacts, _server = world
     engine = client_engine(tmp_path, go, artifacts, image_settings(tmp_path))

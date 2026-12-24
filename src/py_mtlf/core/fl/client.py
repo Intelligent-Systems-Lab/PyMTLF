@@ -120,7 +120,9 @@ class LocalWork(Protocol):
 
     def run_round(self, job: ClientJob, round_input: RoundInput) -> str: ...
 
-    def validate(self, job: ClientJob, candidate: LoadedBundle) -> str: ...
+    def can_validate(self, job: ClientJob) -> bool: ...
+
+    def validate(self, job: ClientJob, candidate: ArtifactMetadata) -> str: ...
 
     def cancel(self, ml_correlation_id: str) -> None: ...
 
@@ -395,10 +397,7 @@ class FLClientEngine:
         if value.ml_preparation_flag:
             resource.state, target = FLClientState.PREPARING, self._run_preparation
         elif value.ml_accuracy_check_flag is not None or value.skip_fl_indicator is not None:
-            check_validation(
-                resource.representation,
-                prepared=resource.inputs.base is not None and resource.inputs.snapshot is not None,
-            )
+            check_validation(value, prepared=resource.work.can_validate(self._job(resource)))
             resource.state, target = FLClientState.VALIDATION_RUNNING, self._run_validation
         elif value.ml_model_infos and value.round_indicator is not None:
             resource.state, target = FLClientState.ROUND_RUNNING, self._run_round
@@ -453,7 +452,7 @@ class FLClientEngine:
                 job.value.ml_correlation_id or "",
                 f"validation-{round_indicator}-candidate",
             )
-            url = resource.work.validate(job, self._loader.load(artifact))
+            url = resource.work.validate(job, artifact)
         except Exception as error:
             logger.exception(
                 "FL client final validation failed subscription_id=%s", resource.subscription_id

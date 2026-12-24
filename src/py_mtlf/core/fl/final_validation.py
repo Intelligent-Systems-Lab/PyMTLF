@@ -12,33 +12,26 @@ from dataclasses import dataclass
 from py_mtlf.config import FLServerSettings
 from py_mtlf.core.accuracy_policy import AccuracyPolicy
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.core.fl.artifacts import (
-    RoundLocalAccuracyCheckMetadata,
-    RoundLocalArtifact,
-    RoundLocalResultType,
-    manifest_projection,
-    validate_fl_artifact,
-    validate_model_compatibility,
-)
+from py_mtlf.core.fl.artifacts import validate_model_compatibility
 from py_mtlf.core.fl.coordinator import Conclusion, TrainingRequest
 from py_mtlf.core.fl.participant import FLProcedureState
 from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.publication import PublicationCoordinator, ValidatedCandidate
+from py_mtlf.core.fl.validation_results import read_validation_result
 from py_mtlf.core.fl.workspace import FLWorkspace
+from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.core.model_records import ParticipantSampleCount
 from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
 from py_mtlf.core.seed_catalog import CatalogModel, FamilyKey, ModelCatalog
-from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
-from py_mtlf.core.training_scope import TrainingScopeDescriptor
+from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.core.validation_evidence import ValidationSummary, wape
-from py_mtlf.wire.ml_model_training import NwdafMLModelTrainNotif
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class GateVerdict:
-    """Every Client's validation evidence and what the performance gate made of it."""
+    """Every training node's validation evidence and what the performance gate made of it."""
 
     summaries: tuple[ValidationSummary, ...]
     would_accept: bool
@@ -115,67 +108,24 @@ class FinalValidation:
         base_bundle = self._loader.load(base)
         candidate_bundle = self._loader.load(candidate)
         validate_model_compatibility(base_bundle, candidate_bundle)
+        # One summary per training node; a Branch answers for its children.
         summaries = {
-            participant.nf_instance_id: self._validation_summary(
-                procedure.ml_correlation_id,
-                candidate_bundle,
-                participant.nf_instance_id,
-                participant.expected_scope,
-                round_indicator,
-                outcome.notifications[participant.nf_instance_id],
-            )
+            summary.participant_nf_instance_id: summary
             for participant in procedure.participants
+            for summary in read_validation_result(
+                self._workspace,
+                participant,
+                outcome.notifications[participant.nf_instance_id],
+                candidate_bundle,
+                ml_correlation_id=procedure.ml_correlation_id,
+                round_indicator=round_indicator,
+            )
         }
-        scope_keys = {scope.consumer_id: scope.scope_key for scope in request.scopes}
+        scope_keys = {
+            normalize_nf_instance_id(scope.consumer_id): scope.scope_key
+            for scope in request.scopes
+        }
         return self._apply_gate(request, procedure.ml_correlation_id, summaries, scope_keys)
-
-    def _validation_summary(
-        self,
-        ml_correlation_id: str,
-        candidate: LoadedBundle,
-        nf_instance_id: str,
-        expected_scope: TrainingScopeDescriptor | None,
-        round_indicator: int,
-        notification: NwdafMLModelTrainNotif,
-    ) -> ValidationSummary:
-        """Read one Client's validation result and check it against what was assigned."""
-        if not notification.ml_model_infos:
-            raise RuntimeError("participant final validation result is missing")
-        address = notification.ml_model_infos[0].model_file_address
-        if address is None or address.model_url is None:
-            raise RuntimeError("participant final validation result has no model URL")
-        artifact = self._workspace.download(
-            str(address.model_url), ml_correlation_id, f"validation-{nf_instance_id}"
-        )
-        bundle = self._loader.load(artifact)
-        contract = validate_fl_artifact(manifest_projection(bundle.manifest))
-        if (
-            not isinstance(contract, RoundLocalArtifact)
-            or contract.result_type is not RoundLocalResultType.ACCURACY_CHECK
-            or not isinstance(contract.fl_metadata, RoundLocalAccuracyCheckMetadata)
-        ):
-            raise RuntimeError("participant returned a non-validation local artifact")
-        metadata = contract.fl_metadata
-        evaluation = metadata.evaluation
-        validate_model_compatibility(candidate, bundle)
-        if (
-            metadata.ml_corre_id != ml_correlation_id
-            or metadata.round_ind != round_indicator
-            or metadata.participant_nf_instance_id != nf_instance_id
-            or metadata.training_scope != expected_scope
-        ):
-            raise RuntimeError("participant final validation identity does not match assignment")
-        if min(evaluation.base.absolute_actual_sum, evaluation.candidate.absolute_actual_sum) <= 0:
-            raise RuntimeError("participant final validation has a zero denominator")
-        return ValidationSummary(
-            participant_nf_instance_id=metadata.participant_nf_instance_id,
-            training_scope=metadata.training_scope,
-            evaluation_sample_count=evaluation.evaluation_sample_count,
-            start_time=evaluation.start_time,
-            end_time=evaluation.end_time,
-            base=evaluation.base,
-            candidate=evaluation.candidate,
-        )
 
     def _apply_gate(
         self,

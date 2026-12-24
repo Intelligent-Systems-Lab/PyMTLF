@@ -17,7 +17,7 @@ from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
 from py_mtlf.core.fl.artifacts import (
     LocalResultExpectation,
     RoundLocalResultType,
-    accepted_sample_count,
+    accepted_local_result,
     check_round_input,
     weighted_aggregate,
 )
@@ -379,13 +379,13 @@ def aggregate_published_locals(tmp_path, base, results):
             },
         )
         bundle = loader.load(metadata_of(local))
-        count = accepted_sample_count(
+        count = accepted_local_result(
             base_input,
             bundle,
             LocalResultExpectation(participant_id, RoundLocalResultType.TRAINING, training_scope),
             ml_correlation_id="image-process-001",
             round_indicator=0,
-        )
+        ).training_sample_count
         weighted.append((bundle, count))
     return weighted_aggregate(base_input, weighted)
 

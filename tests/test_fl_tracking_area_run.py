@@ -1,20 +1,19 @@
 """A degradation-triggered hierarchical run on traffic data, two layers, in one process.
 
 The Root coordinator groups the monitored Leaves by tracking area; the Branches and the Leaves
-are real FL Client engines, and every Leaf trains on the records it retrieves from ADRF. Only
-the NRF, ADRF, UDM and the transport between the nodes are fakes. What follows the last round
-(final validation and publication) is replaced.
+are real FL Client engines, and every Leaf trains on the records it retrieves from ADRF. The
+Root then validates the candidate through the Branches and publishes it. Only the NRF, ADRF,
+UDM and the transport between the nodes are fakes.
 """
 
 import json
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
 import pytest
-from adrf_fake import RETRIEVAL, FakeGo, new_coordinator
+from adrf_fake import ADRF, RETRIEVAL, FakeGo, new_coordinator, search_result
 from fl_client_world import (
     SEEDS,
     TRAFFIC_INTEROPERABILITY,
@@ -29,6 +28,7 @@ from nwdaf_context import context_client, go_api
 from test_fl_client import upf_notifications
 from test_fl_discovery import profile
 from test_fl_tracking_area_topology import tai
+from test_publication import seed_state, stored_record
 
 from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.clients.artifacts import ArtifactDownloader
@@ -39,7 +39,10 @@ from py_mtlf.config import (
     ArtifactSettings,
     FederatedLearningSettings,
     FLServerSettings,
+    ModelProvisionSettings,
     OrchestrationSettings,
+    PublicationSettings,
+    SeedModelSettings,
 )
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
 from py_mtlf.core.adrf_discovery import AdrfResolver
@@ -47,20 +50,24 @@ from py_mtlf.core.artifacts import ArtifactRepository
 from py_mtlf.core.fl.branch import BranchWork
 from py_mtlf.core.fl.coordinator import (
     ClosedLoopHooks,
-    Conclusion,
     CoordinatorParts,
     FLCoordinator,
 )
 from py_mtlf.core.fl.discovery import NodeResolver
+from py_mtlf.core.fl.final_validation import FinalValidation
 from py_mtlf.core.fl.participant import FLProcedureState
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.publication import PublicationCoordinator
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
 from py_mtlf.core.fl.topology_planner import TopologyPlanner
 from py_mtlf.core.fl.tracking_area_topology import TrackingAreaTopology
 from py_mtlf.core.fl.trainer import FederatedTrainer
 from py_mtlf.core.fl.workspace import FLWorkspace
+from py_mtlf.core.model_records import DurableModelStateRepository
+from py_mtlf.core.seed_catalog import ModelCatalog
 from py_mtlf.core.seed_import import build_seed_bundle
 from py_mtlf.wire.internal_api import (
+    ADRF_MODEL_RECORDS_PATH,
     ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH,
     NRF_DISCOVERY_PATH,
     TARGET_API_ROOT_HEADER,
@@ -154,8 +161,15 @@ class Network:
         self.deletes: list[str] = []
         # The requests the Root planned for.
         self.requests = []
+        # A node in this set is handed the base model to validate instead of the candidate.
+        self.wrong_candidate: set[str] = set()
+        # What the Root published: its catalog, journal and the ADRF store request.
+        self.catalog: ModelCatalog | None = None
+        self.model_state: DurableModelStateRepository | None = None
+        self.stored_models: list[dict] = []
         self.files: dict[str, bytes] = {}
-        self._coordinators = []
+        self.coordinators = []
+        self._publications = []
         self._datasets = []
 
     # The fakes of the network
@@ -201,6 +215,13 @@ class Network:
         subscription_id = request.url.path.rsplit("/", 1)[-1]
         if request.method == "PATCH":
             patch = NwdafMLModelTrainSubscPatch.model_validate_json(request.content)
+            if nf_id in self.wrong_candidate and patch.ml_accuracy_check_flag:
+                (base_url,) = self.files
+                model = patch.ml_model_infos[0].model_dump(by_alias=True, mode="json")
+                model["mLFileAddr"] = {"mLModelUrl": base_url}
+                patch = NwdafMLModelTrainSubscPatch.model_validate(
+                    {**json.loads(request.content), "mLModelInfos": [model]}
+                )
             engine.patch(subscription_id, patch)
         else:
             self.deletes.append(nf_id)
@@ -283,14 +304,7 @@ class Network:
         workspace.open()
         table = self._table(context, workspace, local_go)
         self.tables[SERVER_ID] = table
-        model = SimpleNamespace(
-            artifact=self._publish_base_model(),
-            descriptor=SimpleNamespace(
-                event="UE_COMMUNICATION",
-                event_filter={},
-                model_interoperability=TRAFFIC_INTEROPERABILITY,
-            ),
-        )
+        repository = self._open_catalog()
         resolver = NodeResolver(NrfClient(local_go, 30))
 
         def planner(request):
@@ -316,7 +330,7 @@ class Network:
             server_settings=FLServerSettings(round_count=ROUNDS),
             parts=CoordinatorParts(
                 nwdaf_context=context,
-                catalog=SimpleNamespace(current=lambda family: model),
+                catalog=self.catalog,
                 workspace=workspace,
                 procedures=table,
                 transports=RoundModelTransports(
@@ -325,16 +339,15 @@ class Network:
                 ),
                 planners=planner,
             ),
-            closed_loop=ClosedLoopHooks(
-                policy, lambda *_args: Conclusion(FLProcedureState.COMPLETE), Mock()
-            ),
+            closed_loop=self._closed_loop(policy, repository, workspace, context),
             terminal_status_ttl_seconds=60,
         )
-        self._coordinators.append(coordinator)
+        self.coordinators.append(coordinator)
         coordinator.accept_policy_intents()
         return coordinator
 
-    def _publish_base_model(self):
+    def _open_catalog(self) -> ArtifactRepository:
+        """The Root's catalog with the traffic seed model, which the nodes download."""
         repository = ArtifactRepository(
             self.tmp_path / "repository", ArtifactSettings(), "http://root.example"
         )
@@ -344,16 +357,68 @@ class Network:
             SEEDS / "initial",
             path,
             model_id=1,
-            event=None,
+            event="UE_COMMUNICATION",
             model_interoperability=TRAFFIC_INTEROPERABILITY,
         )
         artifact = repository.publish(path)
         self.files[artifact.url] = artifact.path.read_bytes()
-        return artifact
+        seed = SeedModelSettings(
+            family_id=FAMILY,
+            model_id=1,
+            artifact_key=artifact.key,
+            event="UE_COMMUNICATION",
+            model_interoperability=TRAFFIC_INTEROPERABILITY,
+        )
+        self.catalog = ModelCatalog(ModelProvisionSettings(seed_models=(seed,)), repository)
+        self.catalog.open()
+        self.model_state = DurableModelStateRepository(self.tmp_path / "model-state")
+        self.model_state.open(seed_state(FAMILY, artifact.key))
+        self.catalog.restore(self.model_state.snapshot())
+        return repository
+
+    def _closed_loop(self, policy, repository, workspace, context) -> ClosedLoopHooks:
+        """Final validation and publication as app.py wires them, with an ADRF model store."""
+
+        def model_store(request: httpx.Request) -> httpx.Response:
+            if request.url.path == NRF_DISCOVERY_PATH:
+                service = request.url.params["service-names"]
+                return httpx.Response(200, json=search_result(service, ADRF))
+            assert request.url.path == ADRF_MODEL_RECORDS_PATH
+            if request.method == "GET":
+                return httpx.Response(204)
+            record = stored_record(request.content)
+            self.stored_models.append(record)
+            location = f"{ADRF}{ADRF_MODEL_RECORDS_PATH}/store-a"
+            return httpx.Response(201, headers={"Location": location}, json=record)
+
+        go = go_api(model_store)
+        publication = PublicationCoordinator(
+            PublicationSettings(directory=self.tmp_path / "publications"),
+            self.model_state,
+            self.catalog,
+            repository,
+            workspace,
+            AdrfResolver(AdrfSettings(), NrfClient(go, 30)),
+            context,
+            AdrfModelClient(go, 30),
+        )
+        publication.open()
+        self._publications.append(publication)
+        tail = FinalValidation(
+            FLServerSettings(round_count=ROUNDS),
+            workspace,
+            policy,
+            self.catalog,
+            publication,
+            Mock(),
+        )
+        return ClosedLoopHooks(policy, tail.conclude, tail.mark_scope_adopted)
 
     def close(self) -> None:
-        for coordinator in self._coordinators:
+        for coordinator in self.coordinators:
             coordinator.close()
+        for publication in self._publications:
+            publication.stop()
         for datasets in self._datasets:
             datasets.shutdown()
         for engine in self.engines.values():
@@ -416,7 +481,7 @@ def run(network: Network):
 def test_two_layers_train_each_leaf_on_the_records_of_its_own_area(network):
     status = run(network)
 
-    assert status.state is FLProcedureState.COMPLETE, status.failure_detail
+    assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
     assert status.completed_rounds == ROUNDS
     # Every Leaf trained every round, on its own UE's records only, with the Root's epochs.
     for nf_id, number in {**LEAVES, **UNCOVERED}.items():
@@ -430,7 +495,7 @@ def test_two_layers_train_each_leaf_on_the_records_of_its_own_area(network):
 def test_the_creates_carry_the_data_requirement_down_to_each_leaf(network):
     status = run(network)
 
-    assert status.state is FLProcedureState.COMPLETE, status.failure_detail
+    assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
     creates = dict(network.creates)
     asked = {nf_id: body["mLEventSubscs"][0]["mLEventFilter"] for nf_id, body in creates.items()}
     assert asked == {
@@ -473,3 +538,55 @@ def test_a_failed_leaf_fails_the_round_and_the_training_without_repair(network, 
     nodes = sorted({*BRANCHES, *LEAVES, *UNCOVERED})
     assert sorted(nf_id for nf_id, _body in network.creates) == nodes
     assert sorted(network.deletes) == nodes
+
+
+def test_the_candidate_is_validated_and_published_with_one_record_per_leaf(network):
+    status = run(network)
+
+    assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
+    leaves = {**LEAVES, **UNCOVERED}
+    (publication,) = network.model_state.snapshot().pending_publications
+    # Each Leaf's sample count and evidence, over its own area; no Branch in either.
+    assert [
+        item.participant_nf_instance_id for item in publication.participants_and_sample_counts
+    ] == sorted(leaves)
+    evidence = {item.participant_nf_instance_id: item for item in publication.validation_evidence}
+    assert sorted(evidence) == sorted(leaves)
+    for nf_id, number in leaves.items():
+        summary = evidence[nf_id]
+        event = summary.training_scope.event_subscription
+        assert event["mLEventFilter"] == {"networkArea": area(number)}
+        assert summary.evaluation_sample_count > 0
+        assert summary.base.absolute_actual_sum > 0
+    # The published model replaces the seed, and the Leaves may fetch it.
+    assert network.catalog.current(FAMILY).model_id == publication.reserved_model_id != 1
+    (stored,) = network.stored_models
+    allowed = {item["nfInstanceId"] for item in stored["mlModelInfo"][0]["allowConsumerList"]}
+    assert allowed == {SERVER_ID, *leaves}
+    # The last Leaf scope to adopt the model completes the request.
+    (coordinator,) = network.coordinators
+    scopes = [scope.scope_key for scope in network.requests[0].scopes]
+    adopted = [
+        coordinator.cutover_adopted(FAMILY, publication.reserved_model_id, scope)
+        for scope in scopes
+    ]
+    assert adopted == [False] * (len(scopes) - 1) + [True]
+    assert coordinator.get(status.request_id).state is FLProcedureState.COMPLETE
+    # The Root's workspace files are released with the request.
+    coordinator.close()
+    assert list((network.tmp_path / "root-workspace").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "failing", [leaf_id(1), leaf_id(5)], ids=("leaf-under-a-branch", "direct-leaf")
+)
+def test_a_leaf_failing_final_validation_fails_the_training(network, failing):
+    network.wrong_candidate.add(failing)
+
+    status = run(network)
+
+    assert status.state is FLProcedureState.FAILED
+    assert status.completed_rounds == ROUNDS
+    assert network.stored_models == []
+    assert network.catalog.current(FAMILY).model_id == 1
+    assert sorted(network.deletes) == sorted({*BRANCHES, *LEAVES, *UNCOVERED})

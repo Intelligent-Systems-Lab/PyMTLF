@@ -120,8 +120,11 @@ A Branch forwards the requirement and time window, limiting
 `networkArea.tais` for each child to the TAIs its NRF profile serves. A Leaf
 trains on the ADRF records whose `networkArea` equals the one it was asked for.
 
-A run that has a Branch does not yet complete: a Branch does not forward final
-validation, so the process ends as failed after its last round.
+Final validation and publication follow the last round, as in flat FL. A Branch
+holds no data: it forwards the validation `PATCH` to its children, requires all of
+them to succeed, and reports their WAPE sums with each child's result. The Root
+applies the performance gate per Leaf, and the publication records the Leaves and
+their sample counts, not the Branches.
 
 ## Hierarchical FL Contract
 
