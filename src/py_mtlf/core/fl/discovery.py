@@ -34,6 +34,7 @@ class ResolvedNode:
     nf_instance_id: str
     role: NodeRole
     target: SelectedTarget
+    tracking_areas: frozenset[str]  # the keys of the TAIs it serves for the requested training
 
 
 class NodeResolver:
@@ -92,13 +93,13 @@ class NodeResolver:
         profile = exact_profiles[0]
         if profile.get("nfStatus") != "REGISTERED":
             raise FLDiscoveryError(f"{role.value} {nf_id} is not REGISTERED")
-        if not _supports_requirement(
+        served = _served_areas(
             profile,
             role=role,
             ml_event=ml_event,
             model_interoperability=profile_interoperability,
-            tracking_areas=tracking_area_keys(tracking_areas),
-        ):
+        )
+        if served is None or not tracking_area_keys(tracking_areas) <= served:
             raise FLDiscoveryError(
                 f"{role.value} {nf_id} does not advertise the required FL capability"
             )
@@ -108,7 +109,9 @@ class NodeResolver:
             raise FLDiscoveryError(
                 f"NRF discovery did not uniquely resolve the Training service for {nf_id}"
             )
-        return ResolvedNode(nf_instance_id=nf_id, role=role, target=targets[0])
+        return ResolvedNode(
+            nf_instance_id=nf_id, role=role, target=targets[0], tracking_areas=served
+        )
 
     def _search(
         self,
@@ -130,14 +133,14 @@ class NodeResolver:
         return self._nrf.search(params)
 
 
-def _supports_requirement(
+def _served_areas(
     profile: dict,
     *,
     role: NodeRole,
     ml_event: str,
     model_interoperability: str,
-    tracking_areas: set[str],
-) -> bool:
+) -> frozenset[str] | None:
+    """The TAI keys the profile serves for this training; None when it does not support it."""
     accepted_capabilities = (
         {"FL_SERVER_AND_CLIENT"}
         if role is NodeRole.BRANCH
@@ -161,7 +164,7 @@ def _supports_requirement(
             ):
                 supported = True
                 served.update(tracking_area_keys(entry.get("trackingAreaList") or ()))
-    return supported and tracking_areas.issubset(served)
+    return frozenset(served) if supported else None
 
 
 def tracking_area_keys(areas: Sequence[object]) -> set[str]:

@@ -445,7 +445,7 @@ def branch_engine(
         nwdaf_context=context,
         workspace=workspace,
         procedures=server,
-        callback_margin_seconds=settings.callback_deadline_margin_seconds,
+        settings=settings,
     )
     engine = client_engine(
         tmp_path,
@@ -471,6 +471,10 @@ def _leaf_search_result() -> dict:
                             "mlAnalyticsIds": [IMAGE_EVENT],
                             "flCapabilityType": "FL_CLIENT",
                             "mlModelInterInfo": {"vendorList": ["001122"]},
+                            # The area the tests' preparation requests ask for.
+                            "trackingAreaList": [
+                                {"plmnId": {"mcc": "466", "mnc": "92"}, "tac": "000001"}
+                            ],
                         }
                     ]
                 },

@@ -401,7 +401,7 @@ def _federated_learning(settings: Settings, services: _Services) -> _FederatedLe
             nwdaf_context=services.nwdaf_context,
             workspace=services.workspace,
             procedures=procedures,
-            callback_margin_seconds=client_settings.callback_deadline_margin_seconds,
+            settings=client_settings,
             experiment_recorder=services.recorder,
         )
     client = None

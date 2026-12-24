@@ -35,7 +35,6 @@ _.monitor_interval  # unused variable
 _.accuracy_met  # unused variable
 _.MonitorInterval  # unused variable
 _.data_statistical_properties  # unused variable
-_.input_events  # unused variable
 _.ml_training_event  # unused variable
 _.failure_code  # unused variable
 _.delay_event_indicator  # unused variable

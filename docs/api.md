@@ -126,6 +126,14 @@ requires `method: fedProx`, an aggregation name, and
 unit; a Leaf counts epochs, and a Branch reports after exactly one round, so a
 Branch `reportAfter` with a larger round count is rejected with 403.
 
+A Branch accepts a traffic (`UE_COMMUNICATION`) model whose format is in its
+`client.model_interoperability_ids`, or an image-classification model. It asks
+its children for the data it was asked for: the same `dataAvReq.inpEvents`, time
+window, and UE group, with `mLEventFilter.networkArea.tais` limited for each
+child to the TAIs that child's NRF profile serves. A child that serves none of
+them fails the Branch preparation; a filter without `networkArea` is forwarded
+unchanged.
+
 Each direct parent-child edge has its own `subscriptionId` and `notifCorreId`.
 `mlCorreId` correlates the edge-local resources that belong to one hierarchical
 procedure. `roundInd` remains local to the Model Training relationship that

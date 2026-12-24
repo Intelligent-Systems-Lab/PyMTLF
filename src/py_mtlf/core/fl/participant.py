@@ -93,6 +93,8 @@ class ProcedureSpec:
     data_event: DCCFEvent
     # Plan that owns the workspace directories of this procedure; None keeps them until startup.
     owner_plan_id: str | None = None
+    # The requested data's time window; None asks for the server's window up to now.
+    time_window: TimeWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +244,9 @@ def creation_request(
 ) -> NwdafMLModelTrainSubsc:
     target = participant.target
     now = datetime.now(UTC)
+    window = spec.time_window or TimeWindow(
+        startTime=now - timedelta(seconds=data_window_seconds), stopTime=now
+    )
     # A candidate field is absent, never null, on a plain Rel-18 edge.
     extension = {"fl_topology": target.topology} if target.topology is not None else {}
     event = MLEventSubscription(
@@ -269,12 +274,7 @@ def creation_request(
                 dataAvReq=DataAvReq(
                     inpEvents=[spec.data_event],
                     minNumSamples=1,
-                    timeWindows=[
-                        TimeWindow(
-                            startTime=now - timedelta(seconds=data_window_seconds),
-                            stopTime=now,
-                        )
-                    ],
+                    timeWindows=[window],
                 ),
                 timeAvReq=f"PT{preparation_timeout_seconds}S",
             )

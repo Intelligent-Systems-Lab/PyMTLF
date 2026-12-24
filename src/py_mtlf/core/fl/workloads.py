@@ -59,6 +59,35 @@ class Evaluation:
     candidate_actual: float
 
 
+def traffic_violations(
+    event: MLEventSubscription, interoperability: frozenset[str]
+) -> list[InvalidParameter]:
+    """Why a node with these model formats cannot take part in this traffic training."""
+    violations = []
+    if event.ml_event != TRAFFIC_EVENT:
+        violations.append(
+            InvalidParameter(
+                "mLEventSubscs[0].mLEvent", "only UE_COMMUNICATION training is supported"
+            )
+        )
+    if event.model_interoperability not in interoperability:
+        violations.append(
+            InvalidParameter(
+                "mLEventSubscs[0].modelInterInfo", "is not supported by this FL Client"
+            )
+        )
+    return violations
+
+
+def check_traffic_base(bundle: LoadedBundle, event: MLEventSubscription) -> None:
+    if bundle.manifest.get("model_interoperability") != event.model_interoperability:
+        raise RuntimeError("FL preparation base model interoperability is incompatible")
+    if bundle.workload_profile is not WorkloadProfile.UE_COMMUNICATION_FORECASTING:
+        raise RuntimeError("FL preparation model workload is incompatible")
+    if bundle.manifest.get("analytics_event") != event.ml_event:
+        raise RuntimeError("FL preparation base model analytics event is incompatible")
+
+
 class TrafficWorkload:
     """UE_COMMUNICATION forecasting on data retrieved from ADRF for tgtRepUe (D20, D21)."""
 
@@ -76,28 +105,10 @@ class TrafficWorkload:
         self._loader = TrustedBundleLoader()
 
     def violations(self, event: MLEventSubscription) -> list[InvalidParameter]:
-        violations = []
-        if event.ml_event != TRAFFIC_EVENT:
-            violations.append(
-                InvalidParameter(
-                    "mLEventSubscs[0].mLEvent", "only UE_COMMUNICATION training is supported"
-                )
-            )
-        if event.model_interoperability not in self._interoperability:
-            violations.append(
-                InvalidParameter(
-                    "mLEventSubscs[0].modelInterInfo", "is not supported by this FL Client"
-                )
-            )
-        return violations
+        return traffic_violations(event, self._interoperability)
 
     def check_base(self, bundle: LoadedBundle, event: MLEventSubscription) -> None:
-        if bundle.manifest.get("model_interoperability") != event.model_interoperability:
-            raise RuntimeError("FL preparation base model interoperability is incompatible")
-        if bundle.workload_profile is not WorkloadProfile.UE_COMMUNICATION_FORECASTING:
-            raise RuntimeError("FL preparation model workload is incompatible")
-        if bundle.manifest.get("analytics_event") != event.ml_event:
-            raise RuntimeError("FL preparation base model analytics event is incompatible")
+        check_traffic_base(bundle, event)
 
     def prepare(self, job: ClientJob) -> None:
         value = job.value

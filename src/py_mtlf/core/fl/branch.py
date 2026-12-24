@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from urllib.parse import unquote, urlsplit
 
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
+from py_mtlf.config import FLClientSettings
 from py_mtlf.core.experiment_recording import ExperimentRecorder
 from py_mtlf.core.fl.artifacts import (
     FLArtifactContractError,
@@ -16,7 +17,12 @@ from py_mtlf.core.fl.artifacts import (
     validate_model_compatibility,
 )
 from py_mtlf.core.fl.client import ClientJob, RoundInput
-from py_mtlf.core.fl.discovery import NodeResolver, NodeRole
+from py_mtlf.core.fl.discovery import (
+    NodeResolver,
+    NodeRole,
+    ResolvedNode,
+    tracking_area_keys,
+)
 from py_mtlf.core.fl.participant import (
     CandidateStatusCause,
     ParticipantTarget,
@@ -28,6 +34,7 @@ from py_mtlf.core.fl.participant import (
 )
 from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
+from py_mtlf.core.fl.workloads import TRAFFIC_EVENT, check_traffic_base, traffic_violations
 from py_mtlf.core.fl.workspace import FLWorkspace, FLWorkspaceArtifact
 from py_mtlf.core.fl_hierarchy import normalize_nf_instance_id
 from py_mtlf.core.trainer import LoadedBundle, TrustedBundleLoader
@@ -45,8 +52,7 @@ from py_mtlf.wire.fl_topology import (
     FlTopologyReportNode,
 )
 from py_mtlf.wire.ml_model import MLEventSubscription
-from py_mtlf.wire.ml_model_training import DCCFEvent, NwdafMLModelTrainSubsc
-from py_mtlf.wire.private import SelectedTarget
+from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc
 from py_mtlf.wire.training_errors import InvalidParameter
 
 
@@ -92,14 +98,15 @@ class BranchWork:
         nwdaf_context: NwdafContextClient,
         workspace: FLWorkspace,
         procedures: FLProcedureTable,
-        callback_margin_seconds: int,
+        settings: FLClientSettings,
         experiment_recorder: ExperimentRecorder | None = None,
     ) -> None:
         self._resolver = resolver
         self._nwdaf_context = nwdaf_context
         self._workspace = workspace
         self._procedures = procedures
-        self._callback_margin_seconds = callback_margin_seconds
+        self._callback_margin_seconds = settings.callback_deadline_margin_seconds
+        self._interoperability = frozenset(settings.model_interoperability_ids)
         self._experiment_recorder = experiment_recorder
         self._loader = TrustedBundleLoader()
         self._lock = threading.RLock()
@@ -111,10 +118,9 @@ class BranchWork:
         node = value.fl_topology
         if node is None:
             return [InvalidParameter("flTopology", "is required for a Branch")]
-        try:
-            image_training_contract(event.ml_event, event.model_interoperability)
-        except WorkloadContractError as error:
-            return [InvalidParameter("mLEventSubscs[0]", str(error))]
+        violations = self._model_violations(event)
+        if violations:
+            return violations
         policy = node.policy
         return [
             InvalidParameter(path, "has no protocol value")
@@ -129,11 +135,24 @@ class BranchWork:
             if value is None
         ]
 
+    def _model_violations(self, event: MLEventSubscription) -> list[InvalidParameter]:
+        """A Branch passes on traffic and image models; it trains neither."""
+        if event.ml_event == TRAFFIC_EVENT:
+            return traffic_violations(event, self._interoperability)
+        try:
+            image_training_contract(event.ml_event, event.model_interoperability)
+        except WorkloadContractError as error:
+            return [InvalidParameter("mLEventSubscs[0]", str(error))]
+        return []
+
     def prepare(self, job: ClientJob) -> FlTopologyReport | None:
         """Prepare every child (lower Create) and report them."""
         return self._prepare_children(job.value)
 
     def check_base(self, bundle: LoadedBundle, event: MLEventSubscription) -> None:
+        if event.ml_event == TRAFFIC_EVENT:
+            check_traffic_base(bundle, event)
+            return
         if bundle.manifest.get("model_interoperability") != event.model_interoperability:
             raise RuntimeError("FL preparation base model interoperability is incompatible")
         if bundle.workload_profile is not WorkloadProfile.IMAGE_CLASSIFICATION:
@@ -184,15 +203,12 @@ class BranchWork:
             for child in node.children
         }
         targets = {
-            nf_id: self._resolver.resolve(
-                nf_instance_id=child.node.nf_instance_id,
-                role=NodeRole.BRANCH if child.node.children else NodeRole.LEAF,
-                ml_event=event.ml_event,
-                model_interoperability=event.model_interoperability,
-            ).target
+            nf_id: self._target(representation, child)
             for nf_id, child in children.items()
             if child.node.enabled is not False
         }
+        # The children are asked for the data the parent asked this Branch for.
+        requirement = representation.ml_model_training_infos[0].data_availability_requirement
         procedure = self._procedures.start(
             ProcedureSpec(
                 ml_correlation_id=ml_correlation_id,
@@ -200,8 +216,9 @@ class BranchWork:
                 ml_event_filter=dict(event.ml_event_filter),
                 model_interoperability=event.model_interoperability,
                 base_model=representation.ml_model_infos[0],
-                data_event=DCCFEvent(nwdafEvent=event.ml_event),
+                data_event=requirement.input_events[0],
                 owner_plan_id=ml_correlation_id,
+                time_window=requirement.time_windows[0],
             ),
             transport=None,
         )
@@ -230,7 +247,7 @@ class BranchWork:
         node: FlTopologyNode,
         policy: RoundPolicy,
         children: dict[str, _Child],
-        targets: dict[str, SelectedTarget],
+        targets: dict[str, ParticipantTarget],
         ml_correlation_id: str,
     ) -> None:
         """Prepare the children one at a time, best first, until enough of them are ACTIVE."""
@@ -250,7 +267,7 @@ class BranchWork:
                     selectedNfInstanceIds=[nf_id],
                 )
             child.set("DEPLOYING")
-            procedure.add_participants((self._target(node, nf_id, child, targets[nf_id]),))
+            procedure.add_participants((targets[nf_id],))
             outcome = next(
                 item
                 for item in procedure.collect_preparation()
@@ -278,16 +295,28 @@ class BranchWork:
         if active < policy.minimum_available_nodes or active < policy.minimum_train_nodes:
             raise RuntimeError("protocol Branch candidate pool did not reach readiness")
 
-    def _target(
-        self, node: FlTopologyNode, nf_id: str, child: _Child, target: SelectedTarget
-    ) -> ParticipantTarget:
+    def _target(self, representation: NwdafMLModelTrainSubsc, child: _Child) -> ParticipantTarget:
+        """The lower Create of one child: its instruction and its part of the requested data."""
+        node = representation.fl_topology
+        event = representation.ml_event_subscriptions[0]
+        resolved = self._resolver.resolve(
+            nf_instance_id=child.node.nf_instance_id,
+            role=NodeRole.BRANCH if child.node.children else NodeRole.LEAF,
+            ml_event=event.ml_event,
+            model_interoperability=event.model_interoperability,
+        )
         updates = {}
         if child.node.strategy is None:
             updates["strategy"] = node.strategy
         if child.node.report_after is None and child.node.children:
             updates["report_after"] = FlReportAfter(count=1, unit="round")
-        instruction = child.node.model_copy(update=updates, deep=True)
-        return ParticipantTarget(nf_instance_id=nf_id, target=target, topology=instruction)
+        return ParticipantTarget(
+            nf_instance_id=resolved.nf_instance_id,
+            target=resolved.target,
+            topology=child.node.model_copy(update=updates, deep=True),
+            ml_event_filter=_child_filter(event.ml_event_filter, resolved),
+            target_ue=representation.target_reporting_ue,
+        )
 
     def run_round(self, job: ClientJob, round_input: RoundInput) -> str:
         """One lower round per upper round, forwarding the upper model reference."""
@@ -376,6 +405,24 @@ class BranchWork:
                 lower_global=lower_global.contract.fl_metadata,
             ),
         )
+
+
+def _child_filter(event_filter: dict, child: ResolvedNode) -> dict | None:
+    """The received filter with its TAIs limited to the ones the child serves.
+
+    None, to forward the filter unchanged, when it names no TAI. The TAI objects stay as
+    received: a Leaf compares its networkArea with the stored records for equality.
+    """
+    area = event_filter.get("networkArea") or {}
+    tais = area.get("tais")
+    if not tais:
+        return None
+    served = [tai for tai in tais if tracking_area_keys([tai]) & child.tracking_areas]
+    if not served:
+        raise RuntimeError(
+            f"Branch child {child.nf_instance_id} serves none of the requested tracking areas"
+        )
+    return {**event_filter, "networkArea": {**area, "tais": served}}
 
 
 def _report(
