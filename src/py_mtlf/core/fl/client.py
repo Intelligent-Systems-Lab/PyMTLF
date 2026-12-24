@@ -99,6 +99,7 @@ class ClientJob:
     value: NwdafMLModelTrainSubsc
     scope: TrainingScopeDescriptor
     inputs: PreparedInputs
+    wanted: Callable[[], bool]  # False once the parent deleted the resource
 
 
 @dataclass(frozen=True)
@@ -490,6 +491,7 @@ class FLClientEngine:
                 value=resource.representation.model_copy(deep=True),
                 scope=resource.scope,
                 inputs=resource.inputs,
+                wanted=lambda: self._is_live(resource),
             )
 
     def _current(self, resource: FLClientResource, round_indicator: int | None) -> bool:

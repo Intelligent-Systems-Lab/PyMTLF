@@ -114,6 +114,8 @@ class BranchWork:
         self._experiment_recorder = experiment_recorder
         self._loader = TrustedBundleLoader()
         self._lock = threading.RLock()
+        # A procedure is in _preparing while its children are prepared, then in _lower.
+        self._preparing: dict[str, FLProcedure] = {}
         self._lower: dict[str, _LowerProcess] = {}
         self._closing = False
 
@@ -151,7 +153,7 @@ class BranchWork:
 
     def prepare(self, job: ClientJob) -> FlTopologyReport | None:
         """Prepare every child (lower Create) and report them."""
-        return self._prepare_children(job.value)
+        return self._prepare_children(job)
 
     def check_base(self, bundle: LoadedBundle, event: MLEventSubscription) -> None:
         if event.ml_event == TRAFFIC_EVENT:
@@ -221,19 +223,24 @@ class BranchWork:
 
     def cancel(self, ml_correlation_id: str) -> None:
         with self._lock:
+            preparing = self._preparing.pop(ml_correlation_id, None)
             lower = self._lower.pop(ml_correlation_id, None)
-        if lower is not None:
-            lower.procedure.cancel("parent cancelled preparation")
+        for procedure in (preparing, lower.procedure if lower is not None else None):
+            if procedure is not None:
+                procedure.cancel("parent deleted the Branch resource")
 
     def close(self) -> None:
         with self._lock:
             self._closing = True
-            lowers = tuple(self._lower.values())
+            procedures = [*self._preparing.values()]
+            procedures += [lower.procedure for lower in self._lower.values()]
+            self._preparing.clear()
             self._lower.clear()
-        for lower in lowers:
-            lower.procedure.cancel("Branch preparation coordinator is closing")
+        for procedure in procedures:
+            procedure.cancel("Branch preparation coordinator is closing")
 
-    def _prepare_children(self, representation: NwdafMLModelTrainSubsc) -> FlTopologyReport:
+    def _prepare_children(self, job: ClientJob) -> FlTopologyReport:
+        representation = job.value
         node = representation.fl_topology
         ml_correlation_id = representation.ml_correlation_id or ""
         if node is None or not ml_correlation_id.strip():
@@ -242,7 +249,7 @@ class BranchWork:
         if self._nwdaf_context.get().nf_instance_id != node.nf_instance_id:
             raise RuntimeError("protocol Branch topology recipient changed")
         with self._lock:
-            if ml_correlation_id in self._lower:
+            if ml_correlation_id in self._preparing or ml_correlation_id in self._lower:
                 raise RuntimeError("protocol Branch preparation already exists")
         policy = RoundPolicy.from_wire(node.policy)
         now = datetime.now(UTC)
@@ -271,23 +278,40 @@ class BranchWork:
             transport=None,
         )
         try:
+            self._register(job, ml_correlation_id, procedure)
             self._establish(procedure, node, policy, children, targets, ml_correlation_id)
-            with self._lock:
-                if self._closing:
-                    raise RuntimeError("Branch preparation coordinator is closing")
-                self._lower[ml_correlation_id] = _LowerProcess(
-                    procedure,
-                    policy,
-                    {
-                        nf_id: child.priority
-                        for nf_id, child in children.items()
-                        if child.status == "ACTIVE"
-                    },
-                )
+            active = {
+                nf_id: child.priority
+                for nf_id, child in children.items()
+                if child.status == "ACTIVE"
+            }
+            self._ready(ml_correlation_id, _LowerProcess(procedure, policy, active))
         except Exception:
+            with self._lock:
+                if self._preparing.get(ml_correlation_id) is procedure:
+                    del self._preparing[ml_correlation_id]
             procedure.cancel("Branch preparation failed")
             raise
         return _report(node, policy, children)
+
+    def _register(self, job: ClientJob, ml_correlation_id: str, procedure: FLProcedure) -> None:
+        """Make the procedure reachable by cancel and close before the first child Create."""
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("Branch preparation coordinator is closing")
+            self._preparing[ml_correlation_id] = procedure
+        # A DELETE that came before the registration found nothing to cancel.
+        if not job.wanted():
+            raise RuntimeError("protocol Branch resource was deleted")
+
+    def _ready(self, ml_correlation_id: str, lower: _LowerProcess) -> None:
+        """Rounds and validation may use the process from here on."""
+        with self._lock:
+            # cancel and close take the procedure out of _preparing.
+            if self._preparing.get(ml_correlation_id) is not lower.procedure:
+                raise RuntimeError("protocol Branch preparation was cancelled")
+            del self._preparing[ml_correlation_id]
+            self._lower[ml_correlation_id] = lower
 
     def _establish(
         self,

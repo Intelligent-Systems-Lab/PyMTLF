@@ -1,7 +1,9 @@
 """Which models a Branch passes on, and how it splits the requested data among its children."""
 
+import threading
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from fl_client_world import (
     IMAGE_EVENT,
@@ -18,6 +20,7 @@ from fl_client_world import (
 from test_fl_client import BRANCH_TOPOLOGY, preparation
 
 from py_mtlf.core.fl.branch import BranchWork
+from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH, NRF_DISCOVERY_PATH
 from py_mtlf.wire.ml_model_training import NwdafMLModelTrainSubsc
 
 MODELS = {
@@ -105,3 +108,61 @@ def test_a_child_that_serves_none_of_the_requested_areas_fails_the_preparation(t
     assert notification["termTrainReq"] == "NOT_AVAILABLE_ML_TRAIN"
     assert "serves none of the requested tracking areas" in caplog.text
     assert leaf.requests == []
+
+
+class DeletingGo(BranchGo):
+    """The parent deletes the Branch resource while the Branch is at the given step."""
+
+    def __init__(self, leaf: Leaf, step: str) -> None:
+        super().__init__(leaf)
+        self._step = step
+        self.engine = None
+        self.deleted = threading.Event()
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        steps = {
+            "resolve": "target-nf-instance-id" in request.url.params
+            and request.url.path == NRF_DISCOVERY_PATH,
+            "create": request.method == "POST"
+            and request.url.path.startswith(ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH),
+        }
+        if steps[self._step]:
+            self.engine.delete("upper")
+            self.deleted.set()
+        return super().handle(request)
+
+
+@pytest.mark.parametrize(
+    ("step", "leaf_requests"),
+    [
+        # Before the lower process exists: nothing is created.
+        pytest.param("resolve", [], id="resolving-a-child"),
+        # The child's Create is on its way: what it creates is deleted.
+        pytest.param("create", ["POST", "DELETE"], id="creating-a-child"),
+    ],
+)
+def test_a_delete_during_preparation_leaves_no_child_subscription(tmp_path, step, leaf_requests):
+    artifacts = Artifacts()
+    leaf = Leaf(tmp_path, artifacts)
+    branch_go = DeletingGo(leaf, step)
+    server = Server(tmp_path, artifacts, branch_go)
+    server.base("image_classification/mnist", None, MNIST_INTEROPERABILITY)
+    engine, lower_server = branch_engine(tmp_path, branch_go, leaf, artifacts)
+    branch_go.engine = engine
+    payload = preparation(
+        "http://server.example/base",
+        IMAGE_EVENT,
+        MNIST_INTEROPERABILITY,
+        suppFeats="4",
+        flTopology=BRANCH_TOPOLOGY,
+    )
+    try:
+        engine.create("upper", NwdafMLModelTrainSubsc.model_validate(payload))
+        assert branch_go.deleted.wait(20)
+        engine.close()  # waits for the preparation thread
+        assert leaf.requests == leaf_requests
+        with pytest.raises(KeyError):
+            lower_server.get(payload["mlCorreId"])
+    finally:
+        lower_server.close()
+        leaf.engine.close()
