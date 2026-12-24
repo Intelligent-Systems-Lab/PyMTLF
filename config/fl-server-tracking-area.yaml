@@ -1,6 +1,13 @@
 # Root of a hierarchical FL Server triggered by accuracy degradation. The monitored scopes'
 # Clients are grouped under the Branches that the NRF lists for their tracking areas; a
 # Branch runs config/fl-server-client.yaml and a Leaf config/fl-client.yaml.
+#
+# The three profiles are examples, not a set that starts together on one host: this one and
+# the Branch's use the same ports. In a deployment:
+# - every node has its own server.port, external_server.port and external_server.base_url;
+# - every node's federated_learning.artifact_download.allowed_origins lists the
+#   external_server.base_url of the Root (the base model comes from there) and of its direct
+#   parent or children, and, when an ADRF is used, the origin the ADRF serves models from.
 server:
   # Interface to listen on. Use 0.0.0.0 only when peers must reach this process.
   binding_host: "127.0.0.1"
@@ -46,8 +53,9 @@ federated_learning:
   # Timeout for discovery, subscription, update, and cleanup HTTP requests.
   request_timeout_seconds: 300
   artifact_download:
-    # Trusted Branch and Client origins from which round-local bundles may be downloaded.
-    # The Leaves' profiles must trust this Root too: they download the base model from it.
+    # Trusted origins from which bundles may be downloaded: here the Root's direct children
+    # (its Branches and the Leaves under no Branch) and, when used, the ADRF. See the top of
+    # this file for what every node has to list.
     allowed_origins:
       - "http://127.0.0.1:9193"
       - "http://127.0.0.1:9194"
