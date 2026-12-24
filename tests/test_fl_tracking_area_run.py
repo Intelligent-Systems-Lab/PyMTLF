@@ -7,7 +7,11 @@ UDM and the transport between the nodes are fakes.
 """
 
 import json
+import threading
+from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -25,11 +29,12 @@ from fl_client_world import (
 from fl_coordinator_rig import FINISHED, branch_id, leaf_id
 from fl_server_world import SERVER_ID, wait_until
 from nwdaf_context import context_client, go_api
-from test_fl_client import upf_notifications
+from test_fl_client import two_input_seed, upf_notifications
 from test_fl_discovery import profile
 from test_fl_tracking_area_topology import tai
 from test_publication import seed_state, stored_record
 
+from py_mtlf.app import _planners
 from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.clients.artifacts import ArtifactDownloader
 from py_mtlf.clients.model_training import ModelTrainingClient
@@ -37,12 +42,14 @@ from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.config import (
     AdrfSettings,
     ArtifactSettings,
+    ClientTrainingSettings,
     FederatedLearningSettings,
     FLServerSettings,
     ModelProvisionSettings,
     OrchestrationSettings,
     PublicationSettings,
     SeedModelSettings,
+    ValidationSettings,
 )
 from py_mtlf.core.accuracy_policy import RetrainIntent, ScopeReference
 from py_mtlf.core.adrf_discovery import AdrfResolver
@@ -59,9 +66,8 @@ from py_mtlf.core.fl.participant import FLProcedureState
 from py_mtlf.core.fl.procedure_table import FLProcedureTable
 from py_mtlf.core.fl.publication import PublicationCoordinator
 from py_mtlf.core.fl.round_model_adrf import AdrfModelTransport, RoundModelTransports
-from py_mtlf.core.fl.topology_planner import TopologyPlanner
-from py_mtlf.core.fl.tracking_area_topology import TrackingAreaTopology
 from py_mtlf.core.fl.trainer import FederatedTrainer
+from py_mtlf.core.fl.workloads import TrafficWorkload
 from py_mtlf.core.fl.workspace import FLWorkspace
 from py_mtlf.core.model_records import DurableModelStateRepository
 from py_mtlf.core.seed_catalog import ModelCatalog
@@ -86,6 +92,7 @@ BRANCHES = {branch_id(1): (1, 2), branch_id(2): (3, 4)}
 LEAVES = {leaf_id(number): number for number in (1, 2, 3, 4)}
 UNCOVERED = {leaf_id(5): 5}
 UPF_EVENT = [{"upfEvent": "USER_DATA_USAGE_TRENDS"}]
+NODES = sorted({*BRANCHES, *LEAVES, *UNCOVERED})
 
 
 def area(*tacs: int) -> dict:
@@ -139,6 +146,8 @@ class NodeGo(Go):
             return self._network.discover(request)
         if request.url.path.startswith(ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH):
             return self._network.training(request)
+        if request.url.path.startswith(ADRF_MODEL_RECORDS_PATH):
+            return self._network.round_model(request)
         return super().handle(request)
 
     def _to_parent(self, payload: dict) -> int:
@@ -150,8 +159,23 @@ class NodeGo(Go):
 class Network:
     """The Root, the Branches and the Leaves, and the NRF and artifact endpoints they share."""
 
-    def __init__(self, tmp_path) -> None:
+    def __init__(self, tmp_path, *, leaf_training: dict | None = None) -> None:
         self.tmp_path = tmp_path
+        # What the Leaves' client.training sets besides the defaults.
+        self.leaf_training = leaf_training or {}
+        # Read when the Root starts.
+        self.server_settings = FLServerSettings(
+            round_count=ROUNDS,
+            client_training=ClientTrainingSettings(epochs=1, proximal_mu=0.01),
+        )
+        self.trigger_delay_seconds: float = 0
+        self.seed_dir = SEEDS / "initial"
+        # With an ADRF for the round models, what it stored, was asked for and deleted.
+        self.adrf_round_models = False
+        self.round_models: dict[str, dict] = {}
+        self.round_model_reads: list[str] = []
+        self.round_model_deletes: list[str] = []
+        self.works: dict[str, BranchWork] = {}
         self.profiles: dict[str, dict] = {}
         self.engines = {}
         self.tables: dict[str, FLProcedureTable] = {}
@@ -186,13 +210,40 @@ class Network:
     def discover(self, request: httpx.Request) -> httpx.Response:
         params = request.url.params
         if "ml-analytics-info-list" not in params:
-            found = []  # no ADRF stores models: the round models are delivered by URL
-        elif "target-nf-instance-id" in params:
+            # The ADRF's model service; without one the round models are delivered by URL.
+            adrf = ADRF if self.adrf_round_models else None
+            result = search_result(params["service-names"], adrf)
+            return httpx.Response(200, request=request, json=result)
+        if "target-nf-instance-id" in params:
             found = [self.profiles[params["target-nf-instance-id"]]]
         else:
             found = list(self.profiles.values())
         result = {"validityPeriod": 0, "nfInstances": found}
         return httpx.Response(200, request=request, json=result)
+
+    def round_model(self, request: httpx.Request) -> httpx.Response:
+        """The ADRF's ML model store for the round models; it serves its own copy of each."""
+        if request.method == "DELETE":
+            self.round_model_deletes.append(request.url.path.rsplit("/", 1)[-1])
+            return httpx.Response(204, request=request)
+        if request.method == "GET":
+            store = request.url.params["store-trans-id"]
+            self.round_model_reads.append(store)
+            return httpx.Response(200, request=request, json=self.round_models[store])
+        record = json.loads(request.content)
+        store = f"store-{len(self.round_models)}"
+        info = record["mlModelInfo"][0]
+        url = f"{ADRF}{ADRF_MODEL_RECORDS_PATH}/{store}/model"
+        original = httpx.Request("GET", info["mlFileAddr"]["mLModelUrl"])
+        self.files[url] = self.handle(original).content
+        info["mlFileAddr"] = {"mLModelUrl": url}
+        record["modelStoreResult"] = {
+            "modelUniqueId": info["modelUniqueId"],
+            "storeResult": "ML_MODEL_FILE_STORED_IN_ADRF",
+        }
+        self.round_models[store] = record
+        location = f"{ADRF}{ADRF_MODEL_RECORDS_PATH}/{store}"
+        return httpx.Response(201, request=request, headers={"Location": location}, json=record)
 
     def training(self, request: httpx.Request) -> httpx.Response:
         root = request.headers[TARGET_API_ROOT_HEADER]
@@ -216,9 +267,8 @@ class Network:
         if request.method == "PATCH":
             patch = NwdafMLModelTrainSubscPatch.model_validate_json(request.content)
             if nf_id in self.wrong_candidate and patch.ml_accuracy_check_flag:
-                (base_url,) = self.files
                 model = patch.ml_model_infos[0].model_dump(by_alias=True, mode="json")
-                model["mLFileAddr"] = {"mLModelUrl": base_url}
+                model["mLFileAddr"] = {"mLModelUrl": self.base_url}
                 patch = NwdafMLModelTrainSubscPatch.model_validate(
                     {**json.loads(request.content), "mLModelInfos": [model]}
                 )
@@ -248,6 +298,7 @@ class Network:
             procedures=table,
             settings=settings,
         )
+        self.works[nf_id] = work
         self.engines[nf_id] = client_engine(
             root, go, self, settings, node_id=nf_id, branch=work, workspace=workspace
         )
@@ -263,6 +314,8 @@ class Network:
         self._datasets.append(datasets)
         self.adrfs[nf_id] = adrf
         settings = traffic_settings()
+        training = settings.training.model_copy(update=self.leaf_training)
+        settings = settings.model_copy(update={"training": training})
         self.trainers[nf_id] = LeafTrainer(settings.training)
         self.engines[nf_id] = client_engine(
             root,
@@ -305,15 +358,8 @@ class Network:
         table = self._table(context, workspace, local_go)
         self.tables[SERVER_ID] = table
         repository = self._open_catalog()
-        resolver = NodeResolver(NrfClient(local_go, 30))
-
-        def planner(request):
-            self.requests.append(request)
-            source = TrackingAreaTopology(resolver, request.scopes, epochs=1, proximal_mu=0.01)
-            return TopologyPlanner(
-                topology=source, resolver=resolver, nwdaf_context=context, recorder=None
-            )
-
+        orchestration = OrchestrationSettings(trigger="degradation", topology="tracking_area")
+        planners = self._planners(orchestration, context, local_go)
         policy = Mock()
         policy.take_intents.return_value = (
             RetrainIntent(
@@ -326,8 +372,11 @@ class Network:
         )
         resolver_adrf = AdrfResolver(AdrfSettings(), NrfClient(local_go, 30))
         coordinator = FLCoordinator(
-            orchestration=OrchestrationSettings(trigger="degradation", topology="tracking_area"),
-            server_settings=FLServerSettings(round_count=ROUNDS),
+            # A delay under a second, which the configured integer cannot express.
+            orchestration=orchestration.model_copy(
+                update={"trigger_delay_seconds": self.trigger_delay_seconds}
+            ),
+            server_settings=self.server_settings,
             parts=CoordinatorParts(
                 nwdaf_context=context,
                 catalog=self.catalog,
@@ -337,7 +386,7 @@ class Network:
                     resolver_adrf,
                     AdrfModelTransport(resolver_adrf, context, AdrfModelClient(local_go, 30)),
                 ),
-                planners=planner,
+                planners=planners,
             ),
             closed_loop=self._closed_loop(policy, repository, workspace, context),
             terminal_status_ttl_seconds=60,
@@ -345,6 +394,20 @@ class Network:
         self.coordinators.append(coordinator)
         coordinator.accept_policy_intents()
         return coordinator
+
+    def _planners(self, orchestration, context, local_go):
+        """The planners as app.py wires them from the settings, keeping each request."""
+        settings = FederatedLearningSettings(
+            server=self.server_settings, orchestration=orchestration
+        )
+        services = SimpleNamespace(nwdaf_context=context, recorder=None)
+        planners = _planners(settings, services, NodeResolver(NrfClient(local_go, 30)))
+
+        def planner(request):
+            self.requests.append(request)
+            return planners(request)
+
+        return planner
 
     def _open_catalog(self) -> ArtifactRepository:
         """The Root's catalog with the traffic seed model, which the nodes download."""
@@ -354,13 +417,14 @@ class Network:
         repository.open()
         path = self.tmp_path / "initial.tar.gz"
         build_seed_bundle(
-            SEEDS / "initial",
+            self.seed_dir,
             path,
             model_id=1,
             event="UE_COMMUNICATION",
             model_interoperability=TRAFFIC_INTEROPERABILITY,
         )
         artifact = repository.publish(path)
+        self.base_url = artifact.url
         self.files[artifact.url] = artifact.path.read_bytes()
         seed = SeedModelSettings(
             family_id=FAMILY,
@@ -405,7 +469,7 @@ class Network:
         publication.open()
         self._publications.append(publication)
         tail = FinalValidation(
-            FLServerSettings(round_count=ROUNDS),
+            self.server_settings,
             workspace,
             policy,
             self.catalog,
@@ -441,9 +505,9 @@ def monitored(leaves: dict[str, int]) -> tuple[ScopeReference, ...]:
     )
 
 
-def build(tmp_path) -> Network:
+def build(tmp_path, **options) -> Network:
     """Two Branches over two Leaves each, and one Leaf no Branch covers."""
-    network = Network(tmp_path)
+    network = Network(tmp_path, **options)
     for nf_id, tacs in BRANCHES.items():
         network.add_branch(nf_id, tacs)
         for leaf, tac in LEAVES.items():
@@ -456,15 +520,7 @@ def build(tmp_path) -> Network:
 
 @pytest.fixture
 def network(tmp_path):
-    """Two Branches over two Leaves each, and one Leaf no Branch covers."""
-    value = Network(tmp_path)
-    for nf_id, tacs in BRANCHES.items():
-        value.add_branch(nf_id, tacs)
-        for leaf, tac in LEAVES.items():
-            if tac in tacs:
-                value.add_leaf(leaf, tac, nf_id)
-    for leaf, tac in UNCOVERED.items():
-        value.add_leaf(leaf, tac, SERVER_ID)
+    value = build(tmp_path)
     yield value
     value.close()
 
@@ -590,3 +646,154 @@ def test_a_leaf_failing_final_validation_fails_the_training(network, failing):
     assert network.stored_models == []
     assert network.catalog.current(FAMILY).model_id == 1
     assert sorted(network.deletes) == sorted({*BRANCHES, *LEAVES, *UNCOVERED})
+
+
+def test_the_round_models_reach_both_layers_through_adrf(network):
+    network.adrf_round_models = True
+
+    status = run(network)
+
+    assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
+    # One record per fitting round and one for the candidate, each naming every node.
+    assert len(network.round_models) == ROUNDS + 1
+    for record in network.round_models.values():
+        consumers = record["mlModelInfo"][0]["allowConsumerList"]
+        assert sorted(item["nfInstanceId"] for item in consumers) == NODES
+    # Every node fetched every model from ADRF, and the Root removed them all.
+    assert Counter(network.round_model_reads) == dict.fromkeys(network.round_models, len(NODES))
+    assert sorted(network.round_model_deletes) == sorted(network.round_models)
+
+
+def test_the_configured_local_training_reaches_every_leaf(network):
+    network.server_settings = network.server_settings.model_copy(
+        update={"client_training": ClientTrainingSettings(epochs=2, proximal_mu=0.05)}
+    )
+
+    status = run(network)
+
+    assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
+    creates = dict(network.creates)
+    for nf_id, number in {**LEAVES, **UNCOVERED}.items():
+        instruction = creates[nf_id]["flTopology"]
+        assert instruction["reportAfter"] == {"count": 2, "unit": "epoch"}
+        assert instruction["strategy"]["methodParameters"] == {"proximalMu": 0.05}
+        assert network.trainers[nf_id].trained == [({number}, 2, 0.05)] * ROUNDS
+
+
+@pytest.mark.parametrize(
+    ("candidate_error", "state", "published"),
+    [
+        pytest.param(30.0, FLProcedureState.VALIDATION_REJECTED, 0, id="beyond-the-limit"),
+        pytest.param(21.0, FLProcedureState.CUTOVER_PENDING, 1, id="within-the-limit"),
+    ],
+)
+def test_the_enforced_gate_judges_the_regression_of_one_leaf(
+    network, monkeypatch, caplog, candidate_error, state, published
+):
+    network.server_settings = network.server_settings.model_copy(
+        update={"final_validation": ValidationSettings(enforce_performance_gate=True)}
+    )
+    measure = TrafficWorkload.validation_metrics
+
+    def measured(workload, job, base, candidate):
+        """WAPE 0.2 for the base everywhere; 0.1 for the candidate except in area 2."""
+        evaluation = measure(workload, job, base, candidate)
+        (event,) = job.value.ml_event_subscriptions
+        regressing = event.ml_event_filter == {"networkArea": area(2)}
+        return replace(
+            evaluation,
+            base_error=20.0,
+            base_actual=100.0,
+            candidate_error=candidate_error if regressing else 10.0,
+            candidate_actual=100.0,
+        )
+
+    monkeypatch.setattr(TrafficWorkload, "validation_metrics", measured)
+
+    status = run(network)
+
+    assert status.state is state, status.failure_detail
+    # The Leaf's regression is the only reason: the run as a whole improved.
+    rejected = "reasons=('scope_regression_exceeded:scope-2',)" in caplog.text
+    assert rejected is (published == 0)
+    assert len(network.stored_models) == published
+    assert (network.catalog.current(FAMILY).model_id == 1) is (published == 0)
+    assert sorted(network.deletes) == NODES
+
+
+def test_the_experiment_settings_work_together_in_two_layers(tmp_path):
+    network = build(
+        tmp_path,
+        leaf_training={
+            "validation_split": "oldest_and_newest",
+            "training_window_seconds": 30,
+        },
+    )
+    network.seed_dir = two_input_seed(tmp_path / "two-input")
+    network.trigger_delay_seconds = 0.3
+    try:
+        triggered_at = datetime.now(UTC)
+        status = run(network)
+
+        assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
+        (publication,) = network.model_state.snapshot().pending_publications
+        # Of the 88 windows of 100 rows, three from each end validate, and the last 30 s of
+        # the rows between hold 18.
+        counts = publication.participants_and_sample_counts
+        assert [item.sample_count for item in counts] == [18] * 5
+        evidence = publication.validation_evidence
+        assert [item.evaluation_sample_count for item in evidence] == [6] * 5
+        # The data was asked for after the wait.
+        (window,) = network.creates[0][1]["mLModelTrainInfos"][0]["dataAvReq"]["timeWindows"]
+        stop = datetime.fromisoformat(window["stopTime"])
+        assert stop - triggered_at >= timedelta(seconds=0.3)
+    finally:
+        network.close()
+
+
+def hold_data_retrieval(network: Network, nf_id: str):
+    """Keep the Leaf in its data retrieval until the second event is set."""
+    reached, release = threading.Event(), threading.Event()
+
+    def held(fetch_id: str) -> list[dict]:
+        reached.set()
+        release.wait(30)
+        return records_of(fetch_id)
+
+    network.adrfs[nf_id].notifications = held
+    return reached, release
+
+
+def test_deleting_a_branch_during_preparation_leaves_nothing_below_it(network):
+    reached, release = hold_data_retrieval(network, leaf_id(1))
+    coordinator = network.root(monitored({**LEAVES, **UNCOVERED}))
+    assert reached.wait(20)
+
+    # The Root gives up, deleting its Branches while one still waits for its first Leaf.
+    coordinator.close()
+
+    wait_until(lambda: {nf_id for nf_id, _body in network.creates} == set(network.deletes))
+    created = [nf_id for nf_id, _body in network.creates]
+    assert leaf_id(1) in created
+    assert leaf_id(2) not in created
+    release.set()
+    # No Leaf kept a resource, so the next training gets every one of them.
+    network.requests.clear()
+    status = run(network)
+    assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
+
+
+def test_a_closing_branch_deletes_what_it_created_and_creates_no_more(network):
+    reached, release = hold_data_retrieval(network, leaf_id(1))
+    coordinator = network.root(monitored({**LEAVES, **UNCOVERED}))
+    assert reached.wait(20)
+
+    network.works[branch_id(1)].close()
+
+    (request,) = network.requests
+    wait_until(lambda: coordinator.get(request.request_id).state in FINISHED)
+    release.set()
+    assert coordinator.get(request.request_id).state is FLProcedureState.FAILED
+    created = [nf_id for nf_id, _body in network.creates]
+    assert leaf_id(2) not in created
+    wait_until(lambda: set(network.deletes) == set(created))
