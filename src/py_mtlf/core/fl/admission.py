@@ -76,9 +76,7 @@ def check_validation(value: NwdafMLModelTrainSubsc, *, prepared: bool) -> None:
         )
     if not prepared:
         violations.append(
-            InvalidParameter(
-                "mLAccChkFlg", "requires the frozen preparation dataset and base model"
-            )
+            InvalidParameter("mLAccChkFlg", "this resource is not prepared for final validation")
         )
     if violations:
         raise RequirementsError(violations)
