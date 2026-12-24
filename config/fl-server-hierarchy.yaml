@@ -42,7 +42,8 @@ federated_learning:
   #     device: "cpu"
   #     batch_size: 128
   orchestration:
-    mode: "hierarchical"
+    trigger: "api"
+    topology: "file"
   server:
     preparation_timeout_seconds: 300
     preparation_data_window_seconds: 3600

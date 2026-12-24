@@ -13,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 from fl_client_world import IMAGE_EVENT
-from fl_coordinator_rig import FAMILY, Rig
+from fl_coordinator_rig import DEGRADATION_NONE, FAMILY, Rig
 from fl_server_world import CLIENT_A, CLIENT_B, ROOT, SAMPLES, wait_until
 from harness_log_lines import assert_logged
 
@@ -63,7 +63,7 @@ class Flat:
             tmp_path,
             nodes=(CLIENT_A, CLIENT_B),
             round_count=round_count,
-            mode="flat",
+            orchestration=DEGRADATION_NONE,
             planner_for=lambda resolver: lambda request: MonitorScopePlanner(
                 resolver, request.scopes
             ),

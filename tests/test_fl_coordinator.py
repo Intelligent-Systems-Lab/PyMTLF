@@ -86,11 +86,7 @@ def test_every_round_sends_one_patch_per_edge_and_the_status_goes_through_the_ro
         FLProcedureState.ROUND_WAITING
     )
     # A-X1: what the experiment runner reads.
-    assert (status.mode, status.participant_source, status.trigger_source) == (
-        "hierarchical",
-        "static",
-        "private_api",
-    )
+    assert (status.topology, status.trigger_source) == ("file", "private_api")
     assert status.completed_rounds == 2
     assert len(status.candidate_digest) == 64
     for nf_id in (BR1, BR2):

@@ -51,9 +51,12 @@ federated_learning:
       - "http://127.0.0.1:9194"
     timeout_seconds: 300
   orchestration:
-    # "flat" monitors scopes and trains on accuracy degradation; "hierarchical" follows
-    # the topology file and trains on the private training-request API.
-    mode: "flat"
+    # "degradation" trains on accuracy degradation; "api" trains on the private
+    # training-request API.
+    trigger: "degradation"
+    # "none" trains the monitored scopes' Clients; "file" follows federated_learning.topology.
+    # Supported pairs: degradation with none, api with file.
+    topology: "none"
   server:
     # Initial preparation deadline offered to every selected Client.
     preparation_timeout_seconds: 300

@@ -55,7 +55,7 @@ The FL roles are enabled by configuration:
 | `federated_learning.server` | FL Server engine, participant coordination, aggregation, publication, provision, and monitoring. |
 | `federated_learning.client` | FL Client engine, local preparation, training, validation, and upstream notifications. |
 | Both `server` and `client` | Intermediate-capable process: Client toward its parent and Server toward its direct children. |
-| `federated_learning.orchestration.mode` | Top-level coordinator (`FLCoordinator`). `flat` monitors scopes and is triggered by accuracy degradation; `hierarchical` follows the topology file and is triggered through the private API. |
+| `federated_learning.orchestration` | Top-level coordinator (`FLCoordinator`). `trigger` says what starts training and `topology` where the participants come from. |
 
 Hierarchy roles are not fixed configuration modes. The Root sends a recursive
 `flTopology` instruction through Model Training subscriptions. An Intermediate
@@ -69,7 +69,7 @@ Tracked profiles are examples and must be adapted for a real deployment:
 
 | File | Purpose |
 | --- | --- |
-| `config/fl-server.yaml` | Flat FL Server. |
+| `config/fl-server.yaml` | Flat FL Server triggered by accuracy degradation. |
 | `config/fl-client.yaml` | FL Client taking training data from ADRF for the UEs in `tgtRepUe`. |
 | `config/fl-server-client.yaml` | Combined Server and Client engines for an Intermediate node. |
 | `config/fl-server-hierarchy.yaml` | Root-side static hierarchical orchestration with a private manual trigger. |
@@ -77,14 +77,21 @@ Tracked profiles are examples and must be adapted for a real deployment:
 | `config/topology/hierarchical-topology.yaml` | Example Root topology, participant policies, FedProx strategy, reporting cadence, and branch-failure action. |
 | `config/topology/single-layer-topology.yaml` | Example topology without a Branch: the Root trains its Leaves directly, with the flat-equivalent Root policy. |
 
-The mode decides the participant source and the trigger, so neither is a
-setting. A process fails to start when `mode` and `topology` disagree
-(`hierarchical` requires `topology.config_file`, `flat` forbids it), when the
-topology file does not load, or when a hierarchical Root or a Branch sets
-`server.client_training` or `server.final_validation`, which only flat
-orchestration reads (hierarchical epochs come from the topology's
-`report_after`). The FL workspace is temporary and must not overlap durable
-artifact, publication, model-state, or experiment-record directories.
+`federated_learning.orchestration` takes two keys:
+
+| `trigger` | `topology` | Behavior |
+| --- | --- | --- |
+| `degradation` | `none` | Trains the monitored scopes' Clients on accuracy degradation, then runs final validation, publication, and cutover. |
+| `api` | `file` | Follows the topology file and is triggered through the private API. |
+
+A process fails to start with any other pair, when
+`federated_learning.topology.config_file` does not match `topology` (`file`
+requires it, `none` forbids it), or when the topology file does not load. It also
+fails to start when a `server` key would never be read:
+`server.client_training` with `topology: file` (epochs come from the topology's
+`report_after`), `server.final_validation` without `trigger: degradation`, and
+either one on a Branch. The FL workspace is temporary and must not overlap
+durable artifact, publication, model-state, or experiment-record directories.
 
 ## Hierarchical FL Contract
 

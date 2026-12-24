@@ -1,6 +1,7 @@
 import logging
 import os
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,6 +33,7 @@ from py_mtlf.clients.nrf import NrfClient
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.clients.udm import UdmGroupClient
 from py_mtlf.config import (
+    FederatedLearningSettings,
     FLClientSettings,
     FLServerSettings,
     ImageClassificationWorkloadSettings,
@@ -365,9 +367,9 @@ def _app_state(
 
 
 def _triggers_by_degradation(settings: Settings) -> bool:
-    """Flat orchestration is triggered by accuracy degradation, hierarchical by the private API."""
+    """Whether accuracy degradation, rather than the private API, starts training."""
     orchestration = settings.federated_learning.orchestration
-    return orchestration is not None and orchestration.mode == "flat"
+    return orchestration is not None and orchestration.trigger == "degradation"
 
 
 def _federated_learning(settings: Settings, services: _Services) -> _FederatedLearning:
@@ -440,13 +442,48 @@ def _coordinator(
     procedures: FLProcedureTable,
     server_settings: FLServerSettings,
 ) -> FLCoordinator:
-    """The top-level coordinator: mode picks the planner and whether B's closed loop follows."""
+    """The top-level coordinator: topology picks the planner, trigger whether B's loop follows."""
     fl_settings = settings.federated_learning
-    orchestration = fl_settings.orchestration
-    closed_loop = None
-    if orchestration.mode == "hierarchical":
+    closed_loop = (
+        _closed_loop(services, server_settings) if _triggers_by_degradation(settings) else None
+    )
+    return FLCoordinator(
+        orchestration=fl_settings.orchestration,
+        server_settings=server_settings,
+        parts=CoordinatorParts(
+            nwdaf_context=services.nwdaf_context,
+            catalog=services.catalog,
+            workspace=services.workspace,
+            procedures=procedures,
+            transports=services.transports,
+            planners=_planners(fl_settings, services, nodes),
+            recorder=services.recorder,
+        ),
+        closed_loop=closed_loop,
+        terminal_status_ttl_seconds=fl_settings.lifecycle.terminal_status_ttl_seconds,
+    )
+
+
+def _closed_loop(services: _Services, server_settings: FLServerSettings) -> ClosedLoopHooks:
+    """B's closed loop: final validation, publication and cutover after the rounds."""
+    tail = FinalValidation(
+        server_settings,
+        services.workspace,
+        services.accuracy_policy,
+        services.catalog,
+        services.publication,
+        services.provision_notifications,
+    )
+    return ClosedLoopHooks(services.accuracy_policy, tail.conclude, tail.mark_scope_adopted)
+
+
+def _planners(
+    fl_settings: FederatedLearningSettings, services: _Services, nodes: NodeResolver
+) -> Callable[[TrainingRequest], ParticipantPlanner]:
+    """The participant planner of the orchestration topology, built anew for every request."""
+    if fl_settings.orchestration.topology == "file":
         if fl_settings.topology is None:
-            raise RuntimeError("validated hierarchy configuration is incomplete")
+            raise RuntimeError("validated topology configuration is incomplete")
         topology = StaticTopology.load(fl_settings.topology.config_file)
 
         def planner(request: TrainingRequest) -> ParticipantPlanner:
@@ -458,36 +495,11 @@ def _coordinator(
                 recorder=services.recorder,
             )
     else:
-        tail = FinalValidation(
-            server_settings,
-            services.workspace,
-            services.accuracy_policy,
-            services.catalog,
-            services.publication,
-            services.provision_notifications,
-        )
-        closed_loop = ClosedLoopHooks(
-            services.accuracy_policy, tail.conclude, tail.mark_scope_adopted
-        )
 
         def planner(request: TrainingRequest) -> ParticipantPlanner:
             return MonitorScopePlanner(nodes, request.scopes)
 
-    return FLCoordinator(
-        orchestration=orchestration,
-        server_settings=server_settings,
-        parts=CoordinatorParts(
-            nwdaf_context=services.nwdaf_context,
-            catalog=services.catalog,
-            workspace=services.workspace,
-            procedures=procedures,
-            transports=services.transports,
-            planners=planner,
-            recorder=services.recorder,
-        ),
-        closed_loop=closed_loop,
-        terminal_status_ttl_seconds=fl_settings.lifecycle.terminal_status_ttl_seconds,
-    )
+    return planner
 
 
 def _close_federated_learning(fl: _FederatedLearning, datasets: DatasetCoordinator) -> None:
@@ -522,7 +534,7 @@ def create_external_app(app: FastAPI) -> FastAPI:
     external.include_router(artifacts.router)
     external.include_router(adrf.router)
     orchestration = app.state.settings.federated_learning.orchestration
-    if app.state.fl_coordinator is not None and orchestration.mode == "hierarchical":
+    if app.state.fl_coordinator is not None and orchestration.trigger == "api":
         external.include_router(federated_learning.router)
     external.add_exception_handler(RequestValidationError, _validation_error_handler)
     return external

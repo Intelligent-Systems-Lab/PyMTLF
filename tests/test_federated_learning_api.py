@@ -22,19 +22,13 @@ def app_with(coordinator) -> FastAPI:
     return app
 
 
-def snapshot(
-    state: str = "ACCEPTED",
-    *,
-    mode: str = "hierarchical",
-    participant_source: str = "static",
-):
+def snapshot(state: str = "ACCEPTED", *, topology: str = "file"):
     return SimpleNamespace(
         request_id=REQUEST_ID,
         plan_id=None,
         model_family_id="ue-communication-default",
         state=state,
-        mode=mode,
-        participant_source=participant_source,
+        topology=topology,
         trigger_source="private_api",
         current_round=None,
         completed_rounds=0,
@@ -49,11 +43,7 @@ def test_private_training_request_returns_common_async_resource_and_status():
     coordinator.submit_manual.return_value = snapshot()
     coordinator.get.return_value = SimpleNamespace(
         **{
-            **snapshot(
-                "COMPLETE",
-                mode="flat",
-                participant_source="static",
-            ).__dict__,
+            **snapshot("COMPLETE", topology="none").__dict__,
             "current_round": 1,
             "completed_rounds": 2,
             "candidate_digest": "a" * 64,
@@ -75,8 +65,7 @@ def test_private_training_request_returns_common_async_resource_and_status():
     assert created.json() == {
         "requestId": REQUEST_ID,
         "modelFamilyId": "ue-communication-default",
-        "mode": "hierarchical",
-        "participantSource": "static",
+        "topology": "file",
         "triggerSource": "private_api",
         "state": "ACCEPTED",
     }
@@ -84,8 +73,7 @@ def test_private_training_request_returns_common_async_resource_and_status():
     assert request_status.json() == {
         "requestId": REQUEST_ID,
         "modelFamilyId": "ue-communication-default",
-        "mode": "flat",
-        "participantSource": "static",
+        "topology": "none",
         "triggerSource": "private_api",
         "state": "COMPLETE",
         "currentRound": 1,

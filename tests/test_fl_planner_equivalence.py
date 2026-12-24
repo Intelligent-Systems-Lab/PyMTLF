@@ -6,7 +6,14 @@ same; the single-layer edges differ only in the extension fields (suppFeats and 
 """
 
 import pytest
-from fl_coordinator_rig import FAMILY, Group, Rig, leaf_id, topology_yaml
+from fl_coordinator_rig import (
+    DEGRADATION_NONE,
+    FAMILY,
+    Group,
+    Rig,
+    leaf_id,
+    topology_yaml,
+)
 from fl_server_world import first_weight
 from test_fl_flat_coordinator import scopes
 
@@ -26,7 +33,7 @@ def run_flat(tmp_path) -> Rig:
         tmp_path / "flat",
         nodes=LEAVES,
         round_count=ROUNDS,
-        mode="flat",
+        orchestration=DEGRADATION_NONE,
         planner_for=lambda resolver: lambda request: MonitorScopePlanner(resolver, scopes(*LEAVES)),
     )
     rig.run()

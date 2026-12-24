@@ -34,14 +34,17 @@ def with_engines(
         ),
     }
     if server and not client:
-        payload["federated_learning"]["orchestration"] = {"mode": "flat"}
+        payload["federated_learning"]["orchestration"] = {
+            "trigger": "degradation",
+            "topology": "none",
+        }
     return settings.__class__.model_validate(payload)
 
 
 def with_hierarchy(settings, workspace: Path, topology_path: Path):
     payload = with_engines(settings, workspace, server=True).model_dump(mode="python")
     payload["federated_learning"]["server"] = {}
-    payload["federated_learning"]["orchestration"] = {"mode": "hierarchical"}
+    payload["federated_learning"]["orchestration"] = {"trigger": "api", "topology": "file"}
     payload["federated_learning"]["topology"] = {"config_file": topology_path}
     return settings.__class__.model_validate(payload)
 
@@ -113,6 +116,7 @@ def test_hierarchy_app_opens_and_injects_node_local_experiment_recorder(
     with TestClient(app):
         assert app.state.experiment_recorder is not None
         assert app.state.fl_coordinator is not None
+        assert app.state.federated_degradation_enabled is False
         assert (tmp_path / "experiment-records").is_dir()
 
 
@@ -124,6 +128,11 @@ def test_fl_server_owns_model_services(settings, tmp_path):
         assert app.state.fl_procedures is not None
         assert app.state.fl_client is None
         assert app.state.fl_coordinator is not None
+        assert app.state.federated_degradation_enabled is True
+        assert (
+            "/internal/v1/federated-learning/training-requests"
+            not in create_external_app(app).openapi()["paths"]
+        )
         paths = app.openapi()["paths"]
         assert "/nnwdaf-mlmodelprovision/v1/subscriptions" in paths
         assert "/nnwdaf-mlmodelmonitor/v1/registrations" in paths
@@ -209,7 +218,7 @@ def test_hierarchy_training_request_api_validates_requests(settings, tmp_path):
             },
         )
         deployment_overrides = [
-            {"mode": "flat"},
+            {"trigger": "degradation"},
             {"participants": []},
             {"topology": {"clients": []}},
             {"strategy": {"algorithm": "fedavg"}},

@@ -83,8 +83,8 @@ notification asynchronously through Go with
 | Producer NWDAF through Go | `POST /callbacks/monitor/{notifCorrId}` | `204` | Deliver an accuracy-monitoring notification. |
 
 Monitor notifications are correlated by `notifCorrId`. A degradation decision
-may trigger the configured top-level coordinator only when it runs in
-`flat` mode.
+may trigger the configured top-level coordinator only when
+`orchestration.trigger` is `degradation`.
 
 ### Model Training
 
@@ -133,9 +133,9 @@ carries it.
 
 ### Federated training trigger
 
-These routes exist only when a hierarchical top-level coordinator is
-configured with `orchestration.mode: hierarchical`. Flat orchestration is
-triggered only by accuracy degradation.
+These routes exist only when the top-level coordinator is configured with
+`orchestration.trigger: api`. With `trigger: degradation`, training is triggered
+only by accuracy degradation.
 
 | Caller | Method and path | Success | Purpose |
 | --- | --- | --- | --- |

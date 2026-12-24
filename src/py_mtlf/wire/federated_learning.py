@@ -34,8 +34,7 @@ class FederatedTrainingStatus(FederatedLearningPrivateModel):
     request_id: str = Field(alias="requestId")
     plan_id: str | None = Field(default=None, alias="planId")
     model_family_id: str = Field(alias="modelFamilyId")
-    mode: str
-    participant_source: str = Field(alias="participantSource")
+    topology: str
     trigger_source: str = Field(alias="triggerSource")
     state: str
     current_round: int | None = Field(default=None, ge=0, alias="currentRound")

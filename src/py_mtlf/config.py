@@ -271,9 +271,6 @@ class ClientTrainingSettings(FrozenSettings):
     epochs: int = Field(default=18, gt=0, strict=True)
 
 
-FLAT_ONLY_SERVER_KEYS = frozenset({"client_training", "final_validation"})
-
-
 class FLServerSettings(FrozenSettings):
     preparation_timeout_seconds: int = Field(default=300, gt=0, le=86400)
     preparation_data_window_seconds: int = Field(default=3600, gt=0, le=604800)
@@ -300,10 +297,30 @@ class TopologySettings(FrozenSettings):
         return path
 
 
-class OrchestrationSettings(FrozenSettings):
-    """What this NWDAF does at the top: flat monitors scopes, hierarchical follows the topology."""
+# The (trigger, topology) pairs the top-level coordinator can run.
+SUPPORTED_ORCHESTRATIONS = (("degradation", "none"), ("api", "file"))
 
-    mode: Literal["flat", "hierarchical"]
+
+class OrchestrationSettings(FrozenSettings):
+    """What this NWDAF does at the top: what starts training and where participants come from.
+
+    Topology "none" takes them from the monitored scopes, "file" from the topology file.
+    """
+
+    trigger: Literal["degradation", "api"]
+    topology: Literal["none", "file"]
+
+    @model_validator(mode="after")
+    def validate_combination(self) -> "OrchestrationSettings":
+        if (self.trigger, self.topology) not in SUPPORTED_ORCHESTRATIONS:
+            supported = ", ".join(
+                f"'{trigger}' with '{topology}'" for trigger, topology in SUPPORTED_ORCHESTRATIONS
+            )
+            raise ValueError(
+                f"orchestration trigger '{self.trigger}' with topology '{self.topology}' "
+                f"is not supported; supported: {supported}"
+            )
+        return self
 
 
 class FLLifecycleSettings(FrozenSettings):
@@ -378,25 +395,44 @@ class FederatedLearningSettings(FrozenSettings):
             if self.topology is not None:
                 raise ValueError("topology requires federated_learning.orchestration")
             if server is not None:
-                _reject_flat_only_keys(server, "a Branch")
+                _reject_unread_server_keys(server, None)
             return self
         if server is None:
             raise ValueError("federated_learning.orchestration requires server")
-        if orchestration.mode == "flat":
-            if self.topology is not None:
-                raise ValueError("flat orchestration must not configure topology")
-        else:
+        if orchestration.topology == "file":
             if self.topology is None:
-                raise ValueError("hierarchical orchestration requires topology")
-            _reject_flat_only_keys(server, "hierarchical orchestration")
+                raise ValueError(
+                    "orchestration topology 'file' requires federated_learning.topology"
+                )
+        elif self.topology is not None:
+            raise ValueError(
+                f"orchestration topology '{orchestration.topology}' must not configure "
+                "federated_learning.topology"
+            )
+        _reject_unread_server_keys(server, orchestration)
         return self
 
 
-def _reject_flat_only_keys(server: FLServerSettings, role: str) -> None:
-    present = sorted(FLAT_ONLY_SERVER_KEYS & server.model_fields_set)
-    if present:
-        names = ", ".join(f"federated_learning.server.{name}" for name in present)
-        raise ValueError(f"{names} is read only by flat orchestration, not by {role}")
+def _reject_unread_server_keys(
+    server: FLServerSettings, orchestration: OrchestrationSettings | None
+) -> None:
+    """Refuse a server key this node would never read; a Branch has no orchestration."""
+    if "client_training" in server.model_fields_set and (
+        orchestration is None or orchestration.topology == "file"
+    ):
+        reader = (
+            "a Branch, whose epochs come from its parent"
+            if orchestration is None
+            else "orchestration topology 'file', whose epochs come from the file"
+        )
+        raise ValueError(f"federated_learning.server.client_training is not read by {reader}")
+    if "final_validation" in server.model_fields_set and (
+        orchestration is None or orchestration.trigger != "degradation"
+    ):
+        reader = "a Branch"
+        if orchestration is not None:
+            reader = f"orchestration trigger '{orchestration.trigger}'"
+        raise ValueError(f"federated_learning.server.final_validation is not read by {reader}")
 
 
 class SeedModelSettings(FrozenSettings):

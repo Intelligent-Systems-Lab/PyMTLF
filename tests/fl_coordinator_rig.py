@@ -27,6 +27,8 @@ from py_mtlf.core.fl.participant import FLProcedureState
 from py_mtlf.core.fl.topology import StaticTopology
 from py_mtlf.core.fl.topology_planner import TopologyPlanner
 
+API_FILE = OrchestrationSettings(trigger="api", topology="file")
+DEGRADATION_NONE = OrchestrationSettings(trigger="degradation", topology="none")
 FAMILY = "image-classification-default"
 REQUEST_ID = "00000000-0000-4000-8000-000000000701"
 FINISHED = {
@@ -112,7 +114,7 @@ class Rig:
         planner_for=None,
         closed_loop=None,
         final_validation: dict | None = None,
-        mode: str = "hierarchical",
+        orchestration: OrchestrationSettings = API_FILE,
     ) -> None:
         self.records_directory = tmp_path / "records"
         self.recorder = ExperimentRecorder(
@@ -163,7 +165,7 @@ class Rig:
             return make_planner(request)
 
         self.coordinator = FLCoordinator(
-            orchestration=OrchestrationSettings(mode=mode),
+            orchestration=orchestration,
             server_settings=self.world.settings,
             parts=CoordinatorParts(
                 nwdaf_context=context,

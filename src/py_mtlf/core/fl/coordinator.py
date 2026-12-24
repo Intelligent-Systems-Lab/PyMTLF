@@ -116,8 +116,7 @@ class FLRequestSnapshot:
     plan_id: str
     model_family_id: FamilyKey
     state: FLProcedureState
-    mode: str
-    participant_source: str
+    topology: str
     trigger_source: str
     current_round: int | None
     completed_rounds: int
@@ -337,10 +336,7 @@ class FLCoordinator:
             plan_id=record.ml_correlation_id,
             model_family_id=record.request.model_family_id,
             state=record.state,
-            mode=self._orchestration.mode,
-            participant_source=(
-                "static" if self._orchestration.mode == "hierarchical" else "monitor_scopes"
-            ),
+            topology=self._orchestration.topology,
             trigger_source=record.request.trigger_source,
             current_round=record.current_round,
             completed_rounds=record.completed_rounds,

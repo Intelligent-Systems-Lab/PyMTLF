@@ -68,6 +68,7 @@ _.load_settings  # unused function
 # core/fl/workspace.py, core/seed_import.py: permanent, assigned on tarfile.TarInfo, read by
 #  tarfile
 _.mtime  # unused attribute
+_.mode  # unused attribute
 
 # core/seed_import.py: permanent, assigned on tarfile.TarInfo, read by tarfile
 _.uid  # unused attribute

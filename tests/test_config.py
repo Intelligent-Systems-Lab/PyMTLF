@@ -356,16 +356,18 @@ federated_learning:
 
 TOPOLOGY = {"config_file": "/topology/hierarchy.yaml"}
 CLIENT_PAYLOAD = {"training_data": {"collection_trigger": "consumer_subscription"}}
+DEGRADATION_NONE = {"trigger": "degradation", "topology": "none"}
+API_FILE = {"trigger": "api", "topology": "file"}
 
 
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
-        pytest.param({"server": {}}, "requires orchestration", id="server-only-without-mode"),
+        pytest.param({"server": {}}, "requires orchestration", id="server-only"),
         pytest.param(
             {"server": {}, "topology": TOPOLOGY},
             "requires orchestration",
-            id="topology-without-mode",
+            id="topology-without-orchestration",
         ),
         pytest.param(
             {"server": {}, "client": CLIENT_PAYLOAD, "topology": TOPOLOGY},
@@ -373,46 +375,60 @@ CLIENT_PAYLOAD = {"training_data": {"collection_trigger": "consumer_subscription
             id="branch-with-topology",
         ),
         pytest.param(
-            {"client": CLIENT_PAYLOAD, "orchestration": {"mode": "flat"}},
+            {"client": CLIENT_PAYLOAD, "orchestration": DEGRADATION_NONE},
             "requires server",
-            id="mode-without-server",
+            id="orchestration-without-server",
         ),
         pytest.param(
-            {"server": {}, "orchestration": {"mode": "flat"}, "topology": TOPOLOGY},
-            "must not configure topology",
-            id="flat-with-topology",
+            {
+                "server": {},
+                "orchestration": {"trigger": "degradation", "topology": "file"},
+                "topology": TOPOLOGY,
+            },
+            "trigger 'degradation' with topology 'file' is not supported",
+            id="degradation-with-file",
         ),
         pytest.param(
-            {"server": {}, "orchestration": {"mode": "hierarchical"}},
-            "requires topology",
-            id="hierarchical-without-topology",
+            {"server": {}, "orchestration": {"trigger": "api", "topology": "none"}},
+            "trigger 'api' with topology 'none' is not supported",
+            id="api-with-none",
+        ),
+        pytest.param(
+            {"server": {}, "orchestration": DEGRADATION_NONE, "topology": TOPOLOGY},
+            "topology 'none' must not configure federated_learning.topology",
+            id="none-with-topology-file",
+        ),
+        pytest.param(
+            {"server": {}, "orchestration": API_FILE},
+            "topology 'file' requires federated_learning.topology",
+            id="file-without-topology-file",
         ),
         pytest.param(
             {
                 "server": {"client_training": {"epochs": 4}},
-                "orchestration": {"mode": "hierarchical"},
+                "orchestration": API_FILE,
                 "topology": TOPOLOGY,
             },
-            "server.client_training is read only by flat",
-            id="hierarchical-with-client-training",
+            "server.client_training is not read by orchestration topology 'file'",
+            id="file-with-client-training",
         ),
         pytest.param(
             {
                 "server": {"final_validation": {"enforce_performance_gate": True}},
-                "orchestration": {"mode": "hierarchical"},
+                "orchestration": API_FILE,
                 "topology": TOPOLOGY,
             },
-            "server.final_validation is read only by flat",
-            id="hierarchical-with-final-validation",
+            "server.final_validation is not read by orchestration trigger 'api'",
+            id="api-with-final-validation",
         ),
         pytest.param(
             {"server": {"client_training": {"epochs": 4}}, "client": CLIENT_PAYLOAD},
-            "server.client_training is read only by flat",
+            "server.client_training is not read by a Branch",
             id="branch-with-client-training",
         ),
         pytest.param(
             {"server": {"final_validation": {}}, "client": CLIENT_PAYLOAD},
-            "server.final_validation is read only by flat",
+            "server.final_validation is not read by a Branch",
             id="branch-with-final-validation",
         ),
     ],
@@ -428,17 +444,13 @@ def test_inconsistent_orchestration_fails_to_load(payload, message):
         pytest.param(
             {
                 "server": {"client_training": {"epochs": 4}, "final_validation": {}},
-                "orchestration": {"mode": "flat"},
+                "orchestration": DEGRADATION_NONE,
             },
-            id="flat-reads-epochs-and-final-validation",
+            id="degradation-reads-epochs-and-final-validation",
         ),
         pytest.param(
-            {
-                "server": {},
-                "orchestration": {"mode": "hierarchical"},
-                "topology": TOPOLOGY,
-            },
-            id="hierarchical-with-topology",
+            {"server": {}, "orchestration": API_FILE, "topology": TOPOLOGY},
+            id="api-with-topology-file",
         ),
         pytest.param({"server": {}, "client": CLIENT_PAYLOAD}, id="branch"),
     ],
@@ -447,34 +459,43 @@ def test_consistent_orchestration_loads(payload):
     FederatedLearningSettings.model_validate(payload)
 
 
-FLAT = {"server": {}, "orchestration": {"mode": "flat"}}
+DEGRADATION = {"server": {}, "orchestration": DEGRADATION_NONE}
 
 
 @pytest.mark.parametrize(
     "payload",
     [
+        pytest.param({"server": {}, "orchestration": {"mode": "flat"}}, id="mode"),
         pytest.param(
-            {**FLAT, "orchestration": {"mode": "flat", "participant_source": "monitor_scopes"}},
+            {**DEGRADATION, "orchestration": {**DEGRADATION_NONE, "mode": "flat"}},
+            id="mode-beside-the-new-keys",
+        ),
+        pytest.param(
+            {
+                **DEGRADATION,
+                "orchestration": {**DEGRADATION_NONE, "participant_source": "monitor_scopes"},
+            },
             id="participant_source",
         ),
-        pytest.param({**FLAT, "training_trigger": {}}, id="training_trigger"),
-        pytest.param({**FLAT, "lifecycle": {"tombstone_ttl_seconds": 1}}, id="tombstone_ttl"),
+        pytest.param({**DEGRADATION, "training_trigger": {}}, id="training_trigger"),
+        pytest.param(
+            {**DEGRADATION, "lifecycle": {"tombstone_ttl_seconds": 1}}, id="tombstone_ttl"
+        ),
         pytest.param(
             {
                 "server": {},
-                "orchestration": {"mode": "hierarchical"},
+                "orchestration": API_FILE,
                 "topology": {"strategy": "static", **TOPOLOGY},
             },
             id="topology.strategy",
         ),
         pytest.param(
-            {"server": {"max_active_processes": 1}, "orchestration": {"mode": "flat"}},
-            id="max_active_processes",
+            {**DEGRADATION, "server": {"max_active_processes": 1}}, id="max_active_processes"
         ),
-        pytest.param({"server": {"cleanup": {}}, "orchestration": {"mode": "flat"}}, id="cleanup"),
+        pytest.param({**DEGRADATION, "server": {"cleanup": {}}}, id="cleanup"),
     ],
 )
-def test_keys_derived_from_the_mode_are_not_configurable(payload):
+def test_keys_derived_from_the_orchestration_are_not_configurable(payload):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         FederatedLearningSettings.model_validate(payload)
 
@@ -602,7 +623,8 @@ def test_load_settings_resolves_topology_from_main_config_directory(tmp_path, mo
 federated_learning:
   server: {}
   orchestration:
-    mode: hierarchical
+    trigger: api
+    topology: file
   topology:
     config_file: ./topology/hierarchy.yaml
 """.strip(),
