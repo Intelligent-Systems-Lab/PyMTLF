@@ -7,6 +7,10 @@ import uvicorn
 from py_mtlf.app import create_app, create_external_app
 from py_mtlf.config import load_settings
 
+# Longer than the 90 seconds the containing NWDAF keeps an idle connection, so that it
+# never sends a request on a connection this server is closing.
+KEEP_ALIVE_SECONDS = 120
+
 
 async def serve(servers: list[uvicorn.Server]) -> None:
     # Each server chains the shutdown signal to the one started before it.
@@ -30,11 +34,13 @@ def main() -> None:
         app,
         host=settings.server.binding_host,
         port=settings.server.port,
+        timeout_keep_alive=KEEP_ALIVE_SECONDS,
     )
     external = uvicorn.Config(
         create_external_app(app),
         host=settings.external_server.binding_host,
         port=settings.external_server.port,
+        timeout_keep_alive=KEEP_ALIVE_SECONDS,
         lifespan="off",
     )
     asyncio.run(serve([uvicorn.Server(internal), uvicorn.Server(external)]))
