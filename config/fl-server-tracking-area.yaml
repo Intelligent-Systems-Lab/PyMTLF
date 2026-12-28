@@ -127,6 +127,9 @@ model_monitor:
 
 accuracy_policy:
   enabled: true
+  # false counts every report whose WAPE exceeds fixed_floor as a hit, without comparing
+  # it with earlier reports; the reference, min_std and z_score keys are then not used.
+  compare_with_reference: true
   reference_buffer_size: 12
   min_reference_samples: 5
   min_std: 0.14

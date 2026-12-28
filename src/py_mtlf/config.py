@@ -543,6 +543,8 @@ class ModelMonitorSettings(FrozenSettings):
 
 class AccuracyPolicySettings(FrozenSettings):
     enabled: bool = True
+    # False judges a report by fixed_floor alone, without a reference of earlier reports.
+    compare_with_reference: bool = True
     reference_buffer_size: int = Field(default=12, gt=0)
     min_reference_samples: int = Field(default=5, gt=0)
     min_std: float = Field(default=0.14, gt=0)

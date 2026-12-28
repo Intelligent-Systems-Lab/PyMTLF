@@ -109,6 +109,52 @@ def test_degradation_only_policy_uses_reference_and_n_in_m_window():
     assert policy.intents()[0].triggering_scope_key == policy.scope_key(sub, reg)
 
 
+def test_without_a_reference_the_floor_alone_judges_from_the_first_report():
+    policy = AccuracyPolicy(
+        settings(compare_with_reference=False, fixed_floor=0.3), CatalogStub()
+    )
+    sub = subscription("corr-a", "group-a")
+    reg = registration("group-a")
+
+    # A steadily bad model never deviates from its own past; the floor still counts it.
+    first = policy.observe(sub, notification("corr-a", 0.5), reg)[0]
+    at_floor = policy.observe(sub, notification("corr-a", 0.3), reg)[0]
+    second = policy.observe(sub, notification("corr-a", 0.5), reg)[0]
+
+    assert (first.hit, first.hit_count, first.triggered) == (True, 1, False)
+    assert (at_floor.hit, at_floor.signal) == (False, False)
+    assert (second.hit_count, second.triggered) == (2, True)
+    assert (second.baseline_ready, second.signal, second.z_score) == (True, True, 0)
+    assert len(policy.intents()) == 1
+
+
+def test_without_a_reference_hits_leave_the_decision_window():
+    policy = AccuracyPolicy(
+        settings(compare_with_reference=False, fixed_floor=0.3), CatalogStub()
+    )
+    sub = subscription("corr-a", "group-a")
+    reg = registration("group-a")
+
+    decisions = [
+        policy.observe(sub, notification("corr-a", value), reg)[0]
+        for value in (0.5, 0.1, 0.1, 0.5)
+    ]
+
+    assert [decision.hit_count for decision in decisions] == [1, 1, 1, 1]
+    assert policy.intents() == ()
+
+
+def test_by_default_a_steady_wape_above_the_floor_does_not_trigger():
+    policy = AccuracyPolicy(settings(), CatalogStub())
+    sub = subscription("corr-a", "group-a")
+    reg = registration("group-a")
+
+    decisions = [policy.observe(sub, notification("corr-a", 0.5), reg)[0] for _ in range(6)]
+
+    assert not any(decision.hit for decision in decisions)
+    assert policy.intents() == ()
+
+
 def test_missing_deviation_only_updates_liveness():
     policy = AccuracyPolicy(settings(), CatalogStub())
     sub = subscription("corr-a", "group-a")

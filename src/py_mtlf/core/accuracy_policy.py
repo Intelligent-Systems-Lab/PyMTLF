@@ -47,6 +47,14 @@ class ScopeReference:
 
 @dataclass(frozen=True)
 class PolicyDecision:
+    """How one accuracy report was judged.
+
+    With compare_with_reference, baseline_ready says that enough earlier reports exist, signal
+    that the report deviates from them by z_score, and a hit also exceeds fixed_floor. Without
+    it there is no baseline to wait for: baseline_ready is true, signal and hit both mean that
+    the report exceeds fixed_floor, and z_score stays 0.
+    """
+
     evaluated: bool
     baseline_ready: bool = False
     signal: bool = False
@@ -195,19 +203,16 @@ class AccuracyPolicy:
             self._scopes[(family_key, scope_key)] = state
         state.last_update = now
 
-        baseline_ready = len(state.reference) >= self._settings.min_reference_samples
-        mean = fmean(state.reference) if state.reference else 0.0
-        std = pstdev(state.reference) if state.reference else 0.0
-        z_score = (deviation - mean) / max(std, self._settings.min_std) if state.reference else 0.0
-        signal = bool(state.reference) and z_score > self._settings.z_score_threshold
         eligible = deviation > self._settings.fixed_floor
+        if self._settings.compare_with_reference:
+            baseline_ready, signal, z_score = self._compare_with_reference(state, deviation)
+        else:
+            baseline_ready, signal, z_score = True, eligible, 0.0
         hit = baseline_ready and eligible and signal
         if baseline_ready:
             state.hits.append(hit)
         else:
             state.hits.clear()
-        if len(state.reference) < self._settings.min_reference_samples or not signal:
-            state.reference.append(deviation)
 
         hit_count = sum(state.hits)
         triggered = (
@@ -249,6 +254,23 @@ class AccuracyPolicy:
             triggered=triggered,
             z_score=z_score,
         )
+
+    def _compare_with_reference(
+        self, state: ScopePolicyState, deviation: float
+    ) -> tuple[bool, bool, float]:
+        """Compare a report with the scope's reference, then add it to the reference if it fits.
+
+        Returns whether the reference had enough samples, whether the report deviates from it,
+        and the z-score.
+        """
+        baseline_ready = len(state.reference) >= self._settings.min_reference_samples
+        mean = fmean(state.reference) if state.reference else 0.0
+        std = pstdev(state.reference) if state.reference else 0.0
+        z_score = (deviation - mean) / max(std, self._settings.min_std) if state.reference else 0.0
+        signal = bool(state.reference) and z_score > self._settings.z_score_threshold
+        if not baseline_ready or not signal:
+            state.reference.append(deviation)
+        return baseline_ready, signal, z_score
 
     def complete_retrain(self, family_key: FamilyKey) -> None:
         with self._lock:
