@@ -373,3 +373,20 @@ def test_the_requested_data_window_ends_the_configured_delay_before_now(
     assert before - timedelta(seconds=delay) <= stop <= after - timedelta(seconds=delay)
     assert stop - start == timedelta(seconds=600)
 
+
+def test_every_participant_of_a_procedure_is_asked_for_the_same_data_window(tmp_path):
+    world = World(tmp_path, nodes=(CLIENT_A, CLIENT_B, LEAF))
+    try:
+        procedure = world.start()
+        procedure.add_participants([world.target(CLIENT_A), world.target(CLIENT_B)])
+        # One more while the procedure is still preparing.
+        procedure.add_participants([world.target(LEAF)])
+    finally:
+        world.close()
+
+    windows = [
+        client.creates[0]["mLModelTrainInfos"][0]["dataAvReq"]["timeWindows"]
+        for client in world.clients.values()
+    ]
+    assert len(windows) == 3
+    assert windows[1:] == windows[:-1]

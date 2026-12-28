@@ -246,27 +246,23 @@ class World:
         )
         return procedure
 
+    def target(self, nf_id: str, topology: dict | None = None) -> ParticipantTarget:
+        return ParticipantTarget(
+            nf_id,
+            SelectedTarget(
+                nfInstanceId=nf_id,
+                nfServiceInstanceId="svc",
+                serviceName="nnwdaf-mlmodeltraining",
+                apiRoot=root_of(nf_id),
+            ),
+            topology=FlTopologyNode.model_validate(topology) if topology else None,
+        )
+
     def prepared(self, procedure, topologies: dict | None = None):
         """Create the two Clients and deliver their preparation notifications."""
         topologies = topologies or {}
         procedure.add_participants(
-            [
-                ParticipantTarget(
-                    nf_id,
-                    SelectedTarget(
-                        nfInstanceId=nf_id,
-                        nfServiceInstanceId="svc",
-                        serviceName="nnwdaf-mlmodeltraining",
-                        apiRoot=root_of(nf_id),
-                    ),
-                    topology=(
-                        FlTopologyNode.model_validate(topologies[nf_id])
-                        if nf_id in topologies
-                        else None
-                    ),
-                )
-                for nf_id in self.clients
-            ]
+            [self.target(nf_id, topologies.get(nf_id)) for nf_id in self.clients]
         )
         for nf_id, client in self.clients.items():
             if client.creates and not client.notify_during_create:

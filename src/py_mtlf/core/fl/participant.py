@@ -254,21 +254,22 @@ class RoundOutcome:
     notifications: dict[str, NwdafMLModelTrainNotif]
 
 
+def recent_time_window(window_seconds: int, delay_seconds: int) -> TimeWindow:
+    """The data window a Server asks for when no parent named one."""
+    # The newest data may still be arriving, so the window can end before now.
+    stop = datetime.now(UTC) - timedelta(seconds=delay_seconds)
+    return TimeWindow(startTime=stop - timedelta(seconds=window_seconds), stopTime=stop)
+
+
 def creation_request(
     spec: ProcedureSpec,
     participant: Participant,
     *,
     callback_uri: str,
-    data_window_seconds: int,
-    data_delay_seconds: int,
+    time_window: TimeWindow,
     preparation_timeout_seconds: int,
 ) -> NwdafMLModelTrainSubsc:
     target = participant.target
-    # The newest data may still be arriving, so the window can end before now.
-    stop = datetime.now(UTC) - timedelta(seconds=data_delay_seconds)
-    window = spec.time_window or TimeWindow(
-        startTime=stop - timedelta(seconds=data_window_seconds), stopTime=stop
-    )
     # A candidate field is absent, never null, on a plain Rel-18 edge.
     extension = {"fl_topology": target.topology} if target.topology is not None else {}
     event = MLEventSubscription(
@@ -296,7 +297,7 @@ def creation_request(
                 dataAvReq=DataAvReq(
                     inpEvents=[spec.data_event],
                     minNumSamples=1,
-                    timeWindows=[window],
+                    timeWindows=[time_window],
                 ),
                 timeAvReq=f"PT{preparation_timeout_seconds}S",
             )

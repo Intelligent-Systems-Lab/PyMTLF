@@ -37,6 +37,7 @@ from py_mtlf.core.fl.participant import (
     RoundPolicy,
     Slot,
     creation_request,
+    recent_time_window,
     round_patch,
 )
 from py_mtlf.core.fl.round_model_adrf import ModelTransport
@@ -95,6 +96,8 @@ class FLProcedure:
         self._transport = transport
         self._condition = threading.Condition(threading.RLock())
         self._participants: dict[str, Participant] = {}
+        # One for all participants, set when the first one is registered.
+        self._time_window = spec.time_window
         self._loader = TrustedBundleLoader()
         self.state = FLProcedureState.PREPARING
         self._cancelled = ""
@@ -167,6 +170,10 @@ class FLProcedure:
             self._ensure_open()
             if any(item.nf_instance_id in self._participants for item in targets):
                 raise ValueError("participant target already exists")
+            self._time_window = self._time_window or recent_time_window(
+                self._settings.preparation_data_window_seconds,
+                self._settings.preparation_data_delay_seconds,
+            )
             for target in targets:
                 participant = Participant(target, str(uuid4()))
                 participant.preparation = Slot(round_indicator=None)
@@ -190,8 +197,7 @@ class FLProcedure:
             self.spec,
             participant,
             callback_uri=self._env.callback_uri(participant.notification_correlation_id),
-            data_window_seconds=self._settings.preparation_data_window_seconds,
-            data_delay_seconds=self._settings.preparation_data_delay_seconds,
+            time_window=self._time_window,
             preparation_timeout_seconds=self._settings.preparation_timeout_seconds,
         )
         wire = request.model_dump(by_alias=True, exclude_none=True, mode="json")
