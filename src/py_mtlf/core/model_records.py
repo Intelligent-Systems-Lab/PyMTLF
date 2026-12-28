@@ -86,13 +86,12 @@ class CompletedRevision(DurableRecord):
     def validate_origin(self) -> CompletedRevision:
         if self.artifact_key != self.artifact_digest:
             raise ValueError("artifact key and digest must identify the same content")
-        if self.origin is RevisionOrigin.FEDERATED:
-            if self.adrf_reference is None or not self.ml_corre_id or not self.participants:
-                raise ValueError(
-                    "FEDERATED revision requires ADRF reference, process ID, and participants"
-                )
-        elif self.adrf_reference is not None:
-            raise ValueError("SEED revision cannot contain an ADRF reference")
+        if self.origin is RevisionOrigin.FEDERATED and (
+            self.adrf_reference is None or not self.ml_corre_id or not self.participants
+        ):
+            raise ValueError(
+                "FEDERATED revision requires ADRF reference, process ID, and participants"
+            )
         return self
 
 

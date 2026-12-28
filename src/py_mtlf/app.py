@@ -87,6 +87,7 @@ from py_mtlf.core.notification_delivery import ProvisionNotificationDispatcher
 from py_mtlf.core.nwdaf_discovery import NwdafMonitorResolver
 from py_mtlf.core.provision_store import ProvisionResourceStore
 from py_mtlf.core.seed_catalog import SeedCatalog
+from py_mtlf.core.seed_storage import SeedModelStorage
 from py_mtlf.models import PrivateError
 from py_mtlf.wire.internal_api import ADRF_RETRIEVAL_CALLBACK_PATH
 
@@ -219,6 +220,26 @@ def _services(settings: Settings) -> _Services:
     )
 
 
+def _seed_storage(settings: Settings, services: _Services) -> SeedModelStorage | None:
+    """The worker that stores the seed models in an ADRF, where this node offers models."""
+    if (
+        settings.federated_learning.server is None
+        or not settings.model_provision.store_seed_models_in_adrf
+    ):
+        return None
+    return SeedModelStorage(
+        settings.adrf,
+        services.catalog,
+        services.model_state,
+        AdrfResolver(
+            settings.adrf, NrfClient(services.go, settings.adrf.discovery_timeout_seconds)
+        ),
+        services.nwdaf_context,
+        AdrfModelClient(services.go, settings.adrf.request_timeout_seconds),
+        services.provision_notifications,
+    )
+
+
 def create_app(settings: Settings) -> FastAPI:
     services = _services(settings)
     fl = _federated_learning(settings, services)
@@ -289,6 +310,7 @@ def _lifespan(
     runtime: RuntimeState,
 ):
     serves_training = settings.federated_learning.server is not None
+    seed_storage = _seed_storage(settings, services)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -296,12 +318,16 @@ def _lifespan(
         logger.info("MTLF backend startup begin")
         try:
             _open(settings, services, monitoring, serves_training=serves_training)
+            if seed_storage is not None:
+                seed_storage.open()
             runtime.artifact_status = "ready"
             runtime.accepting_requests = True
             logger.info("MTLF backend startup complete ready=%s", runtime.ready)
             yield
         finally:
             runtime.accepting_requests = False
+            if seed_storage is not None:
+                seed_storage.close()
             services.publication.stop()
             _close_federated_learning(fl, services.datasets)
             if serves_training:

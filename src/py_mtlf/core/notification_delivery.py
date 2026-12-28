@@ -71,9 +71,10 @@ class ProvisionNotificationDispatcher:
             MODEL_PROVISION_EXT_FEATURE,
         ):
             return
+        # Only the offered models: one that is offered later must change the version.
         models = []
         for key in resource.family_keys:
-            current = self._catalog.current(key) if key is not None else None
+            current = self._catalog.offered(key)
             if key is not None and current is not None:
                 models.append((key, current.version_key, current.generation, current.artifact.key))
         if not models:

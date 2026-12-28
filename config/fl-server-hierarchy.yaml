@@ -56,6 +56,10 @@ federated_learning:
     config_file: "./topology/hierarchical-topology.yaml"
 
 model_provision:
+  # true stores every seed model in an ADRF at startup, retrying with the adrf.retry_*
+  # backoff, and offers it only as that ADRF reference once it is stored there. false
+  # serves it by this process's URL.
+  store_seed_models_in_adrf: false
   seed_models:
     - family_id: "image-classification-mnist"
       model_id: 1001

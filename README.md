@@ -44,6 +44,12 @@ ADRF data retrieval notifications, and the private training trigger to callers
 that do not pass through Go; its
 `base_url` is the address written into download URLs.
 
+A seed model is served by this process's URL (`mLFileAddr`). With
+`model_provision.store_seed_models_in_adrf: true` it is first stored in an ADRF
+and served as `mLModelAdrf`, without a list of allowed consumers. Storing starts
+with the process and is retried until it succeeds; until then subscriptions get
+no report of that model, and they are notified once it is stored.
+
 A new PyMTLF process starts with empty volatile subscription, round, and FL
 procedure state. Durable model artifacts, model catalog state, and publication
 checkpoints are stored separately.

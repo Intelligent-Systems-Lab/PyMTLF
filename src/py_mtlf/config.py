@@ -498,6 +498,8 @@ class SeedModelSettings(FrozenSettings):
 
 class ModelProvisionSettings(FrozenSettings):
     seed_models: tuple[SeedModelSettings, ...] = ()
+    # True offers a seed model only as an ADRF reference, once it is stored there.
+    store_seed_models_in_adrf: bool = False
 
     @model_validator(mode="after")
     def validate_unique_models(self) -> "ModelProvisionSettings":

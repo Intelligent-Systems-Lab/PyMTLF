@@ -8,10 +8,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from py_mtlf.clients.adrf import AdrfModelClient
-from py_mtlf.clients.go import TransportError
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.config import PublicationSettings
 from py_mtlf.core.adrf_discovery import AdrfResolver
+from py_mtlf.core.adrf_model_store import (
+    AdrfUnavailableError,
+    ensure_model_stored,
+    model_store_record,
+    store_transaction_id,
+)
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository
 from py_mtlf.core.fl.artifacts import validate_model_compatibility
 from py_mtlf.core.fl.workspace import FLWorkspace
@@ -30,16 +35,8 @@ from py_mtlf.core.model_records import (
 from py_mtlf.core.seed_catalog import CatalogModel, FamilyKey, ModelCatalog
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.core.validation_evidence import ValidationSummary
-from py_mtlf.wire.adrf import (
-    AllowedConsumer,
-    MLModelAddress,
-    MLModelInfo,
-    NadrfMLModelStoreRecord,
-)
 
 logger = logging.getLogger(__name__)
-
-_STORED = "ML_MODEL_FILE_STORED_IN_ADRF"
 
 
 class RecoverablePublicationError(RuntimeError):
@@ -102,7 +99,7 @@ class PublicationCoordinator:
             try:
                 publication, model = self._advance(publication)
                 return model
-            except RecoverablePublicationError as error:
+            except (RecoverablePublicationError, AdrfUnavailableError) as error:
                 publication = self._record_retry(publication.publication_id, error)
                 logger.warning(
                     "Federated model publication will retry publication_id=%s retry=%s error=%s",
@@ -298,7 +295,12 @@ class PublicationCoordinator:
         except RuntimeError as error:
             raise RecoverablePublicationError("containing NWDAF context is unavailable") from error
         artifact = self._artifacts.metadata(publication.final_bundle_digest or "")
-        allowed_consumer_ids = _allowed_consumer_ids(publication, context.nf_instance_id)
+        request_record = model_store_record(
+            context.nf_instance_id,
+            publication.reserved_model_id,
+            artifact,
+            _allowed_consumer_ids(publication, context.nf_instance_id),
+        )
         if publication.state is PublicationState.FINAL_BUNDLE_READY:
             publication = self._replace_publication(
                 publication.model_copy(
@@ -311,19 +313,8 @@ class PublicationCoordinator:
                 )
             )
 
-        record = self._retrieve_by_model_id(publication, target_api_root)
-        if record is None:
-            record, resource_location = self._store_record(
-                publication, target_api_root, context.nf_instance_id, artifact, allowed_consumer_ids
-            )
-        else:
-            resource_location = _recovered_resource_location(publication, record)
-        _check_stored_record(
-            record, publication, context.nf_instance_id, artifact, allowed_consumer_ids
-        )
-        store_trans_id = resource_location.rstrip("/").rsplit("/", 1)[-1]
-        if not store_trans_id:
-            raise RuntimeError("ADRF store response has no transaction identity")
+        resource_location = ensure_model_stored(self._adrf, target_api_root, request_record)
+        store_trans_id = store_transaction_id(resource_location)
         return self._replace_publication(
             publication.model_copy(
                 update={
@@ -349,66 +340,6 @@ class PublicationCoordinator:
         if not target_api_root or not target_instance_id:
             raise RuntimeError("in-flight publication lost its selected ADRF identity")
         return target_api_root, target_instance_id
-
-    def _store_record(
-        self,
-        publication: PendingPublication,
-        target_api_root: str,
-        owner_instance_id: str,
-        artifact: ArtifactMetadata,
-        allowed_consumer_ids: set[str],
-    ) -> tuple[NadrfMLModelStoreRecord, str]:
-        """Store the final model in ADRF; return the stored record and its resource location."""
-        request_record = NadrfMLModelStoreRecord(
-            nfInstanceId=owner_instance_id,
-            mlModelInfo=[
-                MLModelInfo(
-                    modelUniqueId=publication.reserved_model_id,
-                    mlFileAddr=MLModelAddress(mLModelUrl=artifact.url),
-                    mlStorageSize=artifact.size_bytes,
-                    allowConsumerList=[
-                        AllowedConsumer(nfInstanceId=consumer_id)
-                        for consumer_id in sorted(allowed_consumer_ids)
-                    ],
-                )
-            ],
-        )
-        try:
-            response = self._adrf.store(target_api_root, request_record)
-        except TransportError as error:
-            raise RecoverablePublicationError("ADRF ML model store transport failed") from error
-        if response.status_code != 201 or not response.location:
-            if response.status_code == 429 or response.status_code >= 500:
-                raise RecoverablePublicationError(
-                    f"ADRF ML model store returned status {response.status_code}"
-                )
-            raise RuntimeError(f"ADRF ML model store returned status {response.status_code}")
-        return NadrfMLModelStoreRecord.model_validate(response.json()), response.location
-
-    def _retrieve_by_model_id(
-        self,
-        publication: PendingPublication,
-        target_api_root: str,
-    ) -> NadrfMLModelStoreRecord | None:
-        try:
-            response = self._adrf.find(
-                target_api_root, {"model-unique-ids": str(publication.reserved_model_id)}
-            )
-        except TransportError as error:
-            raise RecoverablePublicationError(
-                "ADRF ML model recovery lookup transport failed"
-            ) from error
-        if response.status_code == 204:
-            return None
-        if response.status_code != 200:
-            if response.status_code == 429 or response.status_code >= 500:
-                raise RecoverablePublicationError(
-                    f"ADRF ML model recovery lookup returned status {response.status_code}"
-                )
-            raise RuntimeError(
-                f"ADRF ML model recovery lookup returned status {response.status_code}"
-            )
-        return NadrfMLModelStoreRecord.model_validate(response.json())
 
     def _commit_catalog(self, publication: PendingPublication) -> PendingPublication:
         if not publication.store_trans_id or not publication.resource_location:
@@ -617,47 +548,3 @@ def _allowed_consumer_ids(publication: PendingPublication, owner_instance_id: st
         owner_instance_id,
         *(item.participant_nf_instance_id for item in publication.participants_and_sample_counts),
     }
-
-
-def _recovered_resource_location(
-    publication: PendingPublication, record: NadrfMLModelStoreRecord
-) -> str:
-    """The store resource of a record ADRF already holds, from the journal or its model URL."""
-    if publication.resource_location:
-        return publication.resource_location
-    stored_url = record.ml_model_info[0].model_file_address.model_url or ""
-    suffix = "/model"
-    if not stored_url.endswith(suffix):
-        raise RuntimeError("recovered ADRF record has no derivable store resource identity")
-    return stored_url[: -len(suffix)]
-
-
-def _check_stored_record(
-    record: NadrfMLModelStoreRecord,
-    publication: PendingPublication,
-    owner_instance_id: str,
-    artifact: ArtifactMetadata,
-    allowed_consumer_ids: set[str],
-) -> None:
-    """ADRF must confirm the same model, owner, size and consumers that were sent."""
-    result = record.model_store_result
-    if (
-        result is None
-        or result.model_unique_id != publication.reserved_model_id
-        or result.store_result != _STORED
-    ):
-        raise RuntimeError("ADRF did not confirm successful ML model storage")
-    stored_info = record.ml_model_info[0]
-    if record.nf_instance_id != owner_instance_id:
-        raise RuntimeError("ADRF record owner does not match the publishing NWDAF")
-    if stored_info.model_unique_id != publication.reserved_model_id:
-        raise RuntimeError("ADRF response changed the reserved model identity")
-    if stored_info.model_storage_size != artifact.size_bytes:
-        raise RuntimeError("ADRF response changed the final model storage size")
-    returned_consumers = {
-        item.nf_instance_id
-        for item in stored_info.allowed_consumers
-        if item.nf_instance_id is not None
-    }
-    if returned_consumers != allowed_consumer_ids:
-        raise RuntimeError("ADRF response changed the allowed consumer set")

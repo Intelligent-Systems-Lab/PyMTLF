@@ -106,8 +106,9 @@ class MLModelInfo(SpecAlignedModel):
     model_unique_id: int = Field(ge=0, alias="modelUniqueId")
     model_file_address: MLModelAddress = Field(alias="mlFileAddr")
     model_storage_size: int = Field(ge=0, alias="mlStorageSize")
-    allowed_consumers: list[AllowedConsumer] = Field(
-        default_factory=list,
+    # Optional in TS 29.575; left out of a request when the consumers are not known.
+    allowed_consumers: list[AllowedConsumer] | None = Field(
+        default=None,
         alias="allowConsumerList",
     )
 

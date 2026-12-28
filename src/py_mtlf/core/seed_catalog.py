@@ -1,6 +1,6 @@
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from py_mtlf.config import ModelProvisionSettings, SeedModelSettings
 from py_mtlf.core.artifacts import ArtifactMetadata, ArtifactRepository, InvalidArtifactError
@@ -204,6 +204,24 @@ class ModelCatalog:
         with self._lock:
             return self._current_by_family.get(family_key)
 
+    def offered(self, family_key: FamilyKey | None) -> CatalogModel | None:
+        """The family's current model, or None while consumers must not be told of it."""
+        model = self.current(family_key)
+        if model is None:
+            return None
+        if self._settings.store_seed_models_in_adrf and model.adrf_reference is None:
+            return None
+        return model
+
+    def attach_adrf_reference(
+        self, family_key: FamilyKey, model_id: int, reference: AdrfReference
+    ) -> None:
+        """Keep the ADRF reference of the family's model, unless a newer one replaced it."""
+        with self._lock:
+            current = self._current_by_family.get(family_key)
+            if current is not None and current.model_id == model_id:
+                self._current_by_family[family_key] = replace(current, adrf_reference=reference)
+
     def family_for_version(self, version_key: ModelVersionKey) -> FamilyKey | None:
         with self._lock:
             entry = self._version_index.get(version_key)
@@ -224,7 +242,7 @@ class ModelCatalog:
         unique: dict[ModelVersionKey, CatalogModel] = {}
         with self._lock:
             for key in family_keys:
-                model = self._current_by_family.get(key) if key is not None else None
+                model = self.offered(key)
                 if model is not None:
                     unique.setdefault(model.version_key, model)
         return [model.event_notification(correlation_id) for model in unique.values()]

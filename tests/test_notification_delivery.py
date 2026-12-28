@@ -215,3 +215,71 @@ def test_repeated_enqueue_does_not_redeliver_unchanged_model(
     dispatcher.enqueue(changed)
     wait_until(lambda: len(requests) == 2)
     dispatcher.shutdown()
+
+
+def test_a_model_offered_later_is_delivered_although_another_one_already_was(
+    settings, bundle_path, tmp_path
+):
+    """Two families behind one subscription; their seed models reach the ADRF one at a time."""
+    repository = ArtifactRepository(
+        settings.storage.artifact_root, settings.artifact, settings.external_server.base_url
+    )
+    repository.open()
+    second_bundle = tmp_path / "second.tar.gz"
+    build_bundle(
+        second_bundle, mutate_manifest={"model_identity": {"model_unique_id": 2}}
+    )
+    seeds = (
+        SeedModelSettings(
+            family_id=f"family-{model_id}",
+            model_id=model_id,
+            artifact_key=repository.publish(path).key,
+            event="UE_COMMUNICATION",
+        )
+        for model_id, path in ((1, bundle_path), (2, second_bundle))
+    )
+    catalog = ModelCatalog(
+        ModelProvisionSettings(seed_models=tuple(seeds), store_seed_models_in_adrf=True),
+        repository,
+    )
+    catalog.open()
+    store = ProvisionResourceStore(catalog)
+    store.create(
+        MLModelProvisionSubscription.model_validate(
+            {
+                "mLEventSubscs": [
+                    {"mLEvent": "UE_COMMUNICATION", "mLEventFilter": {}, "modelId": model_id}
+                    for model_id in (1, 2)
+                ],
+                "notifUri": "http://go.internal/model-update",
+                "notifCorreId": "corr-1",
+                "suppFeats": "8",
+            }
+        )
+    )
+    delivered: list[list[int]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        (notification,) = json.loads(request.content)
+        delivered.append([item["modelUniqueId"] for item in notification["eventNotifs"]])
+        return httpx.Response(204)
+
+    dispatcher = ProvisionNotificationDispatcher(
+        NotificationSettings(), store, catalog, ModelProvisionClient(go_api(handler), 30)
+    )
+    dispatcher.open()
+    for model_id in (1, 2):
+        catalog.attach_adrf_reference(
+            f"family-{model_id}",
+            model_id,
+            AdrfReference(
+                adrfInstanceId="00000000-0000-4000-8000-000000000010",
+                storeTransId=f"store-{model_id}",
+                resourceLocation=f"http://adrf.example/models/store-{model_id}",
+            ),
+        )
+        dispatcher.reconcile_family(f"family-{model_id}")
+        wait_until(lambda count=model_id: len(delivered) == count)
+    dispatcher.shutdown()
+
+    assert delivered == [[1], [1, 2]]

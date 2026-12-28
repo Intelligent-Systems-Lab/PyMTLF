@@ -18,13 +18,9 @@ from py_mtlf.clients.adrf import AdrfModelClient
 from py_mtlf.clients.go import TransportError
 from py_mtlf.clients.nwdaf_context import NwdafContextClient
 from py_mtlf.core.adrf_discovery import AdrfResolver
+from py_mtlf.core.adrf_model_store import model_store_record
 from py_mtlf.core.artifacts import ArtifactMetadata
-from py_mtlf.wire.adrf import (
-    AllowedConsumer,
-    MLModelAddress,
-    MLModelInfo,
-    NadrfMLModelStoreRecord,
-)
+from py_mtlf.wire.adrf import NadrfMLModelStoreRecord
 from py_mtlf.wire.ml_model import MLEventNotification, MLModelAdrf
 from py_mtlf.wire.ml_model import MLModelAddress as UrlModelAddress
 
@@ -160,13 +156,7 @@ class AdrfModelTransport:
                 "no ADRF with ML model storage capability is available"
             )
         owner = self._nwdaf_context.get().nf_instance_id
-        request_record = _request_record(
-            owner_nf_instance_id=owner,
-            model_unique_id=model_unique_id,
-            model_url=artifact.url,
-            model_size=artifact.size_bytes,
-            consumers=consumers,
-        )
+        request_record = model_store_record(owner, model_unique_id, artifact, consumers)
         try:
             response = self._adrf.store(target.api_root, request_record)
         except TransportError as error:
@@ -273,29 +263,6 @@ def _consumer_ids(values: Iterable[str]) -> tuple[str, ...]:
     if not normalized:
         raise ValueError("at least one allowed consumer is required")
     return normalized
-
-
-def _request_record(
-    *,
-    owner_nf_instance_id: str,
-    model_unique_id: int,
-    model_url: str,
-    model_size: int,
-    consumers: tuple[str, ...],
-) -> NadrfMLModelStoreRecord:
-    return NadrfMLModelStoreRecord(
-        nfInstanceId=owner_nf_instance_id,
-        mlModelInfo=[
-            MLModelInfo(
-                modelUniqueId=model_unique_id,
-                mlFileAddr=MLModelAddress(mLModelUrl=model_url),
-                mlStorageSize=model_size,
-                allowConsumerList=[
-                    AllowedConsumer(nfInstanceId=consumer) for consumer in consumers
-                ],
-            )
-        ],
-    )
 
 
 class RoundModelTransports:
