@@ -119,7 +119,13 @@ class FakeGo:
         body = request.read()
         subscription = httpx.Response(200, content=body).json()
         supi = subscription["dataSub"]["smfDataSub"]["supi"]
-        ids = [f"{supi}/{index}" for index in range(self.records_per_ue)]
+        # ADRF returns the records of any asked area; a subscription without one takes all.
+        areas = [
+            event.get("networkArea")
+            for event in subscription["dataSub"]["smfDataSub"]["eventSubs"]
+        ]
+        wanted = None in areas or self.areas[supi] in areas
+        ids = [f"{supi}/{index}" for index in range(self.records_per_ue if wanted else 0)]
         # ADRF sends the notification right after answering; the route is already registered.
         assert self.coordinator is not None
         self.coordinator.receive_notification(

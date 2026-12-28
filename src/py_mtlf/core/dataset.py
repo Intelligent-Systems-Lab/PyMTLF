@@ -254,6 +254,7 @@ class DatasetCoordinator:
         return tuple(dict.fromkeys(supis))
 
     def _retrieve_adrf(self, job: DatasetJob, adrf_api_root: str) -> None:
+        scopes = {scope.scope_key: scope for scope in job.intent.active_scopes}
         for resource in job.resources:
             correlation = str(uuid4())
             route = AdrfRoute(correlation, resource)
@@ -269,7 +270,9 @@ class DatasetCoordinator:
                         "supi": resource.supi,
                         "notifId": correlation,
                         "notifUri": self._retrieval_notification_uri,
-                        "eventSubs": [{"event": "UPF_EVENT"}],
+                        "eventSubs": _event_subscriptions(
+                            [scopes[key] for key in resource.scope_keys]
+                        ),
                     }
                 ),
                 consTrigNotif=True,
@@ -335,7 +338,11 @@ class DatasetCoordinator:
 
     @staticmethod
     def _record_in_scope(scope: ScopeReference, record: NadrfDataStoreRecord) -> bool:
-        """ADRF indexes by SUPI and time only; the scope's network area is judged here."""
+        """Whether the record lies in the scope's network area.
+
+        The retrieval asks ADRF for the areas of every scope its SUPI serves, so which of
+        those scopes a record belongs to is judged here.
+        """
         area = scope.ml_event_filter.get("networkArea")
         if area is None:
             return True
@@ -424,3 +431,19 @@ class DatasetCoordinator:
             f"ADRF cleanup failed status={status} location={route.location} {detail}".rstrip()
         )
         logger.warning("%s", job.cleanup_failure)
+
+
+def _event_subscriptions(scopes: list[ScopeReference]) -> list[dict]:
+    """One SMF event subscription per distinct networkArea of the scopes one SUPI serves.
+
+    ADRF returns the records of any of them. A scope without an area takes every record, so
+    it needs the one subscription without networkArea.
+    """
+    areas: list[dict] = []
+    for scope in scopes:
+        area = scope.ml_event_filter.get("networkArea")
+        if area is None:
+            return [{"event": "UPF_EVENT"}]
+        if area not in areas:
+            areas.append(area)
+    return [{"event": "UPF_EVENT", "networkArea": area} for area in areas]

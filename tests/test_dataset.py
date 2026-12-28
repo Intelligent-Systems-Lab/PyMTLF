@@ -5,11 +5,14 @@ paths on the Go internal API with X-NWDAF-Target-Api-Root; the retrieval notific
 at this backend's external listener and Go does not rewrite it.
 """
 
+import json
 
 import httpx
+import pytest
 from adrf_fake import (
     ADRF,
     AREA_1,
+    AREA_2,
     GO,
     NOTIFICATION_URI,
     RETRIEVAL,
@@ -75,7 +78,7 @@ def test_tgt_rep_ue_group_is_expanded_and_retrieved_from_adrf_by_supi_and_time_w
             "stopTime": "2026-11-11T09:30:00Z",
         }
         assert body["consTrigNotif"] is True
-    # The scope's network area is judged by MTLF: imsi-3 was collected in the other area.
+    # ADRF is asked for the scope's area: imsi-3 was collected in the other one.
     assert job.snapshot is not None
     samples = [
         record.record["dataNotif"]["upfEventNotifs"][0]["sample"]
@@ -88,6 +91,34 @@ def test_tgt_rep_ue_group_is_expanded_and_retrieved_from_adrf_by_supi_and_time_w
         f"{RETRIEVAL}/{body['notifCorrId']}" for body in bodies
     )
     assert all(r.headers["X-NWDAF-Target-Api-Root"] == ADRF for r in deletes)
+
+
+@pytest.mark.parametrize(
+    ("filters", "asked_areas"),
+    [
+        ([{"networkArea": AREA_1}], [AREA_1]),
+        ([{"networkArea": AREA_1}, {"networkArea": AREA_2}], [AREA_1, AREA_2]),
+        ([{"networkArea": AREA_1}, {"networkArea": AREA_1}], [AREA_1]),
+        # A scope without an area takes every record, so no area may narrow the retrieval.
+        ([{"networkArea": AREA_1}, {}], [None]),
+        ([{}], [None]),
+    ],
+)
+def test_retrieval_asks_for_the_areas_of_the_scopes_the_supi_serves(filters, asked_areas):
+    fake = three_ue_fake()
+    coordinator = new_coordinator(fake)
+    scopes = [
+        scope_for({"supis": ["imsi-1"]}, event_filter, key=f"scope-{index}")
+        for index, event_filter in enumerate(filters)
+    ]
+
+    run_external(coordinator, intent_for(*scopes))
+
+    [subscription] = fake.requests_to("POST", RETRIEVAL)
+    event_subs = json.loads(subscription.content)["dataSub"]["smfDataSub"]["eventSubs"]
+    assert event_subs == [
+        {"event": "UPF_EVENT"} | ({"networkArea": area} if area else {}) for area in asked_areas
+    ]
 
 
 def test_tgt_rep_ue_supis_are_retrieved_without_asking_the_udm():
