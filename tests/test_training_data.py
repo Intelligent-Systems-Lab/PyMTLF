@@ -367,37 +367,7 @@ def test_validation_from_both_ends_shares_no_row_with_training(rows):
     assert scope.training_observations[:, 0].tolist() == [row + 4 for row in sorted(training)]
 
 
-def test_the_recent_period_is_counted_back_from_the_newest_training_row():
-    scope = split_of(600, validation_split="oldest_and_newest", training_window_seconds=1200)
-
-    everything = split_of(600, validation_split="oldest_and_newest")
-    newest = max(row_numbers(everything.training_inputs, everything.training_targets))
-    # 1200 s of 5 s rows: 240 rows, which hold 228 windows of twelve rows and their target.
-    assert len(scope.training_observations) == 240
-    assert scope.training_sample_count == 228
-    assert row_numbers(scope.training_inputs, scope.training_targets) == set(
-        range(newest - 239, newest + 1)
-    )
-    # Validation does not move with the training period.
-    assert scope.validation_inputs.tolist() == everything.validation_inputs.tolist()
-
-
-def test_the_recent_period_ends_at_the_newest_row_without_a_newer_validation_part():
-    scope = split_of(600, training_window_seconds=1200)
-
-    assert row_numbers(scope.training_inputs, scope.training_targets) == set(range(360, 600))
-    assert scope.validation_sample_count == split_of(600).validation_sample_count
-
-
-@pytest.mark.parametrize(
-    ("rows", "settings"),
-    [
-        # Three windows are needed around the two purged gaps; 38 rows leave two.
-        pytest.param(38, {"validation_split": "oldest_and_newest"}, id="both-ends"),
-        # Thirteen rows make one window, so a 60 s period holds none.
-        pytest.param(600, {"training_window_seconds": 60}, id="period-shorter-than-a-window"),
-    ],
-)
-def test_too_little_data_for_the_split_fails_the_triggering_scope(rows, settings):
+def test_too_little_data_for_the_split_fails_the_triggering_scope():
+    # Three windows are needed around the two purged gaps; 38 rows leave two.
     with pytest.raises(TrainingDataError, match="triggering scope"):
-        split_of(rows, **settings)
+        split_of(38, validation_split="oldest_and_newest")

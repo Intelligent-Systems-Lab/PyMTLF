@@ -316,9 +316,7 @@ def test_a_client_trains_and_validates_a_two_input_model_on_its_configured_split
     base_url, base = server.base(str(seed), None, TRAFFIC_INTEROPERABILITY)
     datasets = new_coordinator(adrf_go())
     settings = traffic_settings()
-    training = settings.training.model_copy(
-        update={"validation_split": "oldest_and_newest", "training_window_seconds": 30}
-    )
+    training = settings.training.model_copy(update={"validation_split": "oldest_and_newest"})
     settings = settings.model_copy(update={"training": training})
     engine = client_engine(tmp_path, go, artifacts, settings, datasets=datasets)
     try:
@@ -335,9 +333,9 @@ def test_a_client_trains_and_validates_a_two_input_model_on_its_configured_split
         engine.close()
         datasets.shutdown()
     local = published_manifest(tmp_path, result["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
-    # 100 rows a second apart make 88 windows. Three from each end validate; of those left
-    # for training, the ones within 30 s of the newest training row are 19.
-    assert local["fl_metadata"]["training_sample_count"] == 19
+    # 100 rows make 88 windows. Three from each end validate and twelve are purged beside
+    # each end, which leaves 58 for training.
+    assert local["fl_metadata"]["training_sample_count"] == 58
     check = published_manifest(tmp_path, validation["mLModelInfos"][0]["mLFileAddr"]["mLModelUrl"])
     assert check["fl_metadata"]["evaluation"]["evaluation_sample_count"] == 6
 

@@ -144,8 +144,6 @@ class FittingRuntimeSettings(FrozenSettings):
     validation_ratio: float = Field(default=0.10, gt=0, lt=1)
     # "oldest_and_newest" takes half of validation_ratio from each end of the data.
     validation_split: Literal["oldest", "oldest_and_newest"] = "oldest"
-    # Train only on rows of the last this many seconds of the training rows; unset trains on all.
-    training_window_seconds: int | None = Field(default=None, gt=0)
     random_seed: int = Field(default=42, ge=0)
 
     @field_validator("device")

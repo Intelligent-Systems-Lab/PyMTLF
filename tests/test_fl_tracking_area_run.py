@@ -724,10 +724,7 @@ def test_the_enforced_gate_judges_the_regression_of_one_leaf(
 def test_the_experiment_settings_work_together_in_two_layers(tmp_path):
     network = build(
         tmp_path,
-        leaf_training={
-            "validation_split": "oldest_and_newest",
-            "training_window_seconds": 30,
-        },
+        leaf_training={"validation_split": "oldest_and_newest"},
     )
     network.seed_dir = two_input_seed(tmp_path / "two-input")
     network.trigger_delay_seconds = 0.3
@@ -737,10 +734,10 @@ def test_the_experiment_settings_work_together_in_two_layers(tmp_path):
 
         assert status.state is FLProcedureState.CUTOVER_PENDING, status.failure_detail
         (publication,) = network.model_state.snapshot().pending_publications
-        # Of the 88 windows of 100 rows, three from each end validate, and the last 30 s of
-        # the rows between hold 18.
+        # Of the 88 windows of 100 rows, three from each end validate and twelve are purged
+        # beside each end.
         counts = publication.participants_and_sample_counts
-        assert [item.sample_count for item in counts] == [18] * 5
+        assert [item.sample_count for item in counts] == [58] * 5
         evidence = publication.validation_evidence
         assert [item.evaluation_sample_count for item in evidence] == [6] * 5
         # The data was asked for after the wait.

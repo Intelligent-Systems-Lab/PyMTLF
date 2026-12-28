@@ -1,10 +1,9 @@
 import logging
 import math
-from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import numpy as np
 
@@ -274,7 +273,6 @@ class TrainingDatasetBuilder:
             output_indices,
         )
         validation, training = self._split(len(candidate_inputs), purge)
-        training = self._recent(training, observation_timestamps, purge)
         validation_inputs = candidate_inputs[validation]
         validation_targets = candidate_targets[validation]
         training_inputs = candidate_inputs[training.start : training.stop]
@@ -321,18 +319,6 @@ class TrainingDatasetBuilder:
             return validation, range(per_end + purge, count)
         validation = np.concatenate((validation, np.arange(count - per_end, count)))
         return validation, range(per_end + purge, count - per_end - purge)
-
-    def _recent(self, training: range, timestamps: tuple[datetime, ...], purge: int) -> range:
-        """The training windows whose rows all lie in the last training_window_seconds of the
-        training rows."""
-        seconds = self._settings.training_window_seconds
-        if seconds is None or not training:
-            return training
-        newest = timestamps[training[-1] + purge]
-        first = bisect_right(
-            timestamps, newest - timedelta(seconds=seconds), training.start, training.stop
-        )
-        return range(first, training.stop)
 
     @staticmethod
     def _windows(

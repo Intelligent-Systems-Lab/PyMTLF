@@ -524,14 +524,12 @@ def test_a_trigger_delay_that_is_not_read_or_negative_is_refused(orchestration, 
         FederatedLearningSettings.model_validate(payload)
 
 
-def test_training_split_settings_default_to_the_oldest_rows_and_all_of_them():
+def test_validation_split_defaults_to_the_oldest_rows():
     defaults = FLClientSettings(training_data={"collection_trigger": "consumer_subscription"})
 
     assert defaults.training.validation_split == "oldest"
-    assert defaults.training.training_window_seconds is None
-    for values in ({"validation_split": "newest"}, {"training_window_seconds": 0}):
-        with pytest.raises(ValidationError):
-            FittingSettings(**values)
+    with pytest.raises(ValidationError):
+        FittingSettings(validation_split="newest")
 
 
 @pytest.mark.parametrize(

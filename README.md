@@ -199,12 +199,10 @@ configuration, weights, Python model definition, and scaler state. The model's
 `ul_pkt_thr` and `dl_pkt_thr`, each at most once. The rows follow that order, and
 the scaler and `model.input_size` must match it.
 
-Two keys of `client.training` choose the traffic samples:
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `validation_split` | `oldest` | `oldest` validates on the oldest `validation_ratio` of the samples. `oldest_and_newest` takes half of that ratio from each end, at least one sample each, and trains on what lies between. |
-| `training_window_seconds` | unset | Train only on samples whose rows all lie in the last this many seconds of the training rows, which end before the newest validation part. Unset trains on all of them. |
+`client.training.validation_split` chooses which traffic samples validate.
+`oldest` (default) validates on the oldest `validation_ratio` of the samples and
+trains on the rest. `oldest_and_newest` takes half of that ratio from each end, at
+least one sample each, and trains on what lies between.
 
 With either split the rows of training and validation do not overlap. Too little
 data for both fails the preparation.

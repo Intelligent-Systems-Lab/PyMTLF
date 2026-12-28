@@ -77,8 +77,6 @@ federated_learning:
       # "oldest" validates on the oldest samples; "oldest_and_newest" takes half of the
       # share from each end. No row is shared with training.
       validation_split: "oldest"
-      # Train only on the last this many seconds of the training rows; null trains on all.
-      training_window_seconds: null
       # Deterministic split, shuffle, and fitting seed.
       random_seed: 42
 

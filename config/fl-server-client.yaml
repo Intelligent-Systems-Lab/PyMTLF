@@ -60,7 +60,6 @@ federated_learning:
       learning_rate: 0.001
       validation_ratio: 0.10
       validation_split: "oldest"
-      training_window_seconds: null
       random_seed: 42
 
 notification:
