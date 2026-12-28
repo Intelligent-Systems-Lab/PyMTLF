@@ -49,14 +49,17 @@ class SeedModelStorage:
         self._adrf = adrf
         self._notifications = notifications
         self._closing = threading.Event()
-        self._worker = threading.Thread(target=self._run, name="seed-model-storage")
+        self._worker: threading.Thread | None = None
 
     def open(self) -> None:
+        self._worker = threading.Thread(target=self._run, name="seed-model-storage")
         self._worker.start()
 
     def close(self) -> None:
+        """Stop the worker; open may not have been reached when startup fails."""
         self._closing.set()
-        self._worker.join()
+        if self._worker is not None:
+            self._worker.join()
 
     def _run(self) -> None:
         pending = [model for model in self._catalog.snapshot() if model.adrf_reference is None]

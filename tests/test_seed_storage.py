@@ -20,7 +20,7 @@ from polling import wait_until
 import py_mtlf.app
 from py_mtlf.app import create_app
 from py_mtlf.config import AdrfSettings, ModelProvisionSettings, SeedModelSettings
-from py_mtlf.core.artifacts import ArtifactRepository
+from py_mtlf.core.artifacts import ArtifactNotFoundError, ArtifactRepository
 from py_mtlf.wire.internal_api import (
     ADRF_MODEL_RECORDS_PATH,
     NRF_DISCOVERY_PATH,
@@ -224,3 +224,15 @@ def test_by_default_the_seed_model_is_served_by_url_and_nothing_is_stored(networ
     assert (model_id, reference) == (1, None)
     assert address["mLModelUrl"].startswith(default.external_server.base_url)
     assert network.record_requests == []
+
+
+def test_a_failing_startup_surfaces_its_own_error(network, seeded):
+    """The app is closed again although the storage worker never started."""
+    (seed,) = seeded.model_provision.seed_models
+    provision = seeded.model_provision.model_copy(
+        update={"seed_models": (seed.model_copy(update={"artifact_key": "0" * 64}),)}
+    )
+    broken = seeded.model_copy(update={"model_provision": provision})
+
+    with pytest.raises(ArtifactNotFoundError), TestClient(create_app(broken)):
+        pass
