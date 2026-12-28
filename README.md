@@ -92,6 +92,11 @@ conditions accumulates. The request stays `ACCEPTED`, further degradations are
 discarded as during training, and the requested data window is the one ending
 after the wait. Setting it with `trigger: api` is a startup error.
 
+The data window a Server requests is `server.preparation_data_window_seconds`
+long and ends `server.preparation_data_delay_seconds` (default 0) before the
+request, so that late data is not asked for. A Branch forwards the window it was
+asked for.
+
 A process fails to start with any other pair, when
 `federated_learning.topology.config_file` does not match `topology` (`file`
 requires it, the others forbid it), or when the topology file does not load. It also

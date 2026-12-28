@@ -162,6 +162,7 @@ class World:
         adrf: bool = True,
         round_count: int = 1,
         final_validation: dict | None = None,
+        server: dict | None = None,
         nodes: tuple[str, ...] = (CLIENT_A, CLIENT_B),
         recorder: ExperimentRecorder | None = None,
     ) -> None:
@@ -202,6 +203,7 @@ class World:
             round_count=round_count,
             final_validation=final_validation or {},
             delay_policy={"max_extensions": 1, "max_extension_seconds": 5},
+            **(server or {}),
         )
         self.table = FLProcedureTable(
             server_settings=self.settings,

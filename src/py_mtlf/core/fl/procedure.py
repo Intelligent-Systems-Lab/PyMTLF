@@ -191,6 +191,7 @@ class FLProcedure:
             participant,
             callback_uri=self._env.callback_uri(participant.notification_correlation_id),
             data_window_seconds=self._settings.preparation_data_window_seconds,
+            data_delay_seconds=self._settings.preparation_data_delay_seconds,
             preparation_timeout_seconds=self._settings.preparation_timeout_seconds,
         )
         wire = request.model_dump(by_alias=True, exclude_none=True, mode="json")

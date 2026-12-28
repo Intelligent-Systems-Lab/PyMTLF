@@ -47,6 +47,8 @@ federated_learning:
   server:
     preparation_timeout_seconds: 300
     preparation_data_window_seconds: 3600
+    # Seconds before now at which that interval ends, for data that arrives late.
+    preparation_data_delay_seconds: 0
     round_timeout_seconds: 300
     round_count: 2
     # Local epochs come from the topology file's report_after, so this profile sets none.

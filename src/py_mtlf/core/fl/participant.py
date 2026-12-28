@@ -260,12 +260,14 @@ def creation_request(
     *,
     callback_uri: str,
     data_window_seconds: int,
+    data_delay_seconds: int,
     preparation_timeout_seconds: int,
 ) -> NwdafMLModelTrainSubsc:
     target = participant.target
-    now = datetime.now(UTC)
+    # The newest data may still be arriving, so the window can end before now.
+    stop = datetime.now(UTC) - timedelta(seconds=data_delay_seconds)
     window = spec.time_window or TimeWindow(
-        startTime=now - timedelta(seconds=data_window_seconds), stopTime=now
+        startTime=stop - timedelta(seconds=data_window_seconds), stopTime=stop
     )
     # A candidate field is absent, never null, on a plain Rel-18 edge.
     extension = {"fl_topology": target.topology} if target.topology is not None else {}

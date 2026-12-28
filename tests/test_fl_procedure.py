@@ -6,6 +6,7 @@ Server's callback route does.
 """
 
 import threading
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fl_client_world import IMAGE_EVENT
@@ -349,3 +350,26 @@ def test_closing_a_procedure_wakes_a_participant_still_preparing(world):
 
     assert results == ["FL procedure is closed"]
     assert world.clients[CLIENT_A].deleted == 1
+
+
+@pytest.mark.parametrize(("configured", "delay"), [({}, 0), ({"delay": 120}, 120)])
+def test_the_requested_data_window_ends_the_configured_delay_before_now(
+    tmp_path, configured, delay
+):
+    server = {"preparation_data_window_seconds": 600}
+    if "delay" in configured:
+        server["preparation_data_delay_seconds"] = configured["delay"]
+    world = World(tmp_path, server=server)
+    try:
+        before = datetime.now(UTC)
+        world.prepared(world.start())
+        after = datetime.now(UTC)
+    finally:
+        world.close()
+
+    (create,) = world.clients[CLIENT_A].creates
+    (window,) = create["mLModelTrainInfos"][0]["dataAvReq"]["timeWindows"]
+    start, stop = (datetime.fromisoformat(window[key]) for key in ("startTime", "stopTime"))
+    assert before - timedelta(seconds=delay) <= stop <= after - timedelta(seconds=delay)
+    assert stop - start == timedelta(seconds=600)
+

@@ -36,6 +36,8 @@ federated_learning:
   server:
     preparation_timeout_seconds: 300
     preparation_data_window_seconds: 3600
+    # A Branch forwards the interval its parent asks for, so it does not read this.
+    preparation_data_delay_seconds: 0
     round_timeout_seconds: 300
     round_count: 2
     # A Branch trains nothing itself; local epochs come from the Root's topology.

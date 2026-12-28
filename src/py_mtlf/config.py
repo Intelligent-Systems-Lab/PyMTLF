@@ -281,6 +281,7 @@ class ClientTrainingSettings(FrozenSettings):
 class FLServerSettings(FrozenSettings):
     preparation_timeout_seconds: int = Field(default=300, gt=0, le=86400)
     preparation_data_window_seconds: int = Field(default=3600, gt=0, le=604800)
+    preparation_data_delay_seconds: int = Field(default=0, ge=0, le=604800)
     round_timeout_seconds: int = Field(default=300, gt=0, le=86400)
     round_count: int = Field(default=2, ge=1, le=100)
     client_training: ClientTrainingSettings = ClientTrainingSettings()

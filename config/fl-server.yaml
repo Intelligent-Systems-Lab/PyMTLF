@@ -66,6 +66,8 @@ federated_learning:
     preparation_timeout_seconds: 300
     # Historical data interval requested from each Client during preparation.
     preparation_data_window_seconds: 3600
+    # Seconds before now at which that interval ends, for data that arrives late.
+    preparation_data_delay_seconds: 0
     # Deadline offered for each fitting round and final validation round.
     round_timeout_seconds: 300
     # Number of FedAvg fitting rounds; final validation is an additional round.

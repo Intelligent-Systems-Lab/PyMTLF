@@ -37,6 +37,7 @@ def test_defaults_use_confirmed_phase_one_values():
     assert settings.artifact.max_entries == 32
     assert FittingSettings().validation_ratio == 0.10
     assert FLServerSettings().preparation_data_window_seconds == 3600
+    assert FLServerSettings().preparation_data_delay_seconds == 0
     assert FLServerSettings().client_training.epochs == 18
     assert FLLifecycleSettings().terminal_status_ttl_seconds == 3600
     assert settings.federated_learning.experiment_recording is None
