@@ -5,7 +5,10 @@ Branch. The training operations they receive, in order, and the result of every 
 same; the single-layer edges differ only in the extension fields (suppFeats and flTopology).
 """
 
+from dataclasses import replace
+
 import pytest
+from fl_client_world import IMAGE_EVENT
 from fl_coordinator_rig import (
     DEGRADATION_NONE,
     FAMILY,
@@ -20,6 +23,7 @@ from test_fl_flat_coordinator import scopes
 from py_mtlf.core.artifacts import ArtifactMetadata
 from py_mtlf.core.fl.monitor_planner import MonitorScopePlanner
 from py_mtlf.core.fl.participant import FLProcedureState
+from py_mtlf.core.model_records import AdrfReference
 from py_mtlf.core.trainer import TrustedBundleLoader
 from py_mtlf.wire.internal_api import ML_MODEL_TRAINING_SUBSCRIPTIONS_PATH
 
@@ -49,6 +53,40 @@ def run_single_layer(tmp_path) -> Rig:
     rig = Rig(tmp_path / "single", nodes=LEAVES, round_count=ROUNDS, topology=topology)
     rig.run()
     return rig
+
+
+def test_both_planners_hand_out_a_base_model_that_is_in_adrf_by_its_reference(tmp_path):
+    reference = AdrfReference(
+        adrfInstanceId="00000000-0000-4000-8000-000000000010",
+        storeTransId="store-base",
+        resourceLocation="http://adrf.example/models/store-base",
+    )
+    expected = {
+        "event": IMAGE_EVENT,
+        "modelUniqueId": 1,
+        "mLModelAdrf": {"adrfId": reference.adrf_instance_id, "storTransId": "store-base"},
+    }
+    flat = Rig(
+        tmp_path / "flat",
+        nodes=LEAVES,
+        round_count=ROUNDS,
+        orchestration=DEGRADATION_NONE,
+        planner_for=lambda resolver: lambda request: MonitorScopePlanner(resolver, scopes(*LEAVES)),
+    )
+    topology = topology_yaml(
+        (Group((), tuple((nf_id, 10) for nf_id in LEAVES)),),
+        on_branch_failure=None,
+        minimum_nodes=len(LEAVES),
+    )
+    single = Rig(tmp_path / "single", nodes=LEAVES, round_count=ROUNDS, topology=topology)
+
+    for rig in (flat, single):
+        rig.model = replace(rig.model, adrf_reference=reference)
+        rig.run()
+        for nf_id in LEAVES:
+            (create,) = rig.world.clients[nf_id].creates
+            assert create["mLModelInfos"] == [expected]
+        rig.close()
 
 
 def operations(rig: Rig) -> list[tuple[str, str, int | None]]:

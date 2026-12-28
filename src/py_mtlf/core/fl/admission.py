@@ -24,16 +24,19 @@ def preparation_violations(
         violations.append(
             InvalidParameter("mLModelTrainInfos", "must correspond one-to-one with mLEventSubscs")
         )
-    # D19, D21: preparation carries the parent's base model as a URL; the node echoes it back.
+    # D19, D21: preparation carries the parent's base model, by mLFileAddr or by mLModelAdrf;
+    # the node echoes that reference back. An ADRF record is read with the model's unique ID.
     models = value.ml_model_infos or ()
     if (
         len(models) != 1
         or models[0].event != events[0].ml_event
-        or models[0].model_file_address is None
+        or (models[0].model_adrf is not None and models[0].model_unique_id is None)
     ):
         violations.append(
             InvalidParameter(
-                "mLModelInfos", "must provide one URL-addressed base model for mLEventSubscs[0]"
+                "mLModelInfos",
+                "must provide one base model for mLEventSubscs[0], "
+                "with modelUniqueId when it is referenced by mLModelAdrf",
             )
         )
     for index, info in enumerate(value.ml_model_training_infos or ()):

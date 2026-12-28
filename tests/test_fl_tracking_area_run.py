@@ -797,3 +797,43 @@ def test_a_closing_branch_deletes_what_it_created_and_creates_no_more(network):
     created = [nf_id for nf_id, _body in network.creates]
     assert leaf_id(2) not in created
     wait_until(lambda: set(network.deletes) == set(created))
+
+
+def test_a_later_procedure_hands_the_published_model_down_as_an_adrf_reference(network):
+    network.adrf_round_models = True
+    first = run(network)
+    assert first.state is FLProcedureState.CUTOVER_PENDING, first.failure_detail
+    published = network.catalog.current(FAMILY)
+    # The Root's ADRF keeps the published record the nodes now read.
+    (stored,) = network.stored_models
+    store = published.adrf_reference.store_trans_id
+    network.round_models[store] = stored
+    network.files[stored["mlModelInfo"][0]["mlFileAddr"]["mLModelUrl"]] = (
+        published.artifact.path.read_bytes()
+    )
+    (coordinator,) = network.coordinators
+    for scope in network.requests[0].scopes:
+        coordinator.cutover_adopted(FAMILY, published.model_id, scope.scope_key)
+    nodes = {*BRANCHES, *LEAVES, *UNCOVERED}
+    creates, reads = len(network.creates), Counter(network.round_model_reads)
+    # The first procedure started from the seed model, which is served by URL.
+    seed = {"event": "UE_COMMUNICATION", "mLFileAddr": {"mLModelUrl": network.base_url}}
+    assert [body["mLModelInfos"] for _nf_id, body in network.creates] == [[seed]] * len(nodes)
+
+    coordinator.accept_policy_intents()
+    wait_until(lambda: len(network.requests) == 2)
+    request = network.requests[1]
+    wait_until(lambda: coordinator.get(request.request_id).state in FINISHED, timeout=60)
+
+    second = coordinator.get(request.request_id)
+    assert second.state is FLProcedureState.CUTOVER_PENDING, second.failure_detail
+    base = {
+        "event": "UE_COMMUNICATION",
+        "modelUniqueId": published.model_id,
+        "mLModelAdrf": {"adrfId": published.adrf_reference.adrf_instance_id, "storTransId": store},
+    }
+    # The Root and each Branch hand the same reference down, and every Leaf reads it.
+    later = network.creates[creates:]
+    assert sorted(nf_id for nf_id, _body in later) == sorted(nodes)
+    assert [body["mLModelInfos"] for _nf_id, body in later] == [[base]] * len(nodes)
+    assert (Counter(network.round_model_reads) - reads)[store] == len({*LEAVES, *UNCOVERED})

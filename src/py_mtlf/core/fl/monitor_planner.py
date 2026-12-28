@@ -24,7 +24,6 @@ from py_mtlf.core.fl.participant import (
 )
 from py_mtlf.core.fl.procedure import FLProcedure
 from py_mtlf.core.seed_catalog import CatalogModel
-from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
 from py_mtlf.wire.ml_model_training import DCCFEvent
 
 MINIMUM_SCOPES = 2
@@ -55,9 +54,7 @@ class MonitorScopePlanner:
             ml_event=event,
             ml_event_filter={},
             model_interoperability=interoperability,
-            base_model=MLEventNotification(
-                event=event, mLFileAddr=MLModelAddress(mLModelUrl=model.artifact.url)
-            ),
+            base_model=model.training_base(event),
             data_event=DCCFEvent(upfEvent="USER_DATA_USAGE_TRENDS"),
         )
         return StartPlan(spec, tuple(sorted(targets, key=lambda item: item.nf_instance_id)))

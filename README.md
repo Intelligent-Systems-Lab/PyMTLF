@@ -142,9 +142,14 @@ trains on the ADRF records whose `networkArea` equals the one it was asked for.
 together on one host: the first two use the same ports. Give every node its own
 `server.port`, `external_server.port` and `external_server.base_url`. Every
 node's `federated_learning.artifact_download.allowed_origins` must list the
-`external_server.base_url` of the Root (the base model comes from there) and of
-its direct parent or children, and, when an ADRF is used, the origin the ADRF
-serves models from.
+`external_server.base_url` of the Root (a base model that is not in an ADRF
+comes from there) and of its direct parent or children, and, when an ADRF is
+used, the origin the ADRF serves models from.
+
+The preparation request names the base model by `mLModelAdrf` and
+`modelUniqueId` when the model is in an ADRF (a published model, or a seed model
+stored there), and by `mLFileAddr` otherwise. A Branch forwards the reference
+unchanged.
 
 Final validation and publication follow the last round, as in flat FL. A Branch
 holds no data: it forwards the validation `PATCH` to its children, requires all of

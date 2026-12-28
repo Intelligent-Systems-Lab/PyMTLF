@@ -50,7 +50,6 @@ from py_mtlf.core.fl.topology import (
 )
 from py_mtlf.core.seed_catalog import CatalogModel
 from py_mtlf.wire.fl_topology import FlTopologyNode, FlTopologyReport
-from py_mtlf.wire.ml_model import MLEventNotification, MLModelAddress
 from py_mtlf.wire.private import SelectedTarget
 
 logger = logging.getLogger(__name__)
@@ -152,9 +151,7 @@ class TopologyPlanner:
             ml_event=descriptor.event,
             ml_event_filter=descriptor.event_filter,
             model_interoperability=descriptor.model_interoperability,
-            base_model=MLEventNotification(
-                event=descriptor.event, mLFileAddr=MLModelAddress(mLModelUrl=model.artifact.url)
-            ),
+            base_model=model.training_base(descriptor.event),
             data_event=planned.data_event,
             owner_plan_id=ml_correlation_id,
         )

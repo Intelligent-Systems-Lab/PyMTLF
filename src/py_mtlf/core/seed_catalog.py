@@ -33,20 +33,35 @@ class CatalogModel:
     def model_id(self) -> int:
         return self.version_key
 
+    def training_base(self, event: str) -> MLEventNotification:
+        """The base model reference of an FL preparation request.
+
+        An ADRF reference is identified by modelUniqueId as well.
+        """
+        values: dict[str, object] = {"event": event, **self._location()}
+        if self.adrf_reference is not None:
+            values["modelUniqueId"] = self.model_id
+        return MLEventNotification.model_validate(values)
+
+    def _location(self) -> dict[str, object]:
+        """Where the model is obtained: its ADRF record when it has one, else its URL."""
+        if self.adrf_reference is None:
+            return {"mLFileAddr": MLModelAddress(mLModelUrl=self.artifact.url)}
+        return {
+            "mLModelAdrf": MLModelAdrf(
+                adrfId=self.adrf_reference.adrf_instance_id,
+                storTransId=self.adrf_reference.store_trans_id,
+            )
+        }
+
     def event_notification(self, correlation_id: str) -> MLEventNotification:
         values: dict[str, object] = {
             "event": self.descriptor.event,
             "modelUniqueId": self.model_id,
             "mLEventFilter": self.descriptor.event_filter,
             "tgtUe": self.descriptor.target_ue,
+            **self._location(),
         }
-        if self.adrf_reference is None:
-            values["mLFileAddr"] = MLModelAddress(mLModelUrl=self.artifact.url)
-        else:
-            values["mLModelAdrf"] = MLModelAdrf(
-                adrfId=self.adrf_reference.adrf_instance_id,
-                storTransId=self.adrf_reference.store_trans_id,
-            )
         if correlation_id:
             values["notifCorreId"] = correlation_id
         if self.descriptor.use_case_context:

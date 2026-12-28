@@ -439,6 +439,7 @@ def test_leaf_round_trains_the_local_shard_on_an_adrf_delivered_model(tmp_path, 
         (
             {
                 "mLModelInfos": [
+                    # An ADRF record is read with modelUniqueId.
                     {"event": IMAGE_EVENT, "mLModelAdrf": {"adrfId": NODE_ID, "storTransId": "s"}}
                 ]
             },
@@ -451,7 +452,13 @@ def test_leaf_round_trains_the_local_shard_on_an_adrf_delivered_model(tmp_path, 
         ({"mLTrainRepInfo": {"maxResTime": 5}}, ["mLTrainRepInfo.maxResTime"]),
         ({"mLPreFlag": False}, ["mLPreFlag"]),
     ],
-    ids=("no-base-model", "base-model-in-adrf", "base-model-event", "max-res-time", "no-mlpreflag"),
+    ids=(
+        "no-base-model",
+        "adrf-without-model-id",
+        "base-model-event",
+        "max-res-time",
+        "no-mlpreflag",
+    ),
 )
 @pytest.mark.parametrize("hierarchical", [False, True])
 def test_preparation_requirements_are_the_same_for_flat_and_hierarchical(

@@ -26,6 +26,7 @@ from py_mtlf.core.fl.discovery import NodeResolver
 from py_mtlf.core.fl.participant import FLProcedureState
 from py_mtlf.core.fl.topology import StaticTopology
 from py_mtlf.core.fl.topology_planner import TopologyPlanner
+from py_mtlf.core.seed_catalog import CatalogModel
 
 API_FILE = OrchestrationSettings(trigger="api", topology="file")
 DEGRADATION_NONE = OrchestrationSettings(trigger="degradation", topology="none")
@@ -136,8 +137,10 @@ class Rig:
             current=lambda family: self.model if family == FAMILY else None,
             version_key_for_id=lambda model_id: model_id,
         )
-        self.model = SimpleNamespace(
-            model_id=1,
+        self.model = CatalogModel(
+            family_key=FAMILY,
+            version_key=1,
+            generation=1,
             artifact=self.world.base_artifact,
             descriptor=SimpleNamespace(
                 event=IMAGE_EVENT,
